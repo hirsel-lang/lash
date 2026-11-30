@@ -120,8 +120,8 @@ pub fn main(out: Stdout, input: Stdin, data: Dir, clock: Clock, random: Random, 
         notes.main.Stream(door: lash.preview.producer(lash.preview.door(hub)), group: "")))
     let config = lash.gateway.GatewayConfig(root: data, options: notes.main.options(),
         factory: scripted_factory(), max_sessions: 2u64, idle_ms: notes.main.IDLE_MS,
-        place_bytes: 67108864u64, units: 1u64, tasks: tasks, clock: clock, random: random, net: net,
-        watch: None, seed: take seed)
+        place_bytes: 134217728u64, units: 1u64, tasks: tasks, clock: clock, random: random,
+        net: net, watch: None, seed: take seed)
     let Ok(take g) = lash.gateway.gateway(take way, take config) else {
         return notes.main.quit(out, "could not start the gateway")
     }

@@ -8,8 +8,9 @@ const IDLE_MS: u64 = 300u64
 
 const WITHIN_MS: u64 = 5000u64
 
-// An effect may run the subagent, whose wire client spawns a 1 MiB reader and writer.
-const EFFECT_BYTES: u64 = 6291456u64
+// A granted trigger attempt spawns from the place head's own bytes, which fund it
+// only to a 2 MiB floor; the subagent and wake laws run their effects within 1 MiB.
+const EFFECT_BYTES: u64 = 1048576u64
 
 const EFFECT_GRANT: u64 = 8388608u64
 
