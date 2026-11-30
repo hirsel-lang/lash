@@ -776,7 +776,9 @@ fn law_typed_retry(tasks: Tasks, random: Random, seed: u64) -> bool waits {
     }
     let (time, take controller) = provide.clock(0u64, 1000000u64)
     let mut hand = take controller
-    let settings = runner.triggers.law_options().settings
+    let mut settings = runner.triggers.law_options().settings
+    // A memory Store has no packs.
+    settings.pack_bytes = None
     let opening = store.writer_opening(Memory, 2147483648u64, settings)
     let mut db = result.unwrap(store.memory(time, random, take opening))
     let h = result.unwrap(store.bind_declaration(mut db, Migrate, lash.declare_tables))
@@ -973,7 +975,9 @@ fn warm_submit(mut db: store.Db, h: lash.Handles, w: lash.Wiring, key: String) w
 fn law_warm_bounds(tasks: Tasks, random: Random, seed: Option[u64]) -> Result[(), u64] waits {
     let (time, take controller) = provide.clock(0u64, 1000u64)
     let mut hand = take controller
-    let settings = runner.triggers.law_options().settings
+    let mut settings = runner.triggers.law_options().settings
+    // A memory Store has no packs.
+    settings.pack_bytes = None
     let opening = store.writer_opening(Memory, 2147483648u64, settings)
     let mut db = result.unwrap(store.memory(time, random, take opening))
     let h = result.unwrap(store.bind_declaration(mut db, Migrate, lash.declare_tables))
