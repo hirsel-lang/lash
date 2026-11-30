@@ -1,5 +1,5 @@
 // Authorized reads for the HTTP front.
-fn allowed(d: harness.gateway.Door, f: Front, id: u64, identity: Identity) -> Result[(), u16] waits {
+fn allowed(d: lash.gateway.Door, f: Front, id: u64, identity: Identity) -> Result[(), u16] waits {
     if let Some(take client) = reach(d, f, id, identity, None, false)? {
         runner.client.close(take client)
     }
@@ -14,7 +14,8 @@ fn checked_status(mut client: runner.client.Client, f: Front) -> Result[String, 
     }
 }
 
-fn read_cover[A: codec](mut client: runner.client.Client, f: Front, entry: runner.client.Callee[A, ()], take arg: A) -> Result[runner.client.Seen, u16] waits {
+fn read_cover[A: codec](mut client: runner.client.Client, f: Front, entry: runner.client.Callee[A,
+    ()], take arg: A) -> Result[runner.client.Seen[()], u16] waits {
     let Ok(sub) = runner.client.subscribe(mut client, entry, take arg, f.within_ms) else {
         return Error(503u16)
     }
@@ -23,9 +24,11 @@ fn read_cover[A: codec](mut client: runner.client.Client, f: Front, entry: runne
     Ok(seen ?=> |_| 503u16)
 }
 
-fn history_page(mut client: runner.client.Client, f: Front, before: u64, lines: u64) -> Result[Page, u16] waits {
-    let mut from = harness.page_from(before, lines)
-    let cuts = runner.client.query_as_entry(code.describe(harness.history_cuts), result.unwrap(harness.cut_slots()))
+fn history_page(mut client: runner.client.Client, f: Front, before: u64, lines: u64) -> Result[Page,
+    u16] waits {
+    let mut from = lash.page_from(before, lines)
+    let cuts = runner.client.query_as_entry(code.describe(lash.history_cuts), result.unwrap(
+        lash.cut_slots()))
     let cut_image = read_cover(mut client, f, cuts, (from, before))?
     for r in cut_image.rows {
         if let Some(raw) = view r.value {
@@ -38,7 +41,7 @@ fn history_page(mut client: runner.client.Client, f: Front, before: u64, lines: 
     }
     let image = read_cover(mut client, f, window_entry(), Page(before, before - from))?
     let _ = checked_status(mut client, f)?
-    let codec: std.codec.Codec[harness.View] = std.codec.of()
+    let codec: std.codec.Codec[lash.View] = std.codec.of()
     let mut rows: List[Shown] = list.new()
     for r in image.rows {
         let Some(raw) = view r.value else {
@@ -55,12 +58,14 @@ fn history_page(mut client: runner.client.Client, f: Front, before: u64, lines: 
     Ok(Page(from: from, rows: take rows))
 }
 
-fn waits_page(mut client: runner.client.Client, f: Front) -> Result[List[harness.PendingWait], u16] waits {
-    let codec: std.codec.Codec[harness.Wait] = std.codec.of()
-    let entry = runner.client.query_as_entry(code.describe(harness.pending_waits), result.unwrap(harness.wait_slots()))
+fn waits_page(mut client: runner.client.Client, f: Front) -> Result[List[lash.PendingWait],
+    u16] waits {
+    let codec: std.codec.Codec[lash.Wait] = std.codec.of()
+    let entry = runner.client.query_as_entry(code.describe(lash.pending_waits), result.unwrap(
+        lash.wait_slots()))
     let image = read_cover(mut client, f, entry, ())?
     let _ = checked_status(mut client, f)?
-    let mut waits: List[harness.PendingWait] = list.new()
+    let mut waits: List[lash.PendingWait] = list.new()
     for row in image.rows {
         let Some(raw) = view row.value else {
             continue
@@ -74,19 +79,20 @@ fn waits_page(mut client: runner.client.Client, f: Front) -> Result[List[harness
             return Error(503u16)
         }
         let mut at = width - 25u64
-        let Ok(key) = harness.take_wait_key(row.key, mut at) else {
+        let Ok(key) = lash.take_wait_key(row.key, mut at) else {
             return Error(503u16)
         }
-        if let Some(take open) = harness.open_wait(key, take wait) {
+        if let Some(take open) = lash.open_wait(key, take wait) {
             list.push(mut waits, take open)
         }
     }
     Ok(take waits)
 }
 
-fn visible_sessions(d: harness.gateway.Door, f: Front, identity: Identity) -> Result[List[u64], u16] waits {
+fn visible_sessions(d: lash.gateway.Door, f: Front, identity: Identity) -> Result[List[u64],
+    u16] waits {
     let mut visible: List[u64] = list.new()
-    for id in harness.gateway.listing(d) {
+    for id in lash.gateway.listing(d) {
         match allowed(d, f, id, identity) {
             Ok(()) => list.push(mut visible, id),
             Error(code) => if code != 403u16 && code != 404u16 {
@@ -97,9 +103,11 @@ fn visible_sessions(d: harness.gateway.Door, f: Front, identity: Identity) -> Re
     Ok(take visible)
 }
 
-fn releases_page(mut client: runner.client.Client, f: Front) -> Result[List[release.FiledProposal], u16] waits {
+fn releases_page(mut client: runner.client.Client, f: Front) -> Result[List[release.FiledProposal],
+    u16] waits {
     let codec: std.codec.Codec[release.Proposal] = std.codec.of()
-    let entry = runner.client.query_as_entry(code.describe(release.dev_proposals), result.unwrap(release.proposal_slots()))
+    let entry = runner.client.query_as_entry(code.describe(release.dev_proposals), result.unwrap(
+        release.proposal_slots()))
     let image = read_cover(mut client, f, entry, ())?
     let _ = checked_status(mut client, f)?
     let mut filed: List[release.FiledProposal] = list.new()
@@ -117,7 +125,8 @@ fn releases_page(mut client: runner.client.Client, f: Front) -> Result[List[rele
     Ok(take filed)
 }
 
-fn release_route(d: harness.gateway.Door, f: Front, id: u64, identity: Identity, method: Bytes, req: Request, mut write: WriteHalf) -> () waits {
+fn release_route(d: lash.gateway.Door, f: Front, id: u64, identity: Identity, method: Bytes,
+    req: Request, mut write: WriteHalf) -> () waits {
     let Some(entry) = view f.settle else {
         return reply(mut write, f, 404u16, list.new())
     }
@@ -134,7 +143,7 @@ fn release_route(d: harness.gateway.Door, f: Front, id: u64, identity: Identity,
         }
     }
     if method == b"POST" {
-        let p = match request_position(req) {
+        let p = match request_position(req, identity.caller) {
             Ok(take n) => take n,
             Error(code) => return reply(mut write, f, code, list.new()),
         }
@@ -143,7 +152,7 @@ fn release_route(d: harness.gateway.Door, f: Front, id: u64, identity: Identity,
         }
         return match call_place(d, f, id, identity, p, entry, take ask) {
             Ok(ruling) => {
-                harness.gateway.nudge(d, id);
+                lash.gateway.nudge(d, id);
                 json_reply(mut write, f, 200u16, ruling)
             },
             Error(code) => reply(mut write, f, code, list.new()),

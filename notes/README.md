@@ -22,10 +22,10 @@ journal group when it starts, so `options()` sizes them for one session
 
 ```
 mkdir -p /tmp/notes-data
-hirsel build notes --limit 268435456 --dir /tmp/notes-data \
+hirsel build notes --dir /tmp/notes-data \
   --grant Stdout --grant Clock --grant Random --grant Tasks \
-  --grant 'Net=Listen 127.0.0.0/8 0-65535;Connect 127.0.0.0/8 0-65535' -o notes
-./notes
+  --grant 'Net=Listen 127.0.0.0/8 0-65535;Connect 127.0.0.0/8 0-65535' -o /tmp/notes-agent
+/tmp/notes-agent
 ```
 
 The places listen on loopback only. The program makes a place directory

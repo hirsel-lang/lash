@@ -1,7 +1,8 @@
 // Extend J1 through settlement. The first worker is halted after the blob
 // write. Reopen the cut filesystem and verify that the Once dispatch
 // is in doubt and the body never hits the journal.
-fn law_blob_results(parent: Dir, clock: Clock, random: Random, tasks: Tasks, net: Net, seed: Option[u64]) -> bool waits {
+fn law_blob_results(parent: Dir, clock: Clock, random: Random, tasks: Tasks, net: Net, seed: Option[
+    u64]) -> bool waits {
     let wire_seed = match seed {
         Some(n) => n,
         None => 7u64
@@ -24,7 +25,8 @@ fn law_blob_results(parent: Dir, clock: Clock, random: Random, tasks: Tasks, net
     let allowance = life_bytes(config)
     let status = result.unwrap(runner.status_root())
     let life = Life(config: take config, stop: take stop_in, status: take status)
-    let first = task.spawn(tasks, bytes allowance, FirstBlobLife(life: take life, checkpoint: take checkpoint), first_blob_life)
+    let first = task.spawn(tasks, bytes allowance, FirstBlobLife(life: take life,
+        checkpoint: take checkpoint), first_blob_life)
     if let PlaceEnded = result.unwrap(channel.receive(checkpoints)) {
         fail("blob: place ended before the PUT acknowledgement")
     }
@@ -45,7 +47,8 @@ fn law_blob_results(parent: Dir, clock: Clock, random: Random, tasks: Tasks, net
     })
     std.sim.fs.crash(mut crashed, mut plan)
     let (reopened, replay) = mount(tasks, clock, take crashed, std.sim.world.plan(0u64))
-    let (second, _stop_second, _) = launch(tasks, blob_settings(reopened, clock, random, tasks, net, copy_services(services)))
+    let (second, _stop_second, _) = launch(tasks, blob_settings(reopened, clock, random, tasks, net,
+        copy_services(services)))
     let _ = result.unwrap(result.unwrap(task.join(take second)))
     let _ = stored_blob(reopened, clock, random, tasks, true)
     let _ = unmount(take reopened, take replay)
@@ -60,13 +63,16 @@ fn law_blob_results(parent: Dir, clock: Clock, random: Random, tasks: Tasks, net
     // place is idle and while its journal is reopened for readback.
     let (world, _) = std.sim.world.new(2u64, 0u64, 0u64)
     let (done, finishing): (Sender[()], Receiver[()]) = channel.new(1u64)
-    let keeper = task.spawn(tasks, bytes 65536u64, KeepServer(world: take world, real: clock, stop: take finishing), keep_blob_server)
+    let keeper = task.spawn(tasks, bytes 65536u64, KeepServer(world: take world, real: clock,
+        stop: take finishing), keep_blob_server)
     let mut clean_services = copy_services(services)
     clean_services.blobs = Some(copy_blob_fixture(fixture))
-    let (third, _stop_third, _) = launch(tasks, blob_settings(clean, clock, random, tasks, net, take clean_services))
+    let (third, _stop_third, _) = launch(tasks, blob_settings(clean, clock, random, tasks, net,
+        take clean_services))
     let _ = result.unwrap(result.unwrap(task.join(take third)))
     let reference = option.unwrap(stored_blob(clean, clock, random, tasks, false))
-    let checked = check_blob(fixture, reference) && model_asked(services) == 4u64 && tool_ran(services) == 2u64
+    let checked = check_blob(fixture, reference) && model_asked(services) == 4u64 && tool_ran(
+        services) == 2u64
     drop(take services)
     drop(take fixture)
     let _ = result.unwrap(task.join(take models))
@@ -89,8 +95,9 @@ type Tally {
     ordered: bool
 }
 
-fn tally(read_handle: store.Reader, snap: store.Snapshot, h: harness.Handles, n: u64) -> Tally waits {
-    let mut t = Tally(users: 0u64, systems: 0u64, answers: 0u64, calls: 0u64, results: 0u64, returned: 0u64, resumed: 0u64, ordered: true)
+fn tally(read_handle: store.Reader, snap: store.Snapshot, h: lash.Handles, n: u64) -> Tally waits {
+    let mut t = Tally(users: 0u64, systems: 0u64, answers: 0u64, calls: 0u64, results: 0u64,
+        returned: 0u64, resumed: 0u64, ordered: true)
     let bump_bytes = string.into_bytes("1")
     let resume_bytes = string.into_bytes("woke")
     for pos in 0u64 .. n {
@@ -152,7 +159,8 @@ type Cut: send = Reached(bool, bool) | Beyond
 
 const MATRIX_IDLE_MS: u64 = 100u64
 
-fn approval_rows(read_handle: store.Reader, snap: store.Snapshot, h: harness.Handles, answers: u64) -> bool waits {
+fn approval_rows(read_handle: store.Reader, snap: store.Snapshot, h: lash.Handles, answers: u64) ->
+    bool waits {
     let wait = result.unwrap(store.get(read_handle, snap, h.waits, wait_zero()))
     let reaction = result.unwrap(store.get(read_handle, snap, h.views, 1000u64))
     let runs = result.unwrap(store.get(read_handle, snap, h.views, 4000u64))
@@ -175,13 +183,14 @@ fn approval_rows(read_handle: store.Reader, snap: store.Snapshot, h: harness.Han
         Some(Status(text)) => text == "x",
         _ => false
     }
-    let parked_key = harness.EffectKey(run: 0u64, round: 0u64, kind: harness.TOOL, ordinal: 1u64)
+    let parked_key = lash.EffectKey(run: 0u64, round: 0u64, kind: lash.TOOL, ordinal: 1u64)
     let armed_deadline = match result.unwrap(store.get(read_handle, snap, h.effects, parked_key)) {
         Some(e) => e.deadline > 0u64,
         None => false,
     }
     let patched = match patch {
-        Some(System(p)) => !p.baseline && list.len(p.changes) == 1u64 && p.changes[0].key == "a" && match p.changes[0].text {
+        Some(System(p)) => !p.baseline && list.len(p.changes) == 1u64 && p.changes[0].key == "a" &&
+            match p.changes[0].text {
             Some(text) => text == "x",
             None => false
         },
@@ -202,7 +211,8 @@ fn approval_rows(read_handle: store.Reader, snap: store.Snapshot, h: harness.Han
 // its 4096 reserve unresolved; the run finishes and the session is idle; an
 // Answered run has the complete transcript in order. The approval and park
 // scenario adds one approval, one resumed tool, and a patch from the reaction.
-fn matrix_case(clock: Clock, random: Random, tasks: Tasks, net: Net, scenario: MatrixScenario, site: u64, cut_seed: u64) -> Cut waits {
+fn matrix_case(clock: Clock, random: Random, tasks: Tasks, net: Net, scenario: MatrixScenario,
+    site: u64, cut_seed: u64) -> Cut waits {
     let (seed_dir, seed_server) = mount(tasks, clock, std.sim.fs.new(), std.sim.world.plan(0u64))
     if scenario == ToolAndAnswer {
         seed_session(seed_dir, clock, random, tasks)
@@ -214,11 +224,13 @@ fn matrix_case(clock: Clock, random: Random, tasks: Tasks, net: Net, scenario: M
     std.sim.world.script(mut faults, site, Eio)
     let (model, model_in): (Sender[ModelAsk], Receiver[ModelAsk]) = channel.new(4u64)
     let (tool, tool_in): (Sender[ToolAsk], Receiver[ToolAsk]) = channel.new(4u64)
-    let models = task.spawn(tasks, bytes 65536u64, MatrixModel(inbox: take model_in, scenario: scenario), matrix_model)
+    let models = task.spawn(tasks, bytes 65536u64, MatrixModel(inbox: take model_in,
+        scenario: scenario), matrix_model)
     let tools = task.spawn(tasks, bytes 65536u64, take tool_in, answering_tools)
     let services = Services(model: take model, tool: take tool, blobs: None)
     let (first_dir, first_server) = mount(tasks, clock, take seeded, take faults)
-    let (first, _stop_first, status) = launch(tasks, matrix_settings(scenario, first_dir, clock, random, tasks, net, copy_services(services)))
+    let (first, _stop_first, status) = launch(tasks, matrix_settings(scenario, first_dir, clock,
+        random, tasks, net, copy_services(services)))
     let (first_ended, poisoned) = match task.join(take first) {
         Ok(Error(Open(Store(Poisoned(Other(5)))))) => (true, match latest.read(status).phase {
             Ready => true,
@@ -242,7 +254,8 @@ fn matrix_case(clock: Clock, random: Random, tasks: Tasks, net: Net, scenario: M
     let mut cutting = std.sim.world.plan(cut_seed)
     std.sim.fs.crash(mut cut, mut cutting)
     let (second_dir, second_server) = mount(tasks, clock, take cut, std.sim.world.plan(0u64))
-    let (second, _stop_second, _) = launch(tasks, matrix_settings(scenario, second_dir, clock, random, tasks, net, copy_services(services)))
+    let (second, _stop_second, _) = launch(tasks, matrix_settings(scenario, second_dir, clock,
+        random, tasks, net, copy_services(services)))
     let second_ended = match task.join(take second) {
         Ok(Ok(Stopped(_))) => true,
         _ => false
@@ -250,15 +263,20 @@ fn matrix_case(clock: Clock, random: Random, tasks: Tasks, net: Net, scenario: M
     let asked = model_asked(services)
     let ran = tool_ran(services)
     let (finished_image, _) = unmount(take second_dir, take second_server)
-    let (check_dir, check_server) = mount(tasks, clock, take finished_image, std.sim.world.plan(0u64))
-    let mut db = result.unwrap(store.open(tasks, check_dir, clock, random, runner.triggers.law_options()))
+    let (check_dir, check_server) = mount(tasks, clock, take finished_image, std.sim.world.plan(
+        0u64))
+    let mut db = result.unwrap(store.open(tasks, check_dir, clock, random,
+        runner.triggers.law_options()))
     let snap = store.snapshot(db)
-    let h = result.unwrap(store.bind_declaration(mut db, Open, harness.declare_tables))
-    let session = option.unwrap(result.unwrap(store.get(result.unwrap(store.reader(db, 0u64)), snap, h.session, 0u64)))
-    let run = option.unwrap(result.unwrap(store.get(result.unwrap(store.reader(db, 0u64)), snap, h.runs, 0u64)))
+    let h = result.unwrap(store.bind_declaration(mut db, Open, lash.declare_tables))
+    let session = option.unwrap(result.unwrap(store.get(result.unwrap(store.reader(db, 0u64)), snap,
+        h.session, 0u64)))
+    let run = option.unwrap(result.unwrap(store.get(result.unwrap(store.reader(db, 0u64)), snap,
+        h.runs, 0u64)))
     let t = tally(result.unwrap(store.reader(db, 0u64)), snap, h, session.next_pos)
     let extra = scenario == ApprovalAndPark
-    let approvals = !extra || approval_rows(result.unwrap(store.reader(db, 0u64)), snap, h, t.answers)
+    let approvals = !extra || approval_rows(result.unwrap(store.reader(db, 0u64)), snap, h,
+        t.answers)
     let (finished, done_ok, doubt) = match run.phase {
         Finished(Answered) => (true, true, false),
         Finished(Stopped(why)) if why == "model call in doubt" => (true, false, true),
@@ -283,7 +301,8 @@ fn matrix_case(clock: Clock, random: Random, tasks: Tasks, net: Net, scenario: M
     }
     let once = ran <= 1u64 && (t.returned == 0u64 || ran == 1u64)
     let model_once = asked <= 2u64 && asked >= t.answers && asked <= t.answers + doubts
-    let spend = run.spend.known == 15u64 * t.answers && run.spend.reserved == 0u64 && run.spend.unresolved == 4096u64 * doubts
+    let spend = run.spend.known == 15u64 * t.answers && run.spend.reserved == 0u64 &&
+        run.spend.unresolved == 4096u64 * doubts
     let idle = match session.active_run {
         None => true,
         Some(_) => false
@@ -301,12 +320,16 @@ fn matrix_case(clock: Clock, random: Random, tasks: Tasks, net: Net, scenario: M
         } else {
             0u64
         }
-        t.systems == systems && t.results == calls && t.calls == calls && t.resumed == resumes && session.next_pos == 1u64 + systems + t.answers + t.results && (!done_ok || t.answers == 2u64)
+        t.systems == systems && t.results == calls && t.calls == calls && t.resumed == resumes &&
+            session.next_pos == 1u64 + systems + t.answers + t.results && (!done_ok || t.answers ==
+            2u64)
     }
-    Reached(first_ended && second_ended && finished && once && model_once && spend && idle && shape && approvals, poisoned)
+    Reached(first_ended && second_ended && finished && once && model_once && spend && idle &&
+        shape && approvals, poisoned)
 }
 
-fn check_matrix(clock: Clock, random: Random, tasks: Tasks, net: Net, scenario: MatrixScenario) -> () waits {
+fn check_matrix(clock: Clock, random: Random, tasks: Tasks, net: Net, scenario: MatrixScenario) ->
+    () waits {
     let mut site = 0u64
     let mut poisoned = 0u64
     loop {
@@ -337,7 +360,8 @@ fn check_matrix(clock: Clock, random: Random, tasks: Tasks, net: Net, scenario: 
 }
 
 @test
-fn test_crash_matrix(clock: Clock, random: Random, tasks: Tasks, net: Net, seed_grant: Env) -> Result[(), ()] waits {
+fn test_crash_matrix(clock: Clock, random: Random, tasks: Tasks, net: Net, seed_grant: Env) ->
+    Result[(), ()] waits {
     if let Some(seed) = std.sim.world.test_seed(seed_grant) {
         // The ordinary law sweeps every site. A campaign seed samples a
         // scenario, EIO site and crash image, with a reached site required.
@@ -377,38 +401,42 @@ const LATE_TOOL_MS: u64 = 4000u64
 
 const SLOW_TOOL_MS: u64 = 2000u64
 
-fn race_agent() -> harness.Agent[Grants, ()] {
+fn race_agent() -> lash.Agent[Grants, ()] {
     let mut a = crash_agent()
     a.limits.model_ms = RACE_MODEL_MS
     a.limits.tool_ms = RACE_TOOL_MS
     a
 }
 
-fn race_wired() -> Result[harness.Wiring, harness.Refused] {
-    harness.wiring(code.describe(race_advance), code.describe(race_effect))
+fn race_wired() -> Result[lash.Wiring, lash.Refused] {
+    lash.wiring(code.describe(race_advance), code.describe(race_effect))
 }
 
-fn race_advance(mut tx: store.Tx, h: harness.Handles, caller: store.Caller, take wake: runner.park.ParkId) -> Result[(), harness.Refused] {
+fn race_advance(mut tx: store.Tx, h: lash.Handles, caller: store.Caller,
+    take wake: runner.park.ParkId) -> Result[(), lash.Refused] {
     let w = race_wired()?
-    harness.advance_park(mut tx, h, race_agent(), w, take wake)
+    lash.advance_park(mut tx, h, race_agent(), w, take wake)
 }
 
-fn race_effect(g: Grants, caller: store.Caller, take key: harness.EffectKey) -> Result[harness.Worked, Capacity] waits {
+fn race_effect(g: Grants, caller: store.Caller, take key: lash.EffectKey) -> Result[lash.Worked,
+    Capacity] waits {
     let Some(ctx) = view g.context else {
         fail("only an attempt's G reaches an effect; a bind's G has no trigger context")
     }
-    harness.effect(ctx, g.handles, g, take key, race_agent(), code.describe(race_settle), None)
+    lash.effect(ctx, g.handles, g, take key, race_agent(), code.describe(race_settle), None)
 }
 
-fn race_settle(mut tx: store.Tx, h: harness.Handles, a: runner.triggers.Attempt, take m: harness.Settle) -> Result[harness.Filed, store.Error] {
+fn race_settle(mut tx: store.Tx, h: lash.Handles, a: runner.triggers.Attempt,
+    take m: lash.Settle) -> Result[lash.Filed, store.Error] {
     let Ok(w) = race_wired() else {
         return Error(Missing("harness: wiring"))
     }
-    harness.settle(mut tx, h, race_agent(), w, a, take m)
+    lash.settle(mut tx, h, race_agent(), w, a, take m)
 }
 
-fn race_place(mut r: runner.Registry[Grants, harness.Handles]) -> Result[(), runner.RegisterError] {
-    harness.register_standard(mut r, code.describe(race_advance), code.describe(race_effect), code.describe(race_settle), harness.select_handles, BYTES, BYTES)
+fn race_place(mut r: runner.Registry[Grants, lash.Handles]) -> Result[(), runner.RegisterError] {
+    lash.register_standard(mut r, code.describe(race_advance), code.describe(race_effect),
+        code.describe(race_settle), lash.select_handles, BYTES, BYTES)
 }
 
 // Which reply comes after its deadline.
@@ -469,14 +497,15 @@ fn late_tool_service(take seed: LateToolSeed) -> () waits {
 type Raced {
     asked: u64,
     ran: u64,
-    finish: Option[harness.Finish],
-    spend: harness.Spend,
+    finish: Option[lash.Finish],
+    spend: lash.Spend,
     next_pos: u64,
-    result: Option[harness.Outcome],
+    result: Option[lash.Outcome],
     said: String
 }
 
-fn race_case(parent: Dir, clock: Clock, random: Random, tasks: Tasks, net: Net, late: Late) -> Raced waits {
+fn race_case(parent: Dir, clock: Clock, random: Random, tasks: Tasks, net: Net, late: Late) ->
+    Raced waits {
     let mut name = string.with_capacity(32u64)
     let dir = result.unwrap(host.mkdtemp(parent, mut name))
     seed_with(dir, clock, random, tasks, race_agent(), result.unwrap(race_wired()))
@@ -492,10 +521,13 @@ fn race_case(parent: Dir, clock: Clock, random: Random, tasks: Tasks, net: Net, 
         SlowTool => SLOW_TOOL_MS,
         LateModel => 0u64
     }
-    let models = task.spawn(tasks, bytes 65536u64, LateModelSeed(inbox: take model_in, clock: clock, hold_ms: model_hold), late_model_service)
-    let tools = task.spawn(tasks, bytes 65536u64, LateToolSeed(inbox: take tool_in, clock: clock, hold_ms: tool_hold), late_tool_service)
+    let models = task.spawn(tasks, bytes 65536u64, LateModelSeed(inbox: take model_in, clock: clock,
+        hold_ms: model_hold), late_model_service)
+    let tools = task.spawn(tasks, bytes 65536u64, LateToolSeed(inbox: take tool_in, clock: clock,
+        hold_ms: tool_hold), late_tool_service)
     let services = Services(model: take model, tool: take tool, blobs: None)
-    let config = settings_of(code.describe(race_place), harness.entries(result.unwrap(race_wired())), dir, clock, random, tasks, net, copy_services(services), Some(IDLE_MS))
+    let config = settings_of(code.describe(race_place), lash.entries(result.unwrap(race_wired())),
+        dir, clock, random, tasks, net, copy_services(services), Some(IDLE_MS))
     let (life, _stop, _) = launch(tasks, take config)
     let ended = task.join(take life)
     if let Ok(Ok(Stopped(_))) = ended {} else {
@@ -505,17 +537,20 @@ fn race_case(parent: Dir, clock: Clock, random: Random, tasks: Tasks, net: Net, 
     let ran = tool_ran(services)
     let mut db = result.unwrap(store.open(tasks, dir, clock, random, runner.triggers.law_options()))
     let snap = store.snapshot(db)
-    let h = result.unwrap(store.bind_declaration(mut db, Open, harness.declare_tables))
-    let session = option.unwrap(result.unwrap(store.get(result.unwrap(store.reader(db, 0u64)), snap, h.session, 0u64)))
-    let run = option.unwrap(result.unwrap(store.get(result.unwrap(store.reader(db, 0u64)), snap, h.runs, 0u64)))
-    let ending: Option[harness.Finish] = match run.phase {
+    let h = result.unwrap(store.bind_declaration(mut db, Open, lash.declare_tables))
+    let session = option.unwrap(result.unwrap(store.get(result.unwrap(store.reader(db, 0u64)), snap,
+        h.session, 0u64)))
+    let run = option.unwrap(result.unwrap(store.get(result.unwrap(store.reader(db, 0u64)), snap,
+        h.runs, 0u64)))
+    let ending: Option[lash.Finish] = match run.phase {
         Finished(f) => Some(clone(f)),
         _ => None
     }
-    let mut outcome: Option[harness.Outcome] = None
+    let mut outcome: Option[lash.Outcome] = None
     let mut said = string.new()
     for pos in 0u64 .. session.next_pos {
-        match result.unwrap(store.get(result.unwrap(store.reader(db, 0u64)), snap, h.entries, pos)) {
+        match result.unwrap(store.get(result.unwrap(store.reader(db, 0u64)), snap, h.entries,
+            pos)) {
             Some(ToolResult(_, o, _)) => {
                 outcome = Some(clone(o))
             },
@@ -525,7 +560,8 @@ fn race_case(parent: Dir, clock: Clock, random: Random, tasks: Tasks, net: Net, 
             _ => (),
         }
     }
-    let raced = Raced(asked: asked, ran: ran, finish: take ending, spend: clone(run.spend), next_pos: session.next_pos, result: take outcome, said: take said)
+    let raced = Raced(asked: asked, ran: ran, finish: take ending, spend: clone(run.spend),
+        next_pos: session.next_pos, result: take outcome, said: take said)
     result.unwrap(store.close(take db))
     let Services(model: take m2, tool: take t2, ..) = take services
     let _ = take m2
@@ -540,10 +576,12 @@ fn spent_as(r: Raced, known: u64, unresolved: u64) -> bool {
     r.spend.known == known && r.spend.reserved == 0u64 && r.spend.unresolved == unresolved
 }
 
-fn cancelling(mut db: store.Db, h: harness.Handles, who: store.Caller) -> Result[harness.Finish, harness.Refused] waits {
+fn cancelling(mut db: store.Db, h: lash.Handles, who: store.Caller) -> Result[lash.Finish,
+    lash.Refused] waits {
     let w = wired()?
-    let ran = store.run(mut db, None, (store.copy_env(h), store.copy_env(who), store.copy_env(w)), fn(mut tx, call_env) -> Result[harness.Finish, harness.Refused] {
-        harness.cancel(mut tx, call_env.0, call_env.2, call_env.1, 0u64)
+    let ran = store.run(mut db, None, (store.copy_env(h), store.copy_env(who), store.copy_env(w)),
+        fn(mut tx, call_env) -> Result[lash.Finish, lash.Refused] {
+        lash.cancel(mut tx, call_env.0, call_env.2, call_env.1, 0u64)
     })
     match take ran {
         Ok(Committed(done)) => {
@@ -555,7 +593,8 @@ fn cancelling(mut db: store.Db, h: harness.Handles, who: store.Caller) -> Result
     }
 }
 
-fn cancel_approval_race(parent: Dir, clock: Clock, random: Random, tasks: Tasks, decide_first: bool) -> bool waits {
+fn cancel_approval_race(parent: Dir, clock: Clock, random: Random, tasks: Tasks,
+    decide_first: bool) -> bool waits {
     let mut name = string.with_capacity(32u64)
     let dir = result.unwrap(host.mkdtemp(parent, mut name))
     let mut holds: List[u8] = list.new()
@@ -563,19 +602,21 @@ fn cancel_approval_race(parent: Dir, clock: Clock, random: Random, tasks: Tasks,
     let a = gated(take holds)
     let mut db = answered(dir, clock, random, tasks, bump_call("{}"))
     kick(mut db, a)
-    let h = result.unwrap(store.bind_declaration(mut db, Open, harness.declare_tables))
-    let refused = match cancelling(mut db, h, store.Caller(issuer: 2u8, subject: string.into_bytes("alice"))) {
+    let h = result.unwrap(store.bind_declaration(mut db, Open, lash.declare_tables))
+    let refused = match cancelling(mut db, h, store.Caller(issuer: 2u8, subject: string.into_bytes(
+        "alice"))) {
         Error(NotAllowed) => true,
         _ => false
     }
-    let d = decision(harness.approval_key("bump", 1u64, Inline(string.into_bytes("{}"))), true)
+    let d = decision(lash.approval_key("bump", 1u64, Inline(string.into_bytes("{}"))), true)
     let was_approved = decide_first && match deciding(mut db, a, alice(), clone(d)) {
         Ok(Approved) => true,
         _ => false
     }
     let ended = cancelling(mut db, h, alice())
     let repeated = deciding(mut db, a, alice(), take d)
-    let got = result.unwrap(store.get(result.unwrap(store.reader(db, 0u64)), store.snapshot(db), h.waits, wait_zero()))
+    let got = result.unwrap(store.get(result.unwrap(store.reader(db, 0u64)), store.snapshot(db),
+        h.waits, wait_zero()))
     let race_won = if decide_first {
         was_approved && match (take repeated, take got) {
             (Ok(Approved), Some(Decided(_, true))) => true,
@@ -597,18 +638,20 @@ fn cancel_approval_race(parent: Dir, clock: Clock, random: Random, tasks: Tasks,
 
 type ParkOrder: key = CancelFirst | ResumeFirst | DeadlineFirst
 
-fn cancel_park_race(parent: Dir, clock: Clock, random: Random, tasks: Tasks, ordering: ParkOrder) -> bool waits {
+fn cancel_park_race(parent: Dir, clock: Clock, random: Random, tasks: Tasks, ordering: ParkOrder) ->
+    bool waits {
     let mut name = string.with_capacity(32u64)
     let dir = result.unwrap(host.mkdtemp(parent, mut name))
     let mut a = crash_agent()
     if ordering == DeadlineFirst {
         a.limits.tool_ms = 0u64
     }
-    list.push(mut a.tools, harness.inside("park", "waits for a wake", "{}", code.describe(park)))
-    let mut db = answered(dir, clock, random, tasks, harness.Call(id: "c1", name: "park", args: Inline(string.into_bytes("{}"))))
+    list.push(mut a.tools, lash.inside("park", "waits for a wake", "{}", code.describe(park)))
+    let mut db = answered(dir, clock, random, tasks, lash.Call(id: "c1", name: "park", args: Inline(
+        string.into_bytes("{}"))))
     kick(mut db, a)
     kick(mut db, a)
-    let h = result.unwrap(store.bind_declaration(mut db, Open, harness.declare_tables))
+    let h = result.unwrap(store.bind_declaration(mut db, Open, lash.declare_tables))
     let was_parked = match member(mut db) {
         Parked(_) => true,
         _ => false
@@ -621,7 +664,8 @@ fn cancel_park_race(parent: Dir, clock: Clock, random: Random, tasks: Tasks, ord
     let repeated = cancelling(mut db, h, alice())
     let settled = match (ordering, filed, member(mut db)) {
         (CancelFirst, Ignored, Settled(Tool(Failed(why)))) => why == "run cancelled",
-        (ResumeFirst, Recorded, Settled(Tool(Returned(Inline(out))))) => out == string.into_bytes("woke"),
+        (ResumeFirst, Recorded, Settled(Tool(Returned(Inline(out))))) => out == string.into_bytes(
+            "woke"),
         (DeadlineFirst, Ignored, Settled(Tool(Failed(why)))) => why == "tool deadline",
         _ => false,
     }
@@ -635,19 +679,24 @@ fn cancel_park_race(parent: Dir, clock: Clock, random: Random, tasks: Tasks, ord
 
 // Start from the committed dispatch marker and deliver the model reply
 // through the same runner attempt fence as the real worker.
-fn cancel_model_race(parent: Dir, clock: Clock, random: Random, tasks: Tasks, cancel_first: bool) -> bool waits {
+fn cancel_model_race(parent: Dir, clock: Clock, random: Random, tasks: Tasks, cancel_first: bool) ->
+    bool waits {
     let mut name = string.with_capacity(32u64)
     let dir = result.unwrap(host.mkdtemp(parent, mut name))
     seed_session(dir, clock, random, tasks)
     let mut db = result.unwrap(store.open(tasks, dir, clock, random, runner.triggers.law_options()))
-    let h = result.unwrap(store.bind_declaration(mut db, Open, harness.declare_tables))
+    let h = result.unwrap(store.bind_declaration(mut db, Open, lash.declare_tables))
     let who = store.Caller(issuer: 1u8, subject: list.new())
-    let id = harness.EffectKey(run: 0u64, round: 0u64, kind: harness.MODEL, ordinal: 0u64)
-    let pending = option.unwrap(result.unwrap(runner.triggers.next_pending(result.unwrap(store.reader(db, 0u64)), store.snapshot(db), h.triggers, fn(candidate: runner.triggers.Id) -> bool {
+    let id = lash.EffectKey(run: 0u64, round: 0u64, kind: lash.MODEL, ordinal: 0u64)
+    let pending = option.unwrap(result.unwrap(runner.triggers.next_pending(result.unwrap(
+        store.reader(db, 0u64)), store.snapshot(db), h.triggers, fn(
+        candidate: runner.triggers.Id) -> bool {
         false
     })))
-    let marked = store.run(mut db, None, (store.copy_env(h), store.copy_env(id), store.copy_env(pending)), fn(mut tx, call_env) -> Result[runner.triggers.Attempt, runner.triggers.Error] {
-        let Body(attempt) = runner.triggers.start(mut tx, call_env.0 .triggers, call_env.2, list.new())? else {
+    let marked = store.run(mut db, None, (store.copy_env(h), store.copy_env(id), store.copy_env(
+        pending)), fn(mut tx, call_env) -> Result[runner.triggers.Attempt, runner.triggers.Error] {
+        let Body(attempt) = runner.triggers.start(mut tx, call_env.0 .triggers, call_env.2,
+            list.new())? else {
             fail("cancel race: no granted attempt")
         }
         let mut e = option.unwrap(store.fetch(tx, call_env.0 .effects, call_env.1) ?=> Store)
@@ -664,13 +713,14 @@ fn cancel_model_race(parent: Dir, clock: Clock, random: Random, tasks: Tasks, ca
         Ok(Cancelled) => true,
         _ => false
     }
-    let mut reg: runner.Registry[Grants, harness.Handles] = runner.registry()
+    let mut reg: runner.Registry[Grants, lash.Handles] = runner.registry()
     result.unwrap(place(mut reg))
-    let c: std.codec.Codec[harness.Settle] = std.codec.of()
-    let r: std.codec.Codec[harness.Filed] = std.codec.of()
+    let c: std.codec.Codec[lash.Settle] = std.codec.of()
+    let r: std.codec.Codec[lash.Filed] = std.codec.of()
     let key = result.unwrap(runner.attempt_key(code.describe(settle), c, r))
     let mut raw: Bytes = list.new()
-    result.unwrap(std.codec.encode(c, harness.Settle(key: id, receipt: Some(Model(scripted_answer(true)))), mut raw))
+    result.unwrap(std.codec.encode(c, lash.Settle(key: id, receipt: Some(Model(scripted_answer(
+        true)))), mut raw))
     let reply = runner.apply_attempt(mut db, reg, h, h.triggers, who, dispatched.value, key, raw)
     let fenced = match take reply {
         Ok(Committed(done)) if !cancel_first => {
@@ -683,8 +733,10 @@ fn cancel_model_race(parent: Dir, clock: Clock, random: Random, tasks: Tasks, ca
     }
     let terminal = cancelling(mut db, h, who)
     let snap = store.snapshot(db)
-    let stored_run = option.unwrap(result.unwrap(store.get(result.unwrap(store.reader(db, 0u64)), snap, h.runs, 0u64)))
-    let session = option.unwrap(result.unwrap(store.get(result.unwrap(store.reader(db, 0u64)), snap, h.session, 0u64)))
+    let stored_run = option.unwrap(result.unwrap(store.get(result.unwrap(store.reader(db, 0u64)),
+        snap, h.runs, 0u64)))
+    let session = option.unwrap(result.unwrap(store.get(result.unwrap(store.reader(db, 0u64)), snap,
+        h.session, 0u64)))
     let phase_won = match stored_run.phase {
         Finished(Cancelled) => cancel_first,
         Finished(Answered) => !cancel_first,
@@ -696,13 +748,16 @@ fn cancel_model_race(parent: Dir, clock: Clock, random: Random, tasks: Tasks, ca
         _ => false,
     }
     let final_rows = if cancel_first {
-        stored_run.spend.known == 0u64 && stored_run.spend.unresolved == 4096u64 && session.next_pos == 2u64
+        stored_run.spend.known == 0u64 && stored_run.spend.unresolved == 4096u64 &&
+            session.next_pos == 2u64
     } else {
-        stored_run.spend.known == 15u64 && stored_run.spend.unresolved == 0u64 && session.next_pos == 3u64
+        stored_run.spend.known == 15u64 && stored_run.spend.unresolved == 0u64 &&
+            session.next_pos == 3u64
     }
     result.unwrap(store.close(take db))
     result.unwrap(std.dir.remove_all(parent, name))
-    first && fenced && phase_won && cancel_receipt && final_rows && stored_run.spend.reserved == 0u64 && session.active_run == None
+    first && fenced && phase_won && cancel_receipt && final_rows && stored_run.spend.reserved ==
+        0u64 && session.active_run == None
 }
 
 // Law D1 (astra: deadline races): a deadline and a reply race for one
@@ -719,9 +774,11 @@ fn cancel_model_race(parent: Dir, clock: Clock, random: Random, tasks: Tasks, ca
 //   changes nothing: the tool's "1" is Returned and the run is the plain one.
 // Oracle: the services' own counts and the outcomes and spend derived by
 // hand from the script (10+5 tokens per answer).
-pub fn law_deadline_races(parent: Dir, clock: Clock, random: Random, tasks: Tasks, net: Net) -> u64 waits {
+pub fn law_deadline_races(parent: Dir, clock: Clock, random: Random, tasks: Tasks, net: Net) ->
+    u64 waits {
     let a = race_case(parent, clock, random, tasks, net, LateModel)
-    let model_late = a.asked == 1u64 && a.ran == 0u64 && a.next_pos == 2u64 && spent_as(a, 0u64, 4096u64) && match a.finish {
+    let model_late = a.asked == 1u64 && a.ran == 0u64 && a.next_pos == 2u64 && spent_as(a, 0u64,
+        4096u64) && match a.finish {
         Some(Stopped(why)) => why == "model call in doubt",
         _ => false
     }
@@ -729,7 +786,8 @@ pub fn law_deadline_races(parent: Dir, clock: Clock, random: Random, tasks: Task
         return 1u64
     }
     let b = race_case(parent, clock, random, tasks, net, LateTool)
-    let tool_late = b.asked == 2u64 && b.ran == 1u64 && b.next_pos == 5u64 && spent_as(b, 30u64, 0u64) && b.said == "done" && match b.result {
+    let tool_late = b.asked == 2u64 && b.ran == 1u64 && b.next_pos == 5u64 && spent_as(b, 30u64,
+        0u64) && b.said == "done" && match b.result {
         Some(InDoubt) => true,
         _ => false
     } && match b.finish {
@@ -740,7 +798,8 @@ pub fn law_deadline_races(parent: Dir, clock: Clock, random: Random, tasks: Task
         return 2u64
     }
     let c = race_case(parent, clock, random, tasks, net, SlowTool)
-    let prompt = c.asked == 2u64 && c.ran == 1u64 && c.next_pos == 5u64 && spent_as(c, 30u64, 0u64) && c.said == "done" && match c.result {
+    let prompt = c.asked == 2u64 && c.ran == 1u64 && c.next_pos == 5u64 && spent_as(c, 30u64,
+        0u64) && c.said == "done" && match c.result {
         Some(Returned(Inline(out))) => out == string.into_bytes("1"),
         _ => false
     } && match c.finish {
@@ -775,7 +834,8 @@ pub fn law_deadline_races(parent: Dir, clock: Clock, random: Random, tasks: Task
 }
 
 @test
-fn test_deadline_races(parent: Dir, clock: Clock, random: Random, tasks: Tasks, net: Net) -> Result[(), u64] waits {
+fn test_deadline_races(parent: Dir, clock: Clock, random: Random, tasks: Tasks, net: Net) -> Result[
+    (), u64] waits {
     // The law answers the first case that broke, or 0.
     let bad = law_deadline_races(parent, clock, random, tasks, net)
     if bad == 0u64 {
@@ -789,9 +849,9 @@ fn unused_peer(g: Grants, id: String) -> Option[mcp_tools.Peer] {
     None
 }
 
-fn catalog_agent() -> harness.Agent[Grants, ()] {
+fn catalog_agent() -> lash.Agent[Grants, ()] {
     let mut a = sectioned(false)
     a.mcp_peer = Some(code.describe(unused_peer))
-    list.push(mut a.gates, harness.Gate(name: "approval", check: code.describe(hold_gate)))
+    list.push(mut a.gates, lash.Gate(name: "approval", check: code.describe(hold_gate)))
     a
 }

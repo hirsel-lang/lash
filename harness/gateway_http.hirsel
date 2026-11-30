@@ -1,4 +1,4 @@
-// Module gateway_http (package harness): the gateway's HTTP front. It serves /sessions
+// Module gateway_http (package hirsel.ai/lash): the gateway's HTTP front. It serves /sessions
 // and holds each browser's event stream itself, so a session's place runs only while
 // the session works: a stream follows the place through a wire client while the session
 // is busy and lets go of it when the session is quiet, and the place then stops by
@@ -11,8 +11,8 @@
 // Content-Length or none.
 //
 // Routes: GET /sessions lists ids; POST /sessions creates a session keyed by the body;
-// DELETE /sessions/{id}; POST /sessions/{id}/messages takes a JSON `harness.Submit`;
-// POST /sessions/{id}/decisions a JSON `harness.Decision`; GET /sessions/{id}/events is
+// DELETE /sessions/{id}; POST /sessions/{id}/messages takes a JSON `lash.Submit`;
+// POST /sessions/{id}/decisions a JSON `lash.Decision`; GET /sessions/{id}/events is
 // the status and the transcript's last `tail` rows (`?tail=N`, at most and by default
 // the front's `tail_lines`) and every later row as
 // server-sent events, one JSON `Shown` per changed row and a comment as a heartbeat;
@@ -29,7 +29,7 @@
 // One transcript row as a stream sends it: its position and its view.
 pub type Shown: codec + send {
     at: u64,
-    line: harness.View
+    line: lash.View
 }
 
 // Draft text that continues the last snapshot or delta: `at` is the draft offset where
@@ -40,7 +40,7 @@ pub type PreviewDelta: codec + send {
     text: String
 }
 
-// The rows of `harness.Page(before, lines)`: every row at `from` or later and before
+// The rows of `lash.Page(before, lines)`: every row at `from` or later and before
 // `before`. The next older page is `before = from`; at `from` 1 there is none.
 pub type Page: codec + send {
     from: u64,
@@ -61,20 +61,20 @@ const RECONNECT_MS: u64 = 20u64
 const PAGE_LINES_MAX: u64 = 256u64
 
 // What the front needs from a session's place: its submit and decide entries and a query
-// over `harness.window`, and how to reach it. A new session starts as `agent` with
+// over `lash.window`, and how to reach it. A new session starts as `agent` with
 // `narrow`. Each connection's task spends `conn_bytes`, which must hold a wire client.
 pub type Front: send {
     bind: StaticFn[fn((), Bytes) -> Result[runner.BoundCaller, runner.BindRefusal] waits],
     bind_bytes: u64,
     bind_steps: u64,
     authority: Bytes,
-    submit: runner.client.Callee[harness.Submit, Result[harness.Disposition, harness.Refused]],
-    decide: runner.client.Callee[harness.Decision, Result[harness.Ruling, harness.Refused]],
-    settle: Option[runner.client.Callee[release.DevSettlement, Result[harness.Filed, harness.Refused]]],
+    submit: runner.client.Callee[lash.Submit, Result[lash.Disposition, lash.Refused]],
+    decide: runner.client.Callee[lash.Decision, Result[lash.Ruling, lash.Refused]],
+    settle: Option[runner.client.Callee[release.DevSettlement, Result[lash.Filed, lash.Refused]]],
     keys: List[Bytes],
     socket: std.wsock.Config,
     agent: String,
-    narrow: harness.Narrow,
+    narrow: lash.Narrow,
     preview: Option[preview.Door],
     tasks: Tasks,
     clock: Clock,
@@ -95,12 +95,18 @@ pub opaque type Served {
 }
 
 fn copy_front(f: Front) -> Front {
-    Front(bind: f.bind, bind_bytes: f.bind_bytes, bind_steps: f.bind_steps, authority: clone(f.authority), submit: clone(f.submit), decide: clone(f.decide), settle: clone(f.settle), keys: clone(f.keys), socket: clone(f.socket), agent: string.from(f.agent), narrow: clone(f.narrow), preview: copy_preview(f.preview), tasks: f.tasks, clock: f.clock, random: f.random, net: f.net, tail_lines: f.tail_lines, within_ms: f.within_ms, beat_ms: f.beat_ms, conn_bytes: f.conn_bytes, conns_max: f.conns_max, head_max: f.head_max, body_max: f.body_max)
+    Front(bind: f.bind, bind_bytes: f.bind_bytes, bind_steps: f.bind_steps, authority: clone(
+        f.authority), submit: clone(f.submit), decide: clone(f.decide), settle: clone(f.settle),
+        keys: clone(f.keys), socket: clone(f.socket), agent: string.from(f.agent), narrow: clone(
+        f.narrow), preview: copy_preview(f.preview), tasks: f.tasks, clock: f.clock,
+        random: f.random, net: f.net, tail_lines: f.tail_lines, within_ms: f.within_ms,
+        beat_ms: f.beat_ms, conn_bytes: f.conn_bytes, conns_max: f.conns_max, head_max: f.head_max,
+        body_max: f.body_max)
 }
 
-fn window_entry() -> runner.client.Callee[harness.Window, ()] {
-    let codec: std.codec.Codec[harness.View] = std.codec.of()
-    runner.client.query_as_entry(code.describe(harness.window), result.unwrap(harness.window_slots()))
+fn window_entry() -> runner.client.Callee[lash.Window, ()] {
+    let codec: std.codec.Codec[lash.View] = std.codec.of()
+    runner.client.query_as_entry(code.describe(lash.window), result.unwrap(lash.window_slots()))
 }
 
 fn copy_preview(p: Option[preview.Door]) -> Option[preview.Door] {
@@ -115,7 +121,7 @@ fn deadline_ms(c: Clock, ms: u64) -> u64 {
 }
 
 // ---- reaching a session ----
-fn turned(why: harness.gateway.Refused) -> u16 {
+fn turned(why: lash.gateway.Refused) -> u16 {
     match why {
         Unknown => 404u16,
         Denied => 403u16,
@@ -129,18 +135,23 @@ fn turned(why: harness.gateway.Refused) -> u16 {
 // Checks a cold ACL before waking a place. If the place is already running,
 // authorize on its live query. A disconnect retries the check as well as the
 // connection, since the place may have unloaded in between.
-fn reach(d: harness.gateway.Door, f: Front, id: u64, identity: Identity, resume: Option[runner.wire_client.Resume], wake: bool) -> Result[Option[runner.client.Client], u16] waits {
+fn reach(d: lash.gateway.Door, f: Front, id: u64, identity: Identity, resume: Option[
+    runner.wire_client.Resume], wake: bool) -> Result[Option[runner.client.Client], u16] waits {
     let until = deadline_ms(f.clock, f.within_ms)
     loop {
-        match harness.gateway.access(d, id, identity.caller, wake) {
+        match lash.gateway.access(d, id, identity.caller, wake) {
             Ok(None) => return Ok(None),
             Ok(Some(take lease)) => {
                 if let Some(dialer) = platform.local.dialer(lease) {
-                    let opened = runner.client.client_dial(dialer, f.clock, f.random, f.keys, f.socket, Some(clone(identity.credential)), resume)
+                    let source = lash.gateway.credential_source(identity.credential)
+                    let budget = runner.client.client_cost(source)
+                    let opened = runner.client.client_dial(f.tasks, budget, dialer, f.clock,
+                        f.random, f.keys, f.socket, take source, resume)
                     if let Ok(take c) = take opened {
                         let mut client = take c
                         let who = runner.client.bound_caller(client)
-                        if who.issuer != identity.caller.issuer || who.subject != identity.caller.subject {
+                        if who.issuer != identity.caller.issuer || who.subject !=
+                            identity.caller.subject {
                             runner.client.close(take client)
                             return Error(403u16)
                         }
@@ -175,32 +186,37 @@ type Identity {
     caller: store.Caller,
 }
 
-fn request_position(req: Request) -> Result[runner.wire_client.Resume, u16] {
+fn request_position(req: Request, caller: store.Caller) -> Result[runner.wire_client.Resume, u16] {
     let Some(at) = field(req, "idempotency-key") else {
         return Error(400u16)
     }
     let Some((stream, p)) = runner.http_identity(at) else {
         return Error(400u16)
     }
-    Ok(runner.wire_client.Resume(stream: stream, next: p))
+    Ok(runner.wire_client.Resume(caller: clone(caller), stream: stream, next: p))
 }
 
 fn bearer(f: Front, req: Request) -> Result[Identity, runner.BindRefusal] waits {
     let Some(auth) = field(req, "authorization") else {
         return Error(Rejected)
     }
-    if list.len(auth) <= 7u64 || !std.http1.equal_ascii(std.http.copy_bytes(list.slice(auth, 0u64, 7u64)), string.as_bytes("Bearer ")) {
+    if list.len(auth) <= 7u64 || !std.http1.equal_ascii(std.http.copy_bytes(list.slice(auth, 0u64,
+        7u64)), string.as_bytes("Bearer ")) {
         return Error(Rejected)
     }
-    let Some(take credential) = std.base64.decode(std.http.copy_bytes(list.slice(auth, 7u64, list.len(auth)))) else {
+    let Some(take credential) = std.base64.decode(std.http.copy_bytes(list.slice(auth, 7u64,
+        list.len(auth)))) else {
         return Error(Rejected)
     }
-    let runner.BoundCaller(caller: take caller, ..) = runner.bind_credential(f.tasks, f.clock, (), f.bind, clone(credential), f.bind_bytes, f.bind_steps)?
+    let runner.BoundCaller(caller: take caller, ..) = runner.bind_credential(f.tasks, f.clock, (),
+        f.bind, clone(credential), f.bind_bytes, f.bind_steps)?
     Ok(Identity(credential: take credential, caller: take caller))
 }
 
-fn call_place[A: codec, R: codec](d: harness.gateway.Door, f: Front, id: u64, identity: Identity, at: runner.wire_client.Resume, e: runner.client.Callee[A, Result[R, harness.Refused]], take a: A) -> Result[R, u16] waits {
-    let mut client = option.unwrap(reach(d, f, id, identity, Some(at), true)?)
+fn call_place[A: codec, R: codec](d: lash.gateway.Door, f: Front, id: u64, identity: Identity,
+    at: runner.wire_client.Resume, e: runner.client.Callee[A, Result[R, lash.Refused]],
+    take a: A) -> Result[R, u16] waits {
+    let mut client = option.unwrap(reach(d, f, id, identity, Some(clone(at)), true)?)
     let replied = runner.client.call(mut client, e, take a, int.truncate(f.within_ms))
     runner.client.close(take client)
     match take replied {
@@ -222,9 +238,9 @@ fn busy(status: String) -> bool {
 type Following {
     client: runner.client.Client,
     signal: runner.client.Signal,
-    status: u32,
-    pending: u32,
-    sub: u32,
+    status: runner.client.Subscription[()],
+    pending: runner.client.Subscription[()],
+    sub: runner.client.Subscription[()],
     version: u64,
     fresh: bool,
     hold_until: u64,
@@ -233,7 +249,8 @@ type Following {
 // A client following the session's transcript. One opened for a nudge stays at least one
 // beat even if the session looks quiet, so a change whose run has not yet written its
 // busy status is not missed.
-fn follow_from(d: harness.gateway.Door, f: Front, id: u64, wake: bool, nudged: bool, identity: Identity, tail: u64, mut first: Option[u64]) -> Result[Option[Following], u16] waits {
+fn follow_from(d: lash.gateway.Door, f: Front, id: u64, wake: bool, nudged: bool,
+    identity: Identity, tail: u64, mut first: Option[u64]) -> Result[Option[Following], u16] waits {
     let Some(take opened) = reach(d, f, id, identity, None, wake)? else {
         return Ok(None)
     }
@@ -246,7 +263,8 @@ fn follow_from(d: harness.gateway.Door, f: Front, id: u64, wake: bool, nudged: b
     // The stream's first row is fixed on its first follow, from one image of the tail.
     // A cover that moved with appends would skip rows that two coalesced commits add.
     if first == None {
-        let Ok(tail_sub) = runner.client.subscribe(mut client, window_entry(), Tail(tail), f.within_ms) else {
+        let Ok(tail_sub) = runner.client.subscribe(mut client, window_entry(), Tail(tail),
+            f.within_ms) else {
             runner.client.close(take client);
             return Error(503u16)
         }
@@ -276,11 +294,13 @@ fn follow_from(d: harness.gateway.Door, f: Front, id: u64, wake: bool, nudged: b
         runner.client.close(take client)
         return Error(503u16)
     }
-    let Ok(pending) = runner.client.subscribe(mut client, window_entry(), PendingTurn, f.within_ms) else {
+    let Ok(pending) = runner.client.subscribe(mut client, window_entry(), PendingTurn,
+        f.within_ms) else {
         runner.client.close(take client)
         return Error(503u16)
     }
-    let Ok(sub) = runner.client.subscribe(mut client, window_entry(), From(from), f.within_ms) else {
+    let Ok(sub) = runner.client.subscribe(mut client, window_entry(), From(from),
+        f.within_ms) else {
         runner.client.close(take client)
         return Error(503u16)
     }
@@ -292,12 +312,9 @@ fn follow_from(d: harness.gateway.Door, f: Front, id: u64, wake: bool, nudged: b
         runner.client.close(take client)
         return Error(403u16)
     }
-    let reader_bytes = int.saturating_add(65536u64, int.saturating_mul(4u64, f.socket.max_frame))
-    let Ok(take changed) = runner.client.follow(mut client, f.tasks, reader_bytes) else {
-        runner.client.close(take client)
-        return Error(503u16)
-    }
-    Ok(Some(Following(client: take client, signal: take changed, status: status, pending: pending, sub: sub, version: 0u64, fresh: true, hold_until: hold_until)))
+    let changed = runner.client.follow(client)
+    Ok(Some(Following(client: take client, signal: take changed, status: status, pending: pending,
+        sub: sub, version: 0u64, fresh: true, hold_until: hold_until)))
 }
 
 fn send_out(mut w: WriteHalf, f: Front, take out: Bytes) -> bool waits {
@@ -330,8 +347,8 @@ fn event_of[V: codec](s: V, name: Option[String]) -> Option[Bytes] {
 }
 
 // The status Cover has exactly one row while the caller may read the session.
-fn visible_status(image: runner.client.Seen) -> Option[String] {
-    let codec: std.codec.Codec[harness.View] = std.codec.of()
+fn visible_status(image: runner.client.Seen[()]) -> Option[String] {
+    let codec: std.codec.Codec[lash.View] = std.codec.of()
     for r in image.rows {
         if let Some(raw) = view r.value {
             if let Ok(Status(take text)) = std.codec.decode(codec, raw) {
@@ -342,8 +359,9 @@ fn visible_status(image: runner.client.Seen) -> Option[String] {
     None
 }
 
-fn send_rows(mut w: WriteHalf, f: Front, image: runner.client.Seen, mut sent: Map[u64, Bytes]) -> bool waits {
-    let codec: std.codec.Codec[harness.View] = std.codec.of()
+fn send_rows(mut w: WriteHalf, f: Front, image: runner.client.Seen[()], mut sent: Map[u64,
+    Bytes]) -> bool waits {
+    let codec: std.codec.Codec[lash.View] = std.codec.of()
     for r in image.rows {
         let Some(raw) = view r.value else {
             continue
@@ -371,7 +389,7 @@ fn send_rows(mut w: WriteHalf, f: Front, image: runner.client.Seen, mut sent: Ma
 }
 
 // A query row's key carries the table's prefix before the u64 key.
-fn position(r: runner.SubRow) -> Option[u64] {
+fn position(r: runner.Row) -> Option[u64] {
     let width = list.len(r.key)
     if width < 8u64 {
         return None
@@ -409,7 +427,8 @@ fn clear_preview(mut w: WriteHalf, f: Front, mut watch: PreviewWatch) -> bool wa
     true
 }
 
-fn send_preview(mut w: WriteHalf, f: Front, mut client: runner.client.Client, sent: Map[u64, Bytes], mut watch: PreviewWatch) -> bool waits {
+fn send_preview(mut w: WriteHalf, f: Front, mut client: runner.client.Client, sent: Map[u64, Bytes],
+    mut watch: PreviewWatch) -> bool waits {
     let next = {
         let Some(obs) = view watch.observer else {
             return true
@@ -433,7 +452,8 @@ fn send_preview(mut w: WriteHalf, f: Front, mut client: runner.client.Client, se
     }
     // Read the ACL after fetching the draft. A status image already held by the
     // follow loop might precede a revocation that raced the hub read.
-    let Ok(take present) = runner.client.fence(mut client, window_entry(), Status, f.tasks, f.within_ms) else {
+    let Ok(take present) = runner.client.fence(mut client, window_entry(), Status, f.tasks,
+        f.within_ms) else {
         return false
     }
     let Some(status) = visible_status(present) else {
@@ -444,7 +464,8 @@ fn send_preview(mut w: WriteHalf, f: Front, mut client: runner.client.Client, se
     }
     let encoded = match start {
         Some(held) => {
-            let more = PreviewDelta(seq: draft.seq, at: held, text: string.from(string.slice(draft.text, held - draft.offset, end - draft.offset)))
+            let more = PreviewDelta(seq: draft.seq, at: held, text: string.from(string.slice(
+                draft.text, held - draft.offset, end - draft.offset)))
             event_of(more, Some("preview-delta"))
         },
         None => event_of(draft, Some("preview"))
@@ -474,19 +495,22 @@ fn halted(quit: Receiver[()]) -> bool {
 
 // The gateway wakes quiet streams on place starts and requests. While attached
 // to a place, WIRE drives durable rows and the hub signals changed drafts.
-fn follow(d: harness.gateway.Door, f: Front, id: u64, mut w: WriteHalf, quit: Receiver[()], identity: Identity, tail: u64) -> () waits {
+fn follow(d: lash.gateway.Door, f: Front, id: u64, mut w: WriteHalf, quit: Receiver[()],
+    identity: Identity, tail: u64) -> () waits {
     let (notify, changed): (Sender[()], Receiver[()]) = channel.new(1u64)
-    let Some(token) = harness.gateway.watch_marks(d, id, notify) else {
+    let Some(token) = lash.gateway.watch_marks(d, id, notify) else {
         return reply(mut w, f, 503u16, list.new())
     }
     let mut watch = PreviewWatch(observer: None, sent: None)
     follow_loop(d, f, id, mut w, quit, identity, tail, notify, changed, mut watch)
     unwatch(mut watch)
-    harness.gateway.unwatch_marks(d, id, token)
+    lash.gateway.unwatch_marks(d, id, token)
 }
 
-fn follow_loop(d: harness.gateway.Door, f: Front, id: u64, mut w: WriteHalf, quit: Receiver[()], identity: Identity, tail: u64, notify: Sender[()], changed: Receiver[()], mut watch: PreviewWatch) -> () waits {
-    let mut last = harness.gateway.marks(d, id)
+fn follow_loop(d: lash.gateway.Door, f: Front, id: u64, mut w: WriteHalf, quit: Receiver[()],
+    identity: Identity, tail: u64, notify: Sender[()], changed: Receiver[()],
+    mut watch: PreviewWatch) -> () waits {
+    let mut last = lash.gateway.marks(d, id)
     let mut first: Option[u64] = None
     let initial = follow_from(d, f, id, true, false, identity, tail, mut first)
     let opened = match take initial {
@@ -494,7 +518,8 @@ fn follow_loop(d: harness.gateway.Door, f: Front, id: u64, mut w: WriteHalf, qui
         Ok(None) => return reply(mut w, f, 503u16, list.new()),
         Error(code) => return reply(mut w, f, code, list.new()),
     }
-    let head = string.into_bytes("HTTP/1.1 200 \r\nContent-Type: text/event-stream\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n")
+    let head = string.into_bytes(
+        "HTTP/1.1 200 \r\nContent-Type: text/event-stream\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n")
     if !send_out(mut w, f, take head) {
         let Following(client: take client, ..) = take opened
         runner.client.close(take client)
@@ -506,7 +531,8 @@ fn follow_loop(d: harness.gateway.Door, f: Front, id: u64, mut w: WriteHalf, qui
     while !halted(quit) {
         if let Some(take open) = replace(mut following, None) {
             let mut place = take open
-            let ending = place_stream(d, f, id, mut w, quit, mut place, mut sent, mut watch, mut beat_at, mut last)
+            let ending = place_stream(d, f, id, mut w, quit, mut place, mut sent, mut watch,
+                mut beat_at, mut last)
             let Following(client: take client, ..) = take place
             runner.client.close(take client)
             unwatch(mut watch)
@@ -514,7 +540,7 @@ fn follow_loop(d: harness.gateway.Door, f: Front, id: u64, mut w: WriteHalf, qui
                 return
             }
         } else {
-            let m = harness.gateway.marks(d, id)
+            let m = lash.gateway.marks(d, id)
             if m.nudges != last.nudges || m.ups != last.ups {
                 let nudged = m.nudges != last.nudges
                 last = m
@@ -546,7 +572,9 @@ fn heartbeat(mut w: WriteHalf, f: Front, mut at: u64) -> bool waits {
 }
 
 // Returns true when the browser can wait for this place to start again.
-fn place_stream(d: harness.gateway.Door, f: Front, id: u64, mut w: WriteHalf, quit: Receiver[()], mut place: Following, mut sent: Map[u64, Bytes], mut watch: PreviewWatch, mut beat_at: u64, mut marks: platform.local.Marks) -> bool waits {
+fn place_stream(d: lash.gateway.Door, f: Front, id: u64, mut w: WriteHalf, quit: Receiver[()],
+    mut place: Following, mut sent: Map[u64, Bytes], mut watch: PreviewWatch, mut beat_at: u64,
+    mut marks: platform.local.Marks) -> bool waits {
     let group = platform.local.name_of(id)
     let mut active = false
     let mut draft_changed = false
@@ -576,17 +604,19 @@ fn place_stream(d: harness.gateway.Door, f: Front, id: u64, mut w: WriteHalf, qu
                 let Some(status) = visible_status(head) else {
                     return false
                 }
-                marks = harness.gateway.marks(d, id)
+                marks = lash.gateway.marks(d, id)
                 // Finishing a turn publishes its answer before the queued turn's Kick runs.
                 // A tool or approval wait still lets the place go idle.
                 active = busy(status) || (status != "waiting" && list.len(queued.rows) != 0u64)
                 if active && !watching(watch) {
                     if let Some(p) = view f.preview {
-                        watch.observer = preview.observe_with(p, group, runner.client.bound_caller(place.client), Some(runner.client.signal(place.signal)))
+                        watch.observer = preview.observe_with(p, group, runner.client.bound_caller(
+                            place.client), Some(runner.client.signal(place.signal)))
                         draft_changed = true
                     }
                 }
-                if !send_rows(mut w, f, head, mut sent) || !send_rows(mut w, f, image, mut sent) || !send_batch(mut w, f, next) {
+                if !send_rows(mut w, f, head, mut sent) || !send_rows(mut w, f, image, mut sent) ||
+                    !send_batch(mut w, f, next) {
                     return false
                 }
                 place.fresh = false
@@ -633,7 +663,7 @@ fn place_stream(d: harness.gateway.Door, f: Front, id: u64, mut w: WriteHalf, qu
 }
 
 type Conn: send {
-    door: harness.gateway.Door,
+    door: lash.gateway.Door,
     front: Front,
     socket: Socket,
     slot: u64,
@@ -642,7 +672,8 @@ type Conn: send {
 }
 
 fn connection(take job: Conn) -> () waits {
-    let Conn(door: take d, front: take f, socket: take socket, slot: slot, done: take done, quit: take quit) = take job
+    let Conn(door: take d, front: take f, socket: take socket, slot: slot, done: take done,
+        quit: take quit) = take job
     let (r, w) = net.split(take socket)
     let mut read = take r
     let mut write = take w
@@ -650,7 +681,8 @@ fn connection(take job: Conn) -> () waits {
     let _ = channel.send(done, Finished(slot))
 }
 
-fn serve_one(d: harness.gateway.Door, f: Front, mut read: ReadHalf, mut write: WriteHalf, quit: Receiver[()]) -> () waits {
+fn serve_one(d: lash.gateway.Door, f: Front, mut read: ReadHalf, mut write: WriteHalf,
+    quit: Receiver[()]) -> () waits {
     let req = match read_request(mut read, f) {
         Ok(take q) => take q,
         Error(code) => return reply(mut write, f, code, list.new())
@@ -662,8 +694,8 @@ fn serve_one(d: harness.gateway.Door, f: Front, mut read: ReadHalf, mut write: W
     }
     let identity = match bearer(f, req) {
         Ok(take b) => take b,
-        Error(Rejected) => return reply(mut write, f, 401u16, list.new()),
         Error(Unavailable) => return reply_with_retry(mut write, f, 503u16, list.new(), true),
+        Error(_) => return reply(mut write, f, 401u16, list.new()),
     }
     if list.len(path) == 1u64 {
         if method == b"GET" {
@@ -673,7 +705,8 @@ fn serve_one(d: harness.gateway.Door, f: Front, mut read: ReadHalf, mut write: W
             }
         }
         if method == b"POST" {
-            return match harness.gateway.create_visible(d, body(req), Fresh(string.from(f.agent), clone(f.narrow)), clone(identity.caller)) {
+            return match lash.gateway.create_visible(d, body(req), Fresh(string.from(f.agent),
+                clone(f.narrow)), clone(identity.caller)) {
                 Ok(n) => json_reply(mut write, f, 201u16, n),
                 Error(why) => reply(mut write, f, turned(why), list.new()),
             }
@@ -687,7 +720,7 @@ fn serve_one(d: harness.gateway.Door, f: Front, mut read: ReadHalf, mut write: W
         if let Error(code) = allowed(d, f, id, identity) {
             return reply(mut write, f, code, list.new())
         }
-        return match harness.gateway.delete(d, id) {
+        return match lash.gateway.delete(d, id) {
             Ok(()) => reply(mut write, f, 204u16, list.new()),
             Error(why) => reply(mut write, f, turned(why), list.new())
         }
@@ -696,32 +729,32 @@ fn serve_one(d: harness.gateway.Door, f: Front, mut read: ReadHalf, mut write: W
         return reply(mut write, f, 404u16, list.new())
     }
     if path[2] == "messages" && method == b"POST" {
-        let p = match request_position(req) {
+        let p = match request_position(req, identity.caller) {
             Ok(take w) => take w,
             Error(code) => return reply(mut write, f, code, list.new())
         }
-        let Some(take m) = (json_body(req, f) : Option[harness.Submit]) else {
+        let Some(take m) = (json_body(req, f) : Option[lash.Submit]) else {
             return reply(mut write, f, 400u16, list.new())
         }
         return match call_place(d, f, id, identity, p, f.submit, take m) {
             Ok(take placed) => {
-                harness.gateway.nudge(d, id);
+                lash.gateway.nudge(d, id);
                 json_reply(mut write, f, 202u16, placed)
             },
             Error(code) => reply(mut write, f, code, list.new()),
         }
     }
     if path[2] == "decisions" && method == b"POST" {
-        let p = match request_position(req) {
+        let p = match request_position(req, identity.caller) {
             Ok(take w) => take w,
             Error(code) => return reply(mut write, f, code, list.new())
         }
-        let Some(take decision) = (json_body(req, f) : Option[harness.Decision]) else {
+        let Some(take decision) = (json_body(req, f) : Option[lash.Decision]) else {
             return reply(mut write, f, 400u16, list.new())
         }
         return match call_place(d, f, id, identity, p, f.decide, take decision) {
             Ok(take ruling) => {
-                harness.gateway.nudge(d, id);
+                lash.gateway.nudge(d, id);
                 json_reply(mut write, f, 200u16, ruling)
             },
             Error(code) => reply(mut write, f, code, list.new()),
@@ -735,7 +768,8 @@ fn serve_one(d: harness.gateway.Door, f: Front, mut read: ReadHalf, mut write: W
             return reply(mut write, f, code, list.new())
         }
         let ForkAsk(key: take key, cut: cut) = take ask
-        return match harness.gateway.fork(d, id, cut, string.into_bytes(take key), clone(identity.caller)) {
+        return match lash.gateway.fork(d, id, cut, string.into_bytes(take key), clone(
+            identity.caller)) {
             Ok(n) => json_reply(mut write, f, 201u16, n),
             Error(Place(Failed(_))) => reply(mut write, f, 422u16, list.new()),
             Error(why) => reply(mut write, f, turned(why), list.new()),
@@ -811,7 +845,7 @@ fn accept_sockets(take job: Acceptor) waits {
 }
 
 type FrontJob: send {
-    door: harness.gateway.Door,
+    door: lash.gateway.Door,
     front: Front,
     listener: Listener,
     to: Sender[FrontEvent],
@@ -819,7 +853,8 @@ type FrontJob: send {
 }
 
 fn serve_front(take job: FrontJob) -> () waits {
-    let FrontJob(door: take d, front: take f, listener: take listener, to: take to, inbox: take inbox) = take job
+    let FrontJob(door: take d, front: take f, listener: take listener, to: take to,
+        inbox: take inbox) = take job
     let (permit, permits): (Sender[()], Receiver[()]) = channel.new(1u64)
     let acceptor = Acceptor(listener: take listener, permit: take permits, to: channel.sender(to))
     let accepting = task.spawn(f.tasks, bytes 8192u64, take acceptor, accept_sockets)
@@ -836,7 +871,8 @@ fn serve_front(take job: FrontJob) -> () waits {
                     reply(mut write, f, 503u16, list.new())
                 } else {
                     let (h, quit): (Sender[()], Receiver[()]) = channel.new(1u64)
-                    let conn = Conn(door: harness.gateway.copy_door(d), front: copy_front(f), socket: take socket, slot: next, done: channel.sender(to), quit: take quit)
+                    let conn = Conn(door: lash.gateway.copy_door(d), front: copy_front(f),
+                        socket: take socket, slot: next, done: channel.sender(to), quit: take quit)
                     let t = task.spawn(f.tasks, bytes f.conn_bytes, take conn, run)
                     map.insert(mut conns, next, (take h, take t))
                     next += 1u64
@@ -860,12 +896,14 @@ fn serve_front(take job: FrontJob) -> () waits {
 }
 
 // Serves the gateway behind `d` on `listener` until `halt`.
-pub fn serve(d: harness.gateway.Door, take front: Front, take listener: Listener) -> Served {
-    let (to, inbox): (Sender[FrontEvent], Receiver[FrontEvent]) = channel.new(front.conns_max + 2u64)
+pub fn serve(d: lash.gateway.Door, take front: Front, take listener: Listener) -> Served {
+    let (to, inbox): (Sender[FrontEvent], Receiver[FrontEvent]) = channel.new(front.conns_max +
+        2u64)
     let tasks = front.tasks
     // The supervisor and acceptor's buffers, and the connections' tasks.
     let room = 1048576u64 + front.conns_max * front.conn_bytes
-    let job = FrontJob(door: harness.gateway.copy_door(d), front: take front, listener: take listener, to: channel.sender(to), inbox: take inbox)
+    let job = FrontJob(door: lash.gateway.copy_door(d), front: take front, listener: take listener,
+        to: channel.sender(to), inbox: take inbox)
     let run: fn(take FrontJob) -> () waits = serve_front
     let serving = task.spawn(tasks, bytes room, take job, run)
     Served(to: take to, serving: take serving)

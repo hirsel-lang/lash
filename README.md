@@ -1,21 +1,20 @@
-# lash-hirsel
+# Lash
 
 A durable LLM agent harness written in [Hirsel](https://hirsel.ai), and an example app built on it.
 
-- [harness](harness/README.md): durable agent sessions, tools, approvals and model calls,
+- [hirsel.ai/lash](harness/README.md): durable agent sessions, tools, approvals and model calls,
   with a development gateway (`harness/serve`) and a TypeScript client (`harness/ts-client`).
 - [notes](notes/README.md): an offline notes agent with tools and an approval step.
 
-The repository is one Hirsel workspace (`hirsel.toml`) whose members are `harness`,
+The repository is one Hirsel workspace (`hirsel.hcfg`) whose members are `harness`,
 `harness/serve`, `harness/ts-client/gateway` and `notes`. Run the commands below from the
 repository root.
 
 ## The Hirsel toolchain
 
 These packages need an installed Hirsel toolchain. `std`, `store`, `runner`, `platform`,
-`search` and `mcp` come from that installation, which ships them as toolchain packages; each
-manifest binds them by major alone, for example `store = { major = 1 }`. No other checkout is
-needed.
+`search` and `mcp` come from that installation. Each manifest declares its toolchain package
+by name and major. No other checkout is needed.
 
 Install a release:
 

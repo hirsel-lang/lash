@@ -15,7 +15,7 @@ fi
 
 net='Listen 127.0.0.0/8 0-65535;Connect 127.0.0.0/8 0-65535'
 if [[ "$mode" == --scripted ]]; then
-    entry=(--entry harness_dev_serve@1/main/scripted)
+    entry=(--entry local/lash_dev_serve@1/main/scripted)
 else
     requested_model=${OPENROUTER_MODEL:-}
     env_file=${OPENROUTER_ENV_FILE:-$HOME/.config/hirsel/openrouter-dev.env}
@@ -36,7 +36,7 @@ unset HIRSEL_RECORD
 work=$(mktemp -d)
 trap 'rm -rf -- "$work"' EXIT
 mkdir "$work/data"
-"${HIRSEL:-hirsel}" build "$here/serve" --limit 536870912 --dir "$work/data" \
+"${HIRSEL:-hirsel}" build "$here/serve" --dir "$work/data" \
     --grant Stdin --grant Stdout --grant Clock --grant Random --grant Tasks --grant "Net=$net" \
     "${entry[@]}" -o "$work/gateway"
 

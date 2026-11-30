@@ -1,5 +1,4 @@
 // The byte digest used for tool identities, approvals and blob references.
-
 pub fn digest(raw: Bytes) -> Bytes {
     let d = std.sha256.hash(raw)
     let mut out: Bytes = list.with_capacity(32u64)

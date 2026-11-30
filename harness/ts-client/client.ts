@@ -1,4 +1,4 @@
-// A browser client for the harness gateway's HTTP front (gateway_http.hirsel). It has
+// A browser client for the Lash gateway's HTTP front (gateway_http.hirsel). It has
 // no framework and no build step: the syntax is erasable, so `node client.ts` runs it
 // and a page can load it once its types are stripped.
 //

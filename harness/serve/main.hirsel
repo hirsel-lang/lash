@@ -1,17 +1,25 @@
-const LIMIT: u64 = 536870912u64
-
 const PLACE_POOL: u64 = 134217728u64
 
 const HELPER_BYTES: u64 = 67108864u64
 
-fn session(take supplied: platform.local.Supplied, s: notes.main.Services) -> Result[runner.PlaceConfig[notes.main.Grants, notes.main.Handles, notes.main.Services], Capacity] {
+const PINNED_SUBMIT_BASE: u64 = 2u64
+
+type PinSubmit: codec {
+    session: u64,
+    bearer: String,
+    text: String,
+}
+
+fn session(take supplied: platform.local.Supplied, s: notes.main.Services) -> Result[
+    runner.PlaceConfig[notes.main.Grants, notes.main.Handles, notes.main.Services], Capacity] {
     let live = match s.live {
         Some(l) => Some(notes.main.copy_live(l, supplied.name)),
         None => None,
     }
-    let seed = notes.main.Services(helper: conn.client(s.helper), clock: s.clock, live: take live, stream: notes.main.copy_stream(s.stream, supplied.name))
-    let config = notes.main.wired_settings(Memory, supplied.clock, supplied.random, supplied.tasks, supplied.net, take seed)
-    Ok(take config)
+    let seed = notes.main.Services(helper: conn.client(s.helper), clock: s.clock, live: take live,
+        stream: notes.main.copy_stream(s.stream, supplied.name))
+    Ok(notes.main.wired_settings(runner.memory_backing(), supplied.clock, supplied.random,
+        supplied.tasks, supplied.net, take seed))
 }
 
 type Host {
@@ -24,129 +32,267 @@ type Host {
     net: Net,
 }
 
-fn listen(h: Host, hub: harness.preview.Hub, model: String, take live: Option[notes.main.Live]) -> Result[(), Exit] waits {
+fn listen(h: Host, hub: lash.preview.Hub, model: String, take live: Option[notes.main.Live]) ->
+    Result[(), Exit] waits {
     let mut helper_name = string.with_capacity(32u64)
     let Ok(helper_dir) = host.mkdtemp(h.data, mut helper_name) else {
         return notes.main.quit(h.out, "Use a writable data directory for the gateway.")
     }
-    let (ask, asks): (Client[notes.main.HelperAsk], Inbox[notes.main.HelperAsk]) = result.unwrap(conn.new(1u64, bytes 0u64))
-    let helping = task.spawn(h.tasks, bytes HELPER_BYTES, notes.main.HelperSeed(inbox: take asks, dir: helper_dir, clock: h.clock, random: h.random, tasks: h.tasks, net: h.net), notes.main.helper_service)
-    let way = harness.gateway.doorway(notes.main.seed_schema)
-    let d = harness.gateway.door_of(way)
-    let stream = Some(notes.main.Stream(door: harness.preview.producer(harness.preview.door(hub)), group: ""))
-    let seed = notes.main.Services(helper: conn.client(ask), clock: h.clock, live: take live, stream: take stream)
-    let config = harness.gateway.GatewayConfig(root: h.data, options: notes.main.options(), factory: platform.local.seeded_factory(session, notes.main.copy_services), max_sessions: 2u64, idle_ms: notes.main.IDLE_MS, place_bytes: PLACE_POOL, units: 1u64, tasks: h.tasks, clock: h.clock, random: h.random, net: h.net, watch: None, seed: take seed)
-    let g = match harness.gateway.gateway(take way, take config) {
+    let (ask, asks): (Client[notes.main.HelperAsk], Inbox[notes.main.HelperAsk]) = result.unwrap(
+        conn.new(1u64, bytes 0u64))
+    let helping = task.spawn(h.tasks, bytes HELPER_BYTES, notes.main.HelperSeed(inbox: take asks,
+        dir: helper_dir, clock: h.clock, random: h.random, tasks: h.tasks, net: h.net),
+        notes.main.helper_service)
+    let way = lash.gateway.doorway(notes.main.seed_schema)
+    let d = lash.gateway.door_of(way)
+    let stream = Some(notes.main.Stream(door: lash.preview.producer(lash.preview.door(hub)),
+        group: ""))
+    let seed = notes.main.Services(helper: conn.client(ask), clock: h.clock, live: take live,
+        stream: take stream)
+    let config = lash.gateway.GatewayConfig(root: h.data, options: notes.main.options(),
+        factory: platform.local.seeded_factory(session, notes.main.copy_services),
+        max_sessions: 2u64, idle_ms: notes.main.IDLE_MS, place_bytes: PLACE_POOL, units: 1u64,
+        tasks: h.tasks, clock: h.clock, random: h.random, net: h.net, watch: None, seed: take seed)
+    let g = match lash.gateway.gateway(take way, take config) {
         Ok(take started) => take started,
-        Error(Full) => return notes.main.quit(h.out, "Gateway capacity exhausted. Rebuild with --limit 536870912."),
-        Error(_) => return notes.main.quit(h.out, "Could not open the gateway store. Use a writable data directory."),
+        Error(Full) => return notes.main.quit(h.out,
+            "Gateway capacity exhausted. Check the build root limit."),
+        Error(_) => return notes.main.quit(h.out,
+            "Could not open the gateway store. Use a writable data directory."),
     }
-    let Ok((take listener, address)) = host.listen(h.net, notes.main.loopback(), 16u16) else {
+    let Ok((take listener, address)) = host.listen(h.net, std.net.localhost(0u16), 16u16) else {
         return notes.main.quit(h.out, "Could not listen on loopback. Check the Net grant.")
     }
-    let front = harness.gateway_http.Front(bind: code.describe(runner.ingress.caller), bind_bytes: 4096u64, bind_steps: 65536u64, authority: string.into_bytes("localhost"), submit: runner.client.transact_entry(code.describe(notes.main.submit_entry)), decide: runner.client.transact_entry(code.describe(notes.main.decide_entry)), settle: Some(runner.client.transact_entry(code.describe(notes.main.settle_release_entry))), keys: result.unwrap(runner.client.entry_keys(code.describe(notes.main.place))), socket: notes.main.wire().socket, agent: string.from(model), narrow: All, preview: Some(harness.preview.door(hub)), tasks: h.tasks, clock: h.clock, random: h.random, net: h.net, tail_lines: 64u64, within_ms: notes.main.HTTP_MS, beat_ms: 200u64, conn_bytes: 8388608u64, conns_max: 8u64, head_max: 8192u64, body_max: 65536u64)
-    let served = harness.gateway_http.serve(d, take front, take listener)
+    let front = lash.gateway_http.Front(bind: code.describe(lash.gateway.local_caller),
+        bind_bytes: 4096u64, bind_steps: 65536u64, authority: string.into_bytes("localhost"),
+        submit: runner.client.transact_entry(code.describe(notes.main.submit_entry)),
+        decide: runner.client.transact_entry(code.describe(notes.main.decide_entry)), settle: Some(
+        runner.client.transact_entry(code.describe(notes.main.settle_release_entry))),
+        keys: result.unwrap(runner.client.entry_keys(code.describe(notes.main.place))),
+        socket: clone(notes.main.wire().socket), agent: string.from(model), narrow: All,
+        preview: Some(lash.preview.door(hub)), tasks: h.tasks, clock: h.clock, random: h.random,
+        net: h.net, tail_lines: 64u64, within_ms: notes.main.HTTP_MS, beat_ms: 200u64,
+        conn_bytes: 8388608u64, conns_max: 8u64, head_max: 8192u64, body_max: 65536u64)
+    let served = lash.gateway_http.serve(d, take front, take listener)
     notes.main.count(h.out, "port ", int.widen(address.port))
-    controls(h, d)
-    harness.gateway_http.halt(take served)
-    let _ = harness.gateway.stop(take g)
+    let armed = controls(h, d)
+    lash.gateway_http.halt(take served)
+    let _ = lash.gateway.stop(take g)
+    for (id, _) in std.set.entries(armed) {
+        if let Error(why) = clear_pin(h, id) {
+            notes.main.emit(h.out, "pin-error ", why)
+        }
+    }
     let _ = take ask
     let _ = task.join(take helping)
     Ok(())
 }
 
 fn boot(h: Host, model: String, upstream: Option[(Addr, Secret)]) -> Result[(), Exit] waits {
-    let hub = harness.preview.start(h.tasks, 1048576u64, 4096u64)
+    let hub = lash.preview.start(h.tasks, 1048576u64, 4096u64)
     let live = match upstream {
-        Some((address, key)) => Some(notes.main.Live(net: h.net, address: address, key: secret.share(key), out: h.out, preview: harness.preview.producer(harness.preview.door(hub)), group: "", model: string.from(model))),
+        Some((address, key)) => Some(notes.main.Live(net: h.net, address: address,
+            key: secret.share(key), out: h.out, preview: lash.preview.producer(lash.preview.door(
+            hub)), group: "", model: string.from(model))),
         None => None,
     }
     let ran = listen(h, hub, model, take live)
-    harness.preview.stop(take hub)
+    lash.preview.stop(take hub)
     take ran
 }
 
-pub fn scripted(out: Stdout, input: Stdin, data: Dir, clock: Clock, random: Random, tasks: Tasks, network: Net) -> Result[(), Exit] waits {
-    notes.main.count(out, "Build with --limit ", LIMIT)
-    boot(Host(out: out, input: input, data: data, clock: clock, random: random, tasks: tasks, net: network), "scripted", None)
+pub fn scripted(out: Stdout, input: Stdin, data: Dir, clock: Clock, random: Random, tasks: Tasks,
+    network: Net) -> Result[(), Exit] waits {
+    boot(Host(out: out, input: input, data: data, clock: clock, random: random, tasks: tasks,
+        net: network), "scripted", None)
 }
 
-pub fn main(out: Stdout, input: Stdin, data: Dir, clock: Clock, random: Random, tasks: Tasks, network: Net, settings: Env, api_key: Secret) -> Result[(), Exit] waits {
-    notes.main.count(out, "Build with --limit ", LIMIT)
+pub fn main(out: Stdout, input: Stdin, data: Dir, clock: Clock, random: Random, tasks: Tasks,
+    network: Net, settings: Env, api_key: Secret) -> Result[(), Exit] waits {
     let model = match env.get(settings, "OPENROUTER_MODEL") {
         Ok(Some(name)) => string.from(name),
         _ => string.from(notes.main.LIVE_MODEL),
     }
     let until: Until = At(clock, std.clock.deadline_after_ms(host.mono_ns(clock), 5000u64))
     let Ok(ips) = std.net.lookup(network, notes.main.OPENROUTER, until) else {
-        return notes.main.quit(out, "Could not resolve openrouter.ai. Check your network and restart the gateway.")
+        return notes.main.quit(out,
+            "Could not resolve openrouter.ai. Check your network and restart the gateway.")
     }
     for ip in ips {
-        if let V4(_) = ip {
+        if let V4(_, _, _, _) = ip {
             let address = Addr(ip: ip, port: 443u16)
-            return boot(Host(out: out, input: input, data: data, clock: clock, random: random, tasks: tasks, net: network), model, Some((address, secret.share(api_key))))
+            return boot(Host(out: out, input: input, data: data, clock: clock, random: random,
+                tasks: tasks, net: network), model, Some((address, secret.share(api_key))))
         }
     }
-    notes.main.quit(out, "openrouter.ai has no IPv4 address. Check your network and restart the gateway.")
+    notes.main.quit(out,
+        "openrouter.ai has no IPv4 address. Check your network and restart the gateway.")
 }
 
-fn controls(h: Host, d: harness.gateway.Door) -> () waits {
+fn controls(h: Host, d: lash.gateway.Door) -> std.set.Set[u64] waits {
+    let mut armed: std.set.Set[u64] = std.set.new()
+    let format: std.json.Format[PinSubmit] = result.unwrap(std.json.interop())
     let mut lines = std.io.lines(Stdin(h.input), 256u64)
     let mut line = string.new()
     while let Ok(true) = std.io.read_line(mut lines, mut line) {
-        let Some(text) = string.strip_prefix(line, "diff ") else {
-            notes.main.emit(h.out, "diff-error ", "Send diff SESSION_ID, or close stdin to stop.")
+        let Some(space) = string.find(line, 0u64, " ") else {
+            notes.main.emit(h.out, "control-error ",
+                "Send pin-submit with JSON or diff SESSION_ID, or close stdin to stop.")
             continue
         }
-        let Ok(id) = std.int.parse_uint(text, 10) else {
-            notes.main.emit(h.out, "diff-error ", "Pass a numeric fork session ID.")
-            continue
-        }
-        match cache_diff(h, d, id) {
-            Ok(diff) => {
-                let format: std.json.Format[harness.CacheDiff] = result.unwrap(std.json.interop())
-                notes.main.emit(h.out, "diff ", result.unwrap(std.json.to_string(format, diff)))
-            },
-            Error(why) => notes.main.emit(h.out, "diff-error ", why),
+        let command = string.slice(line, 0u64, space)
+        let text = string.slice(line, space + 1u64, string.byte_len(line))
+        if command == "pin-submit" {
+            let Ok(take message) = std.json.from_string(format, text, 4096u64) else {
+                notes.main.emit(h.out, "control-error ", "Pass session, bearer and text as JSON.")
+                continue
+            }
+            let id = message.session
+            let _ = std.set.insert(mut armed, id)
+            match pin_submit(h, d, take message) {
+                Ok(version) => notes.main.count(h.out, "pin ", version),
+                Error(why) => notes.main.emit(h.out, "control-error ", why),
+            }
+        } else if command == "diff" {
+            let Ok(id) = std.int.parse_uint(text, 10u32) else {
+                notes.main.emit(h.out, "control-error ", "Pass a numeric fork session ID.")
+                continue
+            }
+            match cache_diff(h, d, id) {
+                Ok(diff) => {
+                    let _ = std.set.remove(mut armed, id)
+                    let diff_format: std.json.Format[lash.CacheDiff] = result.unwrap(
+                        std.json.interop())
+                    notes.main.emit(h.out, "diff ", result.unwrap(std.json.to_string(diff_format,
+                        diff)))
+                },
+                Error(why) => notes.main.emit(h.out, "control-error ", why),
+            }
+        } else {
+            notes.main.emit(h.out, "control-error ",
+                "Send pin-submit with JSON or diff SESSION_ID.")
         }
     }
+    take armed
 }
 
-fn cache_diff(h: Host, d: harness.gateway.Door, id: u64) -> Result[harness.CacheDiff, String] waits {
-    match harness.gateway.unload(d, id) {
+fn pin_name(id: u64) -> String {
+    "\(id:d)-base"
+}
+
+fn cold_store(h: Host, d: lash.gateway.Door, id: u64) -> Result[store.Db, String] waits {
+    match lash.gateway.unload(d, id) {
         Ok(_) => (),
         Error(Place(Failed(why))) if why == "live" => (),
         Error(Unknown) => return Error("Create a fork and use its session ID."),
-        Error(_) => return Error("Wait for the fork's reply, then try the cache diff again."),
+        Error(_) => return Error("Wait for the fork to be idle, then try again."),
     }
-    let dir = std.dir.narrow(h.data, platform.local.name_of(id)) ?=> |_| "Could not find the fork's store."
-    let mut db = store.open(h.tasks, dir, h.clock, h.random, notes.main.options()) ?=> |_| "Close the fork's stream before running the cache diff."
-    let diff = diff_recorded(mut db)
+    let dir = std.dir.narrow(h.data, platform.local.name_of(
+        id)) ?=> |_| "Could not find the fork's store."
+    Ok(store.open(h.tasks, dir, h.clock, h.random,
+        notes.main.options()) ?=> |_| "Close the fork's stream before accessing its store.")
+}
+
+fn pin_submit(h: Host, d: lash.gateway.Door, take message: PinSubmit) -> Result[u64, String] waits {
+    let PinSubmit(session: id, bearer: take bearer, text: take text) = take message
+    let Some(take token) = std.base64.decode(string.as_bytes(bearer)) else {
+        return Error("The fork credential is invalid.")
+    }
+    let identity = lash.gateway.local_caller((), token) ?=> |_| "The fork credential was refused."
+    let mut db = cold_store(h, d, id)?
+    let handles = store.bind_declaration(mut db, Open,
+        notes.main.schema) ?=> |_| "Could not read the fork's schema."
+    let base = store.snapshot_of(db, store.main_branch(
+        db)) ?=> |_| "Could not capture the fork's base."
+    let version = store.version(base)
+    let reader = store.reader(db, store.READER_PIN_MIN) ?=> |_| "Could not open the fork reader."
+    let authority = (store.copy_env(handles.harness), store.copy_env(identity.caller))
+    let allowed = store.look(reader, base, Some(runner.DEFAULT_STEPS), authority, fn(tx, env) ->
+        Result[bool, Capacity] {
+        lash.reader_allowed(tx, env.0, env.1)
+    }) ?=> |_| "Could not read the fork's authority."
+    let Seen(store.Seen(value: Ok(true), ..)) = allowed else {
+        return Error("The credential cannot read this fork.")
+    }
+    let saved = store.set_pin(mut db, pin_name(id), base) ?=> |_| "Could not pin the fork's base."
+    store.durable(mut db, saved) ?=> |_| "Could not make the fork's pin durable."
+    let input = lash.Submit(client_key: "pinned-base/\(version:d)", text: take text)
+    let env = (store.copy_env(handles), store.copy_env(identity.caller), store.copy_env(input),
+        version)
+    let ran = store.run(mut db, Some(runner.DEFAULT_STEPS), env, fn(mut tx, request) -> Result[(),
+        lash.Refused] {
+        // The assigned commit version is the base version plus one.
+        if store.info(mut tx).id.version - 1u64 != request.3 {
+            return Error(Conflict)
+        }
+        let result = notes.main.submit_entry(mut tx, request.0, request.1, clone(request.2))?
+        if let Applied = result {
+            return Error(Conflict)
+        }
+        store.put(mut tx, request.0 .tables.stats, PINNED_SUBMIT_BASE, request.3) ?=> |_| Storage
+        Ok(())
+    }) ?=> |_| "Could not submit on the pinned fork base."
+    let Committed(done) = ran else {
+        return Error("The submit did not commit on the pinned fork base.")
+    }
+    store.durable(mut db, done.ticket) ?=> |_| "Could not make the pinned submit durable."
+    store.close(take db) ?=> |_| "Could not close the fork's store."
+    let _ = lash.gateway.route(d,
+        id) ?=> |_| "The pinned submit committed but the fork could not start."
+    Ok(version)
+}
+
+fn cache_diff(h: Host, d: lash.gateway.Door, id: u64) -> Result[lash.CacheDiff, String] waits {
+    let mut db = cold_store(h, d, id)?
+    let diff = diff_pinned(mut db, pin_name(id))
+    if let Ok(_) = diff {
+        remove_pin(mut db, id)?
+    }
     store.close(take db) ?=> |_| "Could not close the fork's store."
     take diff
 }
 
-fn diff_recorded(mut db: store.Db) -> Result[harness.CacheDiff, String] waits {
-    let branch = store.main_branch(db)
-    let entry = runner.client.transact_entry(code.describe(notes.main.submit_entry))
-    let key = runner.client.entry_key(entry)
-    let mut version = store.version(store.snapshot(db))
-    while version > 0u64 {
-        if let Some(call) = store.recorded(db, branch, version) ?=> |_| "Could not read the fork's recorded calls." {
-            if call.record.key == key {
-                let h = store.bind_declaration(mut db, Open, notes.main.schema) ?=> |_| "Could not read the fork's harness schema."
-                let limits = store.Plan(n_e: 1048576u64, s_e: 1048576u64, reply_max: 4096u64)
-                let live = notes.main.notes_agent(h.tables)
-                let mut candidate = notes.main.notes_agent(h.tables)
-                list.push(mut candidate.sections, harness.Section(key: "release-preview", render: code.describe(candidate_section)))
-                return Ok(harness.fork_cache_diff(db, branch, version, limits, h.harness, live, candidate) ?=> |_| "Could not project the recorded fork call.")
-            }
-        }
-        version -= 1u64
+fn diff_pinned(mut db: store.Db, name: String) -> Result[lash.CacheDiff, String] waits {
+    let Some(base) = store.pinned(db, name) else {
+        return Error("Submit to the fork with pin-submit before comparing it.")
     }
-    Error("Send a message to the fork before running the cache diff.")
+    let handles = store.bind_declaration(mut db, Open,
+        notes.main.schema) ?=> |_| "Could not read the fork's schema."
+    let reader = store.reader(db, store.READER_PIN_MIN) ?=> |_| "Could not open the fork reader."
+    let accepted = store.get(reader, store.snapshot(db), handles.tables.stats,
+        PINNED_SUBMIT_BASE) ?=> |_| "Could not verify the submit's base."
+    if accepted != Some(store.version(base)) {
+        return Error("The pinned snapshot was not the exact base of an accepted submit.")
+    }
+    let live = notes.main.notes_agent(handles.tables)
+    let mut candidate = notes.main.notes_agent(handles.tables)
+    list.push(mut candidate.sections, lash.Section(key: "release-preview", render: code.describe(
+        candidate_section)))
+    Ok(lash.fork_cache_diff(db, name, 1048576u64, 1048576u64, handles.harness, live,
+        candidate) ?=> |_| "Could not project the pinned fork base.")
 }
 
-fn candidate_section(tx: store.Tx, h: harness.Handles, app: notes.main.Tables) -> Result[Option[String], store.Error] {
+fn remove_pin(mut db: store.Db, id: u64) -> Result[(), String] waits {
+    let name = pin_name(id)
+    if let Some(_) = store.pinned(db, name) {
+        let ticket = store.unpin(mut db, name) ?=> |_| "Could not release the fork's base."
+        store.durable(mut db, ticket) ?=> |_| "Could not make the pin release durable."
+    }
+    Ok(())
+}
+
+fn clear_pin(h: Host, id: u64) -> Result[(), String] waits {
+    let Ok(dir) = std.dir.narrow(h.data, platform.local.name_of(id)) else {
+        return Ok(())
+    }
+    let mut db = store.open(h.tasks, dir, h.clock, h.random,
+        notes.main.options()) ?=> |_| "Could not open the stopped fork."
+    let cleared = remove_pin(mut db, id)
+    store.close(take db) ?=> |_| "Could not close the stopped fork."
+    cleared
+}
+
+fn candidate_section(tx: store.Tx, h: lash.Handles, app: notes.main.Tables) -> Result[Option[
+    String], store.Error] {
     Ok(Some("In a draft release, summarize the changed notes."))
 }

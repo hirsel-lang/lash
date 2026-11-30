@@ -1,6 +1,6 @@
-# harness
+# Lash
 
-A Hirsel LLM harness. One Place holds one session: a model, a narrowed tool
+A Hirsel LLM lash. One Place holds one session: a model, a narrowed tool
 set and an append-only list of entries. A turn is rows and short `store.Tx`
 transitions, and no code runs between effects, so a place that stops or dies
 at any point reopens and carries on from its rows.
@@ -16,8 +16,8 @@ You need Node.js 24 or later and an installed Hirsel toolchain (see
 below from the repository root.
 
 Run the offline check first. The script builds a debug gateway with
-`--limit 536870912` and starts it on loopback. The TypeScript client sends
-a chat, forks it, replays a recorded call for the cache diff, and settles
+a 512 MiB build root limit and starts it on loopback. The TypeScript client sends
+a chat, forks it, pins the fork before submit, projects a cache diff, and settles
 a release proposal.
 
 ```sh
@@ -26,8 +26,8 @@ harness/serve.sh --scripted
 
 Expect `Chat READY`, `Fork 1 FORKED`, a cache diff whose first changed section
 is `release-preview`, and `Release approved, not deployed`. The diff compares
-the current notes agent with the example candidate on the same recorded fork
-call's base. The development gateway has no launcher. Selecting Publish
+the current notes agent with the example candidate on the same pinned
+pre-submit snapshot. The development gateway has no launcher. Selecting Publish
 settles the proposal and returns `approved, not deployed` to the tool.
 
 Set `OPENROUTER_API_KEY` in `~/.config/hirsel/openrouter-dev.env`. The script
@@ -56,23 +56,27 @@ Create a session with a bearer credential and use the same credential to
 send a message, fork or decide a release. The agent can call
 `write_source` to prepare a file and `propose_release` to file it. Read the
 filed ID with `client.releases()`, then call `client.settle(id, "Publish")`
-or `client.settle(id, { Reject: "your reason" })`. At the gateway's stdin,
-`diff SESSION_ID` compares the example candidate after a chat on the fork.
+or `client.settle(id, { Reject: "your reason" })`. To compare the example
+candidate, send the gateway's stdin a line beginning with `pin-submit `
+followed by a JSON object with `session`, `bearer` and `text`. It pins the cold
+Store and submits the message in the same open. The submit refuses if its
+actual base has advanced. After the fork answers, `diff SESSION_ID` verifies
+the accepted base, compares the two projections and releases the pin.
 
 ## What a harness author writes
 
-An agent is a plain value built by `harness.agent(name, route, model)`. Tools
-are added with `harness.outside` or `harness.inside`, and limits are set on
+An agent is a plain value built by `lash.agent(name, route, model, app)`. Tools
+are added with `lash.outside` or `lash.inside`, and limits are set on
 `agent.limits`. The agent is never stored: each entry below builds it again,
 so a new release changes the agent without a migration.
 
 ```
-fn my_agent() -> harness.Agent[Grants] {
-    let mut a = harness.agent("notes", "scripted", code.describe(model))
-    list.push(mut a.tools, harness.outside("bump", "adds one", "{}", Once, code.describe(bump)))
+fn my_agent() -> lash.Agent[Grants, ()] {
+    let mut a = lash.agent("notes", "scripted", code.describe(model), ())
+    list.push(mut a.tools, lash.outside("bump", "adds one", "{}", Once, code.describe(bump)))
     a
 }
-fn wired() -> Result[harness.Wiring, harness.Refused] { harness.wiring(code.describe(advance), code.describe(effect)) }
+fn wired() -> Result[lash.Wiring, lash.Refused] { lash.wiring(code.describe(advance), code.describe(effect)) }
 ```
 
 `../notes` is a complete program built on the harness: every part an app
@@ -86,16 +90,16 @@ agent and the wiring:
 
 | entry | kind | forwards to |
 | --- | --- | --- |
-| `advance(tx, h, caller, wake)` | transact trigger target | `harness.advance` |
-| `effect(grants, caller, key)` | granted trigger target | `harness.effect` |
-| `begin` | fenced attempt entry | registered by `harness.register_standard` |
-| `settle(tx, h, attempt, m)` | fenced attempt entry | `harness.settle` |
+| `advance(tx, h, caller, wake)` | transact trigger target | `lash.advance` |
+| `effect(grants, caller, key)` | granted trigger target | `lash.effect` |
+| `begin` | fenced attempt entry | registered by `lash.register_standard` |
+| `settle(tx, h, attempt, m)` | fenced attempt entry | `lash.settle` |
 
-The place's `schema` calls `harness.declare_tables` and passes the returned
-handles to its transactions and trigger workers. `harness.entries(wiring)`
+The place's `schema` calls `lash.declare_tables` and passes the returned
+handles to its transactions and trigger workers. `lash.entries(wiring)`
 is its `TriggerConfig.entries`.
-`harness.open_session` and `harness.submit` run in any write transaction;
-`harness.window` reads the transcript under the session ACL when registered with `query_as`.
+`lash.open_session` and `lash.submit` run in any write transaction;
+`lash.window` reads the transcript under the session ACL when registered with `query_as`.
 
 ## How a turn runs
 
@@ -119,7 +123,7 @@ is its `TriggerConfig.entries`.
   request. `Command::Compact(seed)` opens a frame at the turn boundary.
 - A tool result entry is `ToolResult(id, outcome, presented)`. `present`
   words each settled outcome once, with `Agent.presenter` (bounded like a
-  gate) or the standard `harness.worded`, and records it in the same
+  gate) or the standard `lash.worded`, and records it in the same
   transaction. Providers send the recorded text, so resume, resend, forks and
   releases never change prompt bytes.
 - `Limits.no_progress` (default `Bounded(3)`) stops a run after that many
@@ -140,10 +144,10 @@ is its `TriggerConfig.entries`.
 
 ## MCP tools
 
-Use `harness.mcp_tools.discover` outside the transaction to list a configured
-MCP server. Inspect `harness.mcp_tools.rejected` for malformed definitions and
+Use `lash.mcp_tools.discover` outside the transaction to list a configured
+MCP server. Inspect `lash.mcp_tools.rejected` for malformed definitions and
 their field paths. Publish the accepted definitions with
-`harness.mcp_tools.replace` against `h.mcp_catalog` in a trusted write
+`lash.mcp_tools.replace` against `h.mcp_catalog` in a trusted write
 transaction. Each refresh replaces only that server's rows. Use a new server
 ID when changing the endpoint or account behind it.
 
@@ -154,7 +158,7 @@ deadline. Discovery restarts at the first page.
 Set `agent.mcp_peer` to a static resolver that maps catalog server IDs to
 the endpoints and grants available to the worker. Keep its server IDs scoped
 to the agent. The next request offers catalog tools under their stable
-`harness.mcp_tools.offered_name(server, name)` names, subject to the session's
+`lash.mcp_tools.offered_name(server, name)` names, subject to the session's
 tool narrowing. The `mcp__` prefix is reserved for those names.
 
 A schema or description change produces a tools-only System patch when the
@@ -168,18 +172,18 @@ use the Once policy and return text content.
 Outside tool results up to 64 KiB go in the journal. Above that size the
 worker calls the agent's `store_result` function before it settles. The
 assembly gives that function access to its `std.object.Client` and uses
-`harness.store_payload` to write the body with a conditional PUT at
+`lash.store_payload` to write the body with a conditional PUT at
 `sha256/<hex digest>` under the client's bucket prefix. Only the reference
 is settled and appended. A write failure is a tool failure.
 
-`harness.read_blob` takes a caller-supplied byte budget and verifies the
+`lash.read_blob` takes a caller-supplied byte budget and verifies the
 length and SHA-256 before returning bytes. Use the same bucket and prefix for
 as long as any journal entry can refer to them. If a Once worker dies after
 the object write, the object can remain unreferenced and the effect becomes
 InDoubt on recovery, just as it would after any interrupted dispatch.
 
 An assembly can also stage the result of a parked Inside tool before calling
-`harness.resume`. An Inside tool's direct `Now` result has a 64 KiB limit.
+`lash.resume`. An Inside tool's direct `Now` result has a 64 KiB limit.
 
 ## System sections and reactions
 
@@ -204,7 +208,7 @@ to what was rendered, or none if nothing changed:
 The session row caches each shown section's hash and the tools' hash, so
 planning reads no earlier entry. The worker builds `Request.system` and
 `Request.tools` by folding the System entries up to the cutoff
-(`harness.request`). A resend is therefore built from the log, never from
+(`lash.request`). A resend is therefore built from the log, never from
 the agent's current code. Notes are not sent.
 
 `agent.reactions` is a list of `After{name, run}`. Every reaction runs in the
@@ -233,7 +237,7 @@ Each derived call passes, in order:
    stricter, and gate order never matters. A gate that overruns denies.
 
 A held call waits under the approval key
-`sha256(tool name, tool rev, repaired arguments)`. `harness.decide` approves
+`sha256(tool name, tool rev, repaired arguments)`. `lash.decide` approves
 or refuses it. Only the run's caller may decide, and only with the key the
 call is held under. A key for other arguments or another revision is refused
 `Conflict` and changes nothing, so an approval can never carry over to a
@@ -247,7 +251,7 @@ An Inside tool is `fn(mut store.Tx, Invoke{key, args}) -> Result[Reply, Fault]`.
 `Reply` is `Now(bytes)` or `Later`. With `Later` the tool has written
 whatever row will wake it (a timer, a webhook row, another place's reply),
 and its call stays `Parked`. The app's entry for that wake calls
-`harness.resume(key, outcome)` after authorizing its caller. Only the first
+`lash.resume(key, outcome)` after authorizing its caller. Only the first
 resume of a parked call in the active run counts. The call expires
 `limits.tool_ms` after it parks. A resume at or after that deadline yields
 `Ignored` and the call settles as `Failed("tool deadline")`.
@@ -255,7 +259,7 @@ resume of a parked call in the active run counts. The call expires
 Harness wake entries take a `runner.park.ParkId`. The action behind that id
 is stored in `harness.wakes` and claimed in the wake transaction.
 
-`harness.cancel(caller, run)` revokes the caller's open approvals and parked
+`lash.cancel(caller, run)` revokes the caller's open approvals and parked
 calls, cancels outstanding effect triggers and releases the session. A
 dispatched effect without a receipt is in doubt. Cancelling a terminal run
 returns its recorded outcome.
@@ -282,8 +286,8 @@ committed. Its reads still count in the transaction's read set.
 
 ## Live preview on the gateway
 
-Start a `harness.preview` hub and pass its door to the HTTP front and the
-worker grants. In the worker, pass `harness.effect` a target for the
+Start a `lash.preview` hub and pass its door to the HTTP front and the
+worker grants. In the worker, pass `lash.effect` a target for the
 session's place name. The model then gets a draft source, which a streaming
 model can pass to `provider.ask_with_preview`. Outside tools publish
 a running status keyed by their call ordinal. They never publish arguments
@@ -292,7 +296,7 @@ or results.
 On a preview-enabled front, a browser connects to `/sessions/{id}/events`
 with its bearer credential. The place binds it to a Caller. Only the run's
 Caller receives its draft. When an application revokes read access, it can
-call `harness.preview.revoke` to clear that Caller's existing watchers.
+call `lash.preview.revoke` to clear that Caller's existing watchers.
 
 A named `preview` event replaces the draft with a bounded snapshot: its
 `offset` is where `text` sits in the attempt's draft. The key contains the
@@ -315,9 +319,9 @@ and the front and workers can be configured without it.
 
 ## Provider wire formats
 
-`provider.hirsel` turns a `harness.Request` into the request body of the
+`provider.hirsel` turns a `lash.Request` into the request body of the
 Anthropic Messages API or the OpenAI Chat Completions API, and reads the
-streamed reply back into a `harness.Answer`. It is pure: the transport passes
+streamed reply back into a `lash.Answer`. It is pure: the transport passes
 each response chunk to `provider.feed` and asks `provider.answer` at the end.
 
 - **An answer needs its terminator.** `answer` succeeds only after Anthropic's
@@ -356,7 +360,7 @@ each response chunk to `provider.feed` and asks `provider.answer` at the end.
 
 ## The gateway
 
-`harness.gateway` runs each session as a keyed session of an in-process platform
+`lash.gateway` runs each session as a keyed session of an in-process platform
 host (`platform.local`, RUNNER-SPEC §14.9), which keeps the catalog in its own store
 and commits a session's rows with its group, so the two never disagree. A place
 unloads only by its own idle stop (§14.4), which never cuts active work: an idle
@@ -371,9 +375,8 @@ options and the idle time.
   exported prefix.
 - A fork copies the selected prefix, including its frames and cut markers,
   into a fresh store. Its work depends on that prefix. `fork_cache_diff` reads
-  the new store's manifest and journal to reconstruct the recorded call's base.
-  For equal prefixes and local replay histories, neither operation's cost
-  grows with the number of prior session forks.
+  the named pre-submit snapshot. For equal prefixes and local snapshots,
+  neither operation's cost grows with the number of prior session forks.
 - `route(door, id)` wakes the session, starting its place if it is unloaded,
   and returns a lease whose status holds its address. The lease does not hold
   the place; a client's session does. Wire calls go to the place itself. A
@@ -409,7 +412,7 @@ options and the idle time.
 
 ## The HTTP front
 
-`harness.gateway_http.serve(door, front, listener)` serves a gateway over HTTP/1.1,
+`lash.gateway_http.serve(door, front, listener)` serves a gateway over HTTP/1.1,
 one request per connection, and holds each browser's event stream itself, so a
 session's place can unload while its page stays open.
 
@@ -453,12 +456,12 @@ session's place can unload while its page stays open.
 
 A session ACL denial returns 403 before the front sends any event stream or
 history headers. Denied requests leave a cold place asleep.
-- The front uses `runner.ingress.caller` for bearer credentials. Places register
-  `harness.window` and `harness.history_cuts` with `runner.query_as`.
+- The demo front uses `lash.gateway.local_caller` for its loopback bearer credentials. Places register
+  `lash.window` and `lash.history_cuts` with `runner.query_as`.
   Each query reads the Caller's conversation ACL row, including when preview is
   disabled. A denied page is empty and a denied stream ends. An authorized
   stream still needs the Caller to own the run to see its preview. Trusted
-  application code updates membership with `harness.set_reader` and nudges the
+  application code updates membership with `lash.set_reader` and nudges the
   gateway after the commit so quiet streams check again.
 - While a session is busy, its following stream holds one of the place's wire
   sessions. The gateway's host sets every session's place to four (RUNNER-SPEC

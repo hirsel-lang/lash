@@ -32,26 +32,9 @@ pub fn reserved(name: String) -> bool {
 
 pub fn offered_name(server: String, name: String) -> String {
     let mut key: Bytes = list.new()
-    std.codec.put_key_string(server, mut key)
-    std.codec.put_key_string(name, mut key)
-    let mut out = string.into_bytes("mcp__")
-    let start = list.len(out)
-    std.base64.encode(harness.digest(key), mut out)
-    // SHA-256 is 32 bytes and produces one padding byte in Base64.
-    let end = list.len(out) - 1u64
-    list.truncate(mut out, end)
-    for i in start .. end {
-        match out[i] {
-            b'+' => {
-                out[i] = b'-'
-            },
-            b'/' => {
-                out[i] = b'_'
-            },
-            _ => (),
-        }
-    }
-    result.unwrap(string.from_utf8(take out))
+    std.codec.encode_key(std.codec.key_string(), server, mut key)
+    std.codec.encode_key(std.codec.key_string(), name, mut key)
+    "mcp__\(std.base64.encode_url(lash.digest(key), false))"
 }
 
 pub fn about(remote: Remote) -> View[String] in remote {
@@ -120,9 +103,11 @@ pub fn listing(server: String, pages: List[String]) -> Result[Listing, ()] {
                 string.push(mut description, text)
             }
             let mut fingerprint_bytes: Bytes = list.new()
-            std.codec.put_key_string(server, mut fingerprint_bytes)
+            std.codec.encode_key(std.codec.key_string(), server, mut fingerprint_bytes)
             list.append(mut fingerprint_bytes, string.as_bytes(raw))
-            map.insert(mut rows, take key, Remote(server: clone(server), definition: clone(raw), about: take description, input: string.from(mcp.metadata.tool_schema(tool)), fingerprint: harness.digest(fingerprint_bytes), deferred: false))
+            map.insert(mut rows, take key, Remote(server: clone(server), definition: clone(raw),
+                about: take description, input: string.from(mcp.metadata.tool_schema(tool)),
+                fingerprint: lash.digest(fingerprint_bytes), deferred: false))
         }
     }
     Ok(Listing(server: clone(server), rows: take rows, rejected: take malformed))
@@ -143,7 +128,8 @@ pub fn defer(mut next: Listing, name: String) -> bool {
     }
 }
 
-pub fn replace(mut tx: store.Tx, table: store.Table[String, Remote], next: Listing) -> Result[(), store.Error] {
+pub fn replace(mut tx: store.Tx, table: store.Table[String, Remote], next: Listing) -> Result[(),
+    store.Error] {
     let mut removed: List[String] = list.new()
     {
         let mut old = store.range(tx, table, Unbounded, Unbounded)?
@@ -180,10 +166,12 @@ fn notice(_event: mcp.client.Notice) -> bool {
     true
 }
 
-fn with_session[T](peer: Peer, limit: u64, deadline: u64, request: scoped fn(mcp.client.Session) -> Result[T, mcp.client.Error] waits) -> Result[T, mcp.client.Error] waits {
+fn with_session[T](peer: Peer, limit: u64, deadline: u64, request: scoped fn(mcp.client.Session) ->
+    Result[T, mcp.client.Error] waits) -> Result[T, mcp.client.Error] waits {
     let mut retried = false
     loop {
-        let response = match mcp.client.connect(peer.net, peer.clock, peer.endpoint, None, peer.identity, limit, limit, deadline) {
+        let response = match mcp.client.connect(peer.net, peer.clock, peer.endpoint, None,
+            peer.identity, limit, limit, deadline) {
             Ok(session) => request(session),
             Error(take issue) => Error(take issue),
         }
@@ -196,14 +184,16 @@ fn with_session[T](peer: Peer, limit: u64, deadline: u64, request: scoped fn(mcp
     }
 }
 
-fn discover_pages(peer: Peer, session: mcp.client.Session, limit: u64, deadline: u64) -> Result[List[String], mcp.client.Error] waits {
+fn discover_pages(peer: Peer, session: mcp.client.Session, limit: u64, deadline: u64) -> Result[
+    List[String], mcp.client.Error] waits {
     let mut pages: List[String] = list.new()
     let mut cursors: Map[String, bool] = map.new()
     let mut params: mcp.rpc.Fields = map.new()
     loop {
         let mut id = string.new()
         string.push_u64(mut id, list.len(pages))
-        let reply = mcp.client.call(peer.net, peer.clock, peer.endpoint, session, None, IntegerId(take id), "tools/list", take params, limit, limit, deadline, notice)?
+        let reply = mcp.client.call(peer.net, peer.clock, peer.endpoint, session, None, IntegerId(
+            take id), "tools/list", take params, limit, limit, deadline, notice)?
         let mcp.client.Reply(body: take body, ..) = take reply
         let Ok(fields) = mcp.rpc.object(body) else {
             return Error(InvalidMessage)
@@ -225,10 +215,12 @@ fn discover_pages(peer: Peer, session: mcp.client.Session, limit: u64, deadline:
     Ok(take pages)
 }
 
-pub fn discover(peer: Peer, server: String, limit: u64, deadline: u64) -> Result[Listing, harness.Fault] waits {
+pub fn discover(peer: Peer, server: String, limit: u64, deadline: u64) -> Result[Listing,
+    lash.Fault] waits {
     // Cursors belong to the session that issued them. Restart at page one
     // after expiration and publish only the listing from the new session.
-    let pages = match with_session(peer, limit, deadline, scoped fn(session: mcp.client.Session) -> Result[List[String], mcp.client.Error] waits {
+    let pages = match with_session(peer, limit, deadline, scoped fn(session: mcp.client.Session) ->
+        Result[List[String], mcp.client.Error] waits {
         discover_pages(peer, session, limit, deadline)
     }) {
         Ok(take pages) => take pages,
@@ -241,7 +233,7 @@ pub fn discover(peer: Peer, server: String, limit: u64, deadline: u64) -> Result
     }
 }
 
-fn wire_fault(issue: mcp.client.Error) -> harness.Fault {
+fn wire_fault(issue: mcp.client.Error) -> lash.Fault {
     match issue {
         InvalidRequest => BadArgs("invalid MCP arguments"),
         Transport(TooLarge) => TooLarge,
@@ -252,7 +244,7 @@ fn wire_fault(issue: mcp.client.Error) -> harness.Fault {
     }
 }
 
-fn result_text(body: String) -> Result[Bytes, harness.Fault] {
+fn result_text(body: String) -> Result[Bytes, lash.Fault] {
     let Ok(fields) = mcp.rpc.object(body) else {
         return Error(Unavailable)
     }
@@ -291,7 +283,8 @@ fn result_text(body: String) -> Result[Bytes, harness.Fault] {
 
 // The one Outside body for every catalog row. Keep the RPC call bounded by
 // the effect deadline and let the harness's Once policy handle doubt.
-pub fn call(peer: Peer, remote: Remote, take args: Bytes, limit: u64, deadline: u64) -> Result[Bytes, harness.Fault] waits {
+pub fn call(peer: Peer, remote: Remote, take args: Bytes, limit: u64, deadline: u64) -> Result[
+    Bytes, lash.Fault] waits {
     let Ok(take arguments) = string.from_utf8(take args) else {
         return Error(BadArgs("invalid MCP arguments"))
     }
@@ -301,9 +294,11 @@ pub fn call(peer: Peer, remote: Remote, take args: Bytes, limit: u64, deadline: 
     if let Error(_) = mcp.rpc.object(arguments) {
         return Error(BadArgs("invalid MCP arguments"))
     }
-    let reply = std.result.map_err(with_session(peer, limit, deadline, scoped fn(session: mcp.client.Session) -> Result[mcp.client.Reply, mcp.client.Error] waits {
-        mcp.client.call_tool(peer.net, peer.clock, peer.endpoint, session, None, TextId("call"), tool, string.from(arguments), None, limit, limit, deadline, notice)
-    }), fn(take issue) -> harness.Fault {
+    let reply = std.result.map_err(with_session(peer, limit, deadline, scoped fn(
+        session: mcp.client.Session) -> Result[mcp.client.Reply, mcp.client.Error] waits {
+        mcp.client.call_tool(peer.net, peer.clock, peer.endpoint, session, None, TextId("call"),
+            tool, string.from(arguments), None, limit, limit, deadline, notice)
+    }), fn(take issue) -> lash.Fault {
         wire_fault(take issue)
     })?
     result_text(reply.body)

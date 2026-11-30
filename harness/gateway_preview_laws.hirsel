@@ -1,13 +1,17 @@
 // A browser opens a new stream with no cursor. A preview-enabled front uses
 // its bearer credential to bind the same Caller as the message POST.
-fn browser(net: Net, clock: Clock, port: u16, credential: Bytes) -> Result[std.http_client.Connection, u64] waits {
+fn browser(net: Net, clock: Clock, port: u16, credential: Bytes) -> Result[
+    std.http_client.Connection, u64] waits {
     browser_at(net, clock, port, credential, "/sessions/0/events")
 }
 
-fn browser_at(net: Net, clock: Clock, port: u16, credential: Bytes, target: String) -> Result[std.http_client.Connection, u64] waits {
-    let request = std.http_client.Request(method: "GET", target: string.from(target), headers: person(credential), body: Fixed(0u64))
+fn browser_at(net: Net, clock: Clock, port: u16, credential: Bytes, target: String) -> Result[
+    std.http_client.Connection, u64] waits {
+    let request = std.http_client.Request(method: "GET", target: string.from(target),
+        headers: person(credential), body: Fixed(0u64))
     let until = std.clock.deadline_after_ms(host.mono_ns(clock), WITHIN_MS)
-    let Ok(take c) = std.http_client.dial(net, local(port), "127.0.0.1", clock, request, until) else {
+    let Ok(take c) = std.http_client.dial(net, std.net.localhost(port), "127.0.0.1", clock, request,
+        until) else {
         return Error(1u64)
     }
     let mut stream = take c
@@ -20,8 +24,9 @@ fn browser_at(net: Net, clock: Clock, port: u16, credential: Bytes, target: Stri
     Ok(take stream)
 }
 
-fn first_draft(mut c: std.http_client.Connection, mut dec: std.sse.Decoder) -> Option[harness.preview.Draft] waits {
-    let format: std.json.Format[harness.preview.Draft] = result.unwrap(std.json.interop())
+fn first_draft(mut c: std.http_client.Connection, mut dec: std.sse.Decoder) -> Option[
+    lash.preview.Draft] waits {
+    let format: std.json.Format[lash.preview.Draft] = result.unwrap(std.json.interop())
     let mut chunk: Bytes = list.with_capacity(8192u64)
     loop {
         match std.http_client.read(mut c, mut chunk) {
@@ -29,10 +34,12 @@ fn first_draft(mut c: std.http_client.Connection, mut dec: std.sse.Decoder) -> O
             Ok(_) => (),
             Error(_) => return None
         }
-        let mut seen: Option[harness.preview.Draft] = None
-        let fed = std.sse.feed(mut dec, chunk, fn(name: Bytes, data: Bytes, event_id: Bytes) -> std.sse.FeedControl[()] {
+        let mut seen: Option[lash.preview.Draft] = None
+        let fed = std.sse.feed(mut dec, chunk, fn(name: Bytes, data: Bytes, event_id: Bytes) ->
+            std.sse.FeedControl[()] {
             if name == b"preview" {
-                let Ok(take p) = std.json.decode_typed(format, std.http.copy_bytes(data), 65536u64) else {
+                let Ok(take p) = std.json.decode_typed(format, std.http.copy_bytes(data),
+                    65536u64) else {
                     return Fail(())
                 }
                 seen = Some(take p)
@@ -52,10 +59,11 @@ fn first_draft(mut c: std.http_client.Connection, mut dec: std.sse.Decoder) -> O
 // Folds the draft stream from `first` until the row at `at` shows the run answered. Each
 // delta must begin at the end of the draft held so far, and every draft must be the
 // answer's text at its offset. The answer is the first check that failed, or 0.
-fn fold_drafts(mut c: std.http_client.Connection, mut dec: std.sse.Decoder, take first: harness.preview.Draft, mut rows: List[(u64, Bytes)], at: u64) -> u64 waits {
-    let snapshot: std.json.Format[harness.preview.Draft] = result.unwrap(std.json.interop())
-    let delta: std.json.Format[harness.gateway_http.PreviewDelta] = result.unwrap(std.json.interop())
-    let row_format: std.json.Format[harness.gateway_http.Shown] = result.unwrap(std.json.interop())
+fn fold_drafts(mut c: std.http_client.Connection, mut dec: std.sse.Decoder,
+    take first: lash.preview.Draft, mut rows: List[(u64, Bytes)], at: u64) -> u64 waits {
+    let snapshot: std.json.Format[lash.preview.Draft] = result.unwrap(std.json.interop())
+    let delta: std.json.Format[lash.gateway_http.PreviewDelta] = result.unwrap(std.json.interop())
+    let row_format: std.json.Format[lash.gateway_http.Shown] = result.unwrap(std.json.interop())
     let answer = preview_answer().text
     let mut offset = first.offset
     let mut text: String = clone(first.text)
@@ -69,16 +77,19 @@ fn fold_drafts(mut c: std.http_client.Connection, mut dec: std.sse.Decoder, take
             Ok(_) => (),
             Error(_) => return 1u64
         }
-        let fed = std.sse.feed(mut dec, chunk, fn(name: Bytes, data: Bytes, event_id: Bytes) -> std.sse.FeedControl[()] {
+        let fed = std.sse.feed(mut dec, chunk, fn(name: Bytes, data: Bytes, event_id: Bytes) ->
+            std.sse.FeedControl[()] {
             if name == b"preview" {
-                let Ok(take p) = std.json.decode_typed(snapshot, std.http.copy_bytes(data), 65536u64) else {
+                let Ok(take p) = std.json.decode_typed(snapshot, std.http.copy_bytes(data),
+                    65536u64) else {
                     return Fail(())
                 }
-                let harness.preview.Draft(offset: o, text: take t, ..) = take p
+                let lash.preview.Draft(offset: o, text: take t, ..) = take p
                 offset = o
                 text = take t
             } else if name == b"preview-delta" {
-                let Ok(take d) = std.json.decode_typed(delta, std.http.copy_bytes(data), 65536u64) else {
+                let Ok(take d) = std.json.decode_typed(delta, std.http.copy_bytes(data),
+                    65536u64) else {
                     return Fail(())
                 }
                 if d.at != offset + string.byte_len(text) {
@@ -87,7 +98,8 @@ fn fold_drafts(mut c: std.http_client.Connection, mut dec: std.sse.Decoder, take
                 }
                 string.push(mut text, d.text)
             } else if name == b"message" {
-                let Ok(row) = std.json.decode_typed(row_format, std.http.copy_bytes(data), 65536u64) else {
+                let Ok(row) = std.json.decode_typed(row_format, std.http.copy_bytes(data),
+                    65536u64) else {
                     return Fail(())
                 }
                 if let Status(s) = row.line {
@@ -98,7 +110,8 @@ fn fold_drafts(mut c: std.http_client.Connection, mut dec: std.sse.Decoder, take
                 }
                 list.push(mut rows, (row.at, bytes_of(row.line)))
             }
-            if offset + string.byte_len(text) > string.byte_len(answer) || text != string.slice(answer, offset, offset + string.byte_len(text)) {
+            if offset + string.byte_len(text) > string.byte_len(answer) || text != string.slice(
+                answer, offset, offset + string.byte_len(text)) {
                 bad = 3u64;
                 return Fail(())
             }
@@ -129,43 +142,61 @@ fn committed_version(dir: Dir, clock: Clock) -> u64 waits {
     store.version(store.read_only_snapshot(reader))
 }
 
-fn preview_run(parent: Dir, clock: Clock, random: Random, tasks: Tasks, net: Net, chunks: u64, enabled: bool, revoke: bool) -> Result[u64, u64] waits {
+fn preview_run(parent: Dir, clock: Clock, random: Random, tasks: Tasks, net: Net, chunks: u64,
+    enabled: bool, revoke: bool) -> Result[u64, u64] waits {
     let mut name = string.with_capacity(32u64)
     let root = result.unwrap(host.mkdtemp(parent, mut name))
-    let hub = harness.preview.start(tasks, 1048576u64, 4096u64)
-    let (asks, inbox): (Client[Client[()]], Inbox[Client[()]]) = result.unwrap(conn.new(4u64, bytes 0u64))
-    let (tallies, _held): (Client[Client[()]], Inbox[Client[()]]) = result.unwrap(conn.new(4u64, bytes 0u64))
-    let way: harness.gateway.Doorway = harness.gateway.doorway(harness.declare_tables)
-    let door = harness.gateway.door_of(way)
+    let hub = lash.preview.start(tasks, 1048576u64, 4096u64)
+    let (asks, inbox): (Client[Client[()]], Inbox[Client[()]]) = result.unwrap(conn.new(4u64,
+        bytes 0u64))
+    let (tallies, _held): (Client[Client[()]], Inbox[Client[()]]) = result.unwrap(conn.new(4u64,
+        bytes 0u64))
+    let way: lash.gateway.Doorway = lash.gateway.doorway(lash.declare_tables)
+    let door = lash.gateway.door_of(way)
     let worker_port = if enabled {
-        Some(harness.preview.producer(harness.preview.door(hub)))
+        Some(lash.preview.producer(lash.preview.door(hub)))
     } else {
         None
     }
-    let seed = Services(model: take asks, tallies: take tallies, subagents: None, name: "", tasks: tasks, clock: clock, random: random, net: net, preview: take worker_port, chunks: chunks)
-    let config = harness.gateway.GatewayConfig(root: root, options: runner.triggers.law_options(), factory: session_factory(), max_sessions: 1u64, idle_ms: IDLE_MS, place_bytes: 67108864u64, units: 1u64, tasks: tasks, clock: clock, random: random, net: net, watch: None, seed: take seed)
-    let Ok(take g) = harness.gateway.gateway(take way, take config) else {
+    let seed = Services(model: take asks, tallies: take tallies, subagents: None, name: "",
+        tasks: tasks, clock: clock, random: random, net: net, preview: take worker_port,
+        chunks: chunks)
+    let config = lash.gateway.GatewayConfig(root: root, options: runner.triggers.law_options(),
+        factory: session_factory(), max_sessions: 1u64, idle_ms: IDLE_MS, place_bytes: 67108864u64,
+        units: 1u64, tasks: tasks, clock: clock, random: random, net: net, watch: None,
+        seed: take seed)
+    let Ok(take g) = lash.gateway.gateway(take way, take config) else {
         return Error(10u64)
     }
-    let (listener, at) = result.unwrap(host.listen(net, local(0u16), 16u16))
-    let (take traced, reads, take tracing) = harness.preview.trace_reads(tasks, harness.preview.door(hub))
+    let (listener, at) = result.unwrap(host.listen(net, std.net.localhost(0u16), 16u16))
+    let (take traced, reads, take tracing) = lash.preview.trace_reads(tasks, lash.preview.door(hub))
     let front_port = if enabled {
         Some(take traced)
     } else {
         None
     }
-    let front = harness.gateway_http.Front(bind: code.describe(runner.ingress.caller), bind_bytes: 4096u64, bind_steps: 65536u64, authority: string.into_bytes("localhost"), submit: runner.client.transact_entry(code.describe(submit_entry)), decide: runner.client.transact_entry(code.describe(decide_entry)), settle: None, keys: result.unwrap(runner.client.entry_keys(code.describe(place))), socket: wire().socket, agent: "scripted", narrow: All, preview: take front_port, tasks: tasks, clock: clock, random: random, net: net, tail_lines: 64u64, within_ms: WITHIN_MS, beat_ms: 50u64, conn_bytes: EFFECT_GRANT, conns_max: 4u64, head_max: 8192u64, body_max: 65536u64)
-    let served = harness.gateway_http.serve(door, take front, take listener)
+    let front = lash.gateway_http.Front(bind: code.describe(lash.gateway.local_caller),
+        bind_bytes: 4096u64, bind_steps: 65536u64, authority: string.into_bytes("localhost"),
+        submit: runner.client.transact_entry(code.describe(submit_entry)),
+        decide: runner.client.transact_entry(code.describe(decide_entry)), settle: None,
+        keys: result.unwrap(runner.client.entry_keys(code.describe(place))), socket: clone(
+        wire().socket), agent: "scripted", narrow: All, preview: take front_port, tasks: tasks,
+        clock: clock, random: random, net: net, tail_lines: 64u64, within_ms: WITHIN_MS,
+        beat_ms: 50u64, conn_bytes: EFFECT_GRANT, conns_max: 4u64, head_max: 8192u64,
+        body_max: 65536u64)
+    let served = lash.gateway_http.serve(door, take front, take listener)
     let port = at.port
-    let me = runner.ingress.credential(random)
+    let me = lash.gateway.local_credential(random)
     let s = law_stream(clock, 1u64)
-    let (created, _) = http(net, clock, port, "POST", "/sessions", person(me), string.into_bytes("preview"))
+    let (created, _) = http(net, clock, port, "POST", "/sessions", person(me), string.into_bytes(
+        "preview"))
     if created != 201u16 {
         return Error(11u64)
     }
     let dir = result.unwrap(std.dir.narrow(root, "s0"))
     let before = committed_version(dir, clock)
-    let (posted, _) = http(net, clock, port, "POST", "/sessions/0/messages", posting(me, s, 0u64), json(harness.Submit(client_key: "p1", text: "preview it")))
+    let (posted, _) = http(net, clock, port, "POST", "/sessions/0/messages", posting(me, s, 0u64),
+        json(lash.Submit(client_key: "p1", text: "preview it")))
     if posted != 202u16 {
         return Error(12u64)
     }
@@ -179,33 +210,40 @@ fn preview_run(parent: Dir, clock: Clock, random: Random, tasks: Tasks, net: Net
         return Error(13u64)
     }
     let _ = conn.send(first, ())
-    let mut shown_key: Option[harness.preview.Key] = None
+    let mut shown_key: Option[lash.preview.Key] = None
     if enabled {
         let Some(p) = first_draft(mut tab, mut decoder) else {
             return Error(15u64)
         }
-        if p.key.run != 0u64 || p.key.entry != 2u64 || p.key.tool != None || p.seq != 1u64 || p.offset != 0u64 || p.text != string.slice(preview_answer().text, 0u64, 10000u64 / chunks) {
+        if p.key.run != 0u64 || p.key.entry != 2u64 || p.key.tool != None || p.seq != 1u64 ||
+            p.offset != 0u64 || p.text != string.slice(preview_answer().text, 0u64, 10000u64 /
+            chunks) {
             return Error(16u64)
         }
         shown_key = Some(p.key)
     }
     if revoke {
-        let outsider = runner.ingress.credential(random)
-        let (stranger, _) = http(net, clock, port, "GET", "/sessions/0/events", person(outsider), list.new())
+        let outsider = lash.gateway.local_credential(random)
+        let (stranger, _) = http(net, clock, port, "GET", "/sessions/0/events", person(outsider),
+            list.new())
         if stranger != 403u16 || !denied_history(net, clock, port, outsider) {
             return Error(40u64)
         }
-        let (status, take body) = http(net, clock, port, "GET", "/sessions/0/history?before=2&lines=1", person(me), list.new())
-        let page_format: std.json.Format[harness.gateway_http.Page] = result.unwrap(std.json.interop())
+        let (status, take body) = http(net, clock, port, "GET",
+            "/sessions/0/history?before=2&lines=1", person(me), list.new())
+        let page_format: std.json.Format[lash.gateway_http.Page] = result.unwrap(std.json.interop())
         let Ok(page) = std.json.decode_typed(page_format, take body, 65536u64) else {
             return Error(41u64)
         }
-        if status != 200u16 || page.from != 1u64 || list.len(page.rows) != 1u64 || page.rows[0u64].at != 1u64 || bytes_of(page.rows[0u64].line) != bytes_of((Line("user", "preview it") : harness.View)) {
+        if status != 200u16 || page.from != 1u64 || list.len(page.rows) != 1u64 ||
+            page.rows[0u64].at != 1u64 || bytes_of(page.rows[0u64].line) != bytes_of((Line("user",
+            "preview it") : lash.View)) {
             return Error(41u64)
         }
         let mut other = idle_preview_tab(net, clock, port, me, reads)?
         let change = runner.fixture.transact_entry(code.describe(revoke_reader))
-        let Ok((Ok(()), _)) = call_routed(door, 0u64, me, None, change, (), tasks, clock, random, net) else {
+        let Ok((Ok(()), _)) = call_routed(door, 0u64, me, None, change, (), tasks, clock, random,
+            net) else {
             return Error(42u64)
         }
         let revoked_at = host.mono_ns(clock)
@@ -222,17 +260,18 @@ fn preview_run(parent: Dir, clock: Clock, random: Random, tasks: Tasks, net: Net
         if !denied_history(net, clock, port, me) {
             return Error(47u64)
         }
-        let (returned, _) = http(net, clock, port, "GET", "/sessions/0/events", person(me), list.new())
+        let (returned, _) = http(net, clock, port, "GET", "/sessions/0/events", person(me),
+            list.new())
         if returned != 403u16 {
             return Error(44u64)
         }
         let Some(_) = down_within(door, 0u64, clock) else {
             return Error(46u64)
         }
-        harness.gateway_http.halt(take served)
+        lash.gateway_http.halt(take served)
         let _ = task.cancel_join(take tracing)
-        let _ = harness.gateway.stop(take g)
-        harness.preview.stop(take hub)
+        let _ = lash.gateway.stop(take g)
+        lash.preview.stop(take hub)
         result.unwrap(std.dir.remove_all(parent, name))
         return Ok(0u64)
     }
@@ -271,9 +310,10 @@ fn preview_run(parent: Dir, clock: Clock, random: Random, tasks: Tasks, net: Net
             let Some(_) = down_within(door, 0u64, clock) else {
                 return Error(30u64)
             }
-            let d = harness.preview.door(hub)
-            let owner = result.unwrap(runner.ingress.caller((), me)).caller
-            let (posted_next, _) = http(net, clock, port, "POST", "/sessions/0/messages", posting(me, s, 1u64), json(harness.Submit(client_key: "p2", text: "preview it")))
+            let d = lash.preview.door(hub)
+            let owner = result.unwrap(lash.gateway.local_caller((), me)).caller
+            let (posted_next, _) = http(net, clock, port, "POST", "/sessions/0/messages", posting(
+                me, s, 1u64), json(lash.Submit(client_key: "p2", text: "preview it")))
             if posted_next != 202u16 {
                 return Error(2200u64 + int.widen(posted_next))
             }
@@ -283,11 +323,11 @@ fn preview_run(parent: Dir, clock: Clock, random: Random, tasks: Tasks, net: Net
             // The next answer keeps the same stream active. A synthetic late
             // source for the committed entry reaches the hub before the real
             // next worker has permission from the fixture to send any text.
-            let witness = option.unwrap(harness.preview.observe(d, "s0", owner))
-            let tgt = harness.preview.target(d, "s0", clock)
-            let mut late = option.unwrap(harness.preview.source(tgt, owner, committed_key))
-            harness.preview.delta(mut late, "late after commit")
-            let Some(in_hub) = harness.preview.read(witness) else {
+            let witness = option.unwrap(lash.preview.observe(d, "s0", owner))
+            let tgt = lash.preview.target(d, "s0", clock)
+            let mut late = option.unwrap(lash.preview.source(tgt, owner, committed_key))
+            lash.preview.delta(mut late, "late after commit")
+            let Some(in_hub) = lash.preview.read(witness) else {
                 return Error(24u64)
             }
             if in_hub.text != "late after commit" {
@@ -308,19 +348,20 @@ fn preview_run(parent: Dir, clock: Clock, random: Random, tasks: Tasks, net: Net
                 return Error(29u64)
             }
             let _ = conn.send(next_rest, ())
-            let folded = fold_drafts(mut returned, mut again_decoder, clone(next_draft), mut again, 5u64)
+            let folded = fold_drafts(mut returned, mut again_decoder, clone(next_draft), mut again,
+                5u64)
             if folded != 0u64 {
                 return Error(3000u64 + folded)
             }
-            harness.preview.unobserve(take witness)
+            lash.preview.unobserve(take witness)
             let _ = take late
         }
     }
     let _ = take returned
-    harness.gateway_http.halt(take served)
+    lash.gateway_http.halt(take served)
     let _ = task.cancel_join(take tracing)
-    let _ = harness.gateway.stop(take g)
-    harness.preview.stop(take hub)
+    let _ = lash.gateway.stop(take g)
+    lash.preview.stop(take hub)
     result.unwrap(std.dir.remove_all(parent, name))
     Ok(committed)
 }
@@ -336,7 +377,8 @@ fn ended_without_rows(mut c: std.http_client.Connection) -> bool waits {
             Ok(_) => (),
             Error(_) => return false,
         }
-        if let Error(_) = std.sse.feed(mut dec, chunk, fn(name: Bytes, data: Bytes, event_id: Bytes) -> std.sse.FeedControl[()] {
+        if let Error(_) = std.sse.feed(mut dec, chunk, fn(name: Bytes, data: Bytes,
+            event_id: Bytes) -> std.sse.FeedControl[()] {
             Fail(())
         }) {
             return false
@@ -346,7 +388,8 @@ fn ended_without_rows(mut c: std.http_client.Connection) -> bool waits {
 }
 
 fn denied_history(net: Net, clock: Clock, port: u16, who: Bytes) -> bool waits {
-    let (status, page) = http(net, clock, port, "GET", "/sessions/0/history?before=2&lines=1", person(who), list.new())
+    let (status, page) = http(net, clock, port, "GET", "/sessions/0/history?before=2&lines=1",
+        person(who), list.new())
     status == 403u16 && list.len(page) == 0u64
 }
 
@@ -354,7 +397,8 @@ fn denied_history(net: Net, clock: Clock, port: u16, who: Bytes) -> bool waits {
 // granted start, begin, settle, advance on the receipt, and the granted
 // trigger's terminal record. Its deadline stays in the future.
 @test
-fn test_preview_journal_and_reconnect(parent: Dir, clock: Clock, random: Random, tasks: Tasks, net: Net) -> Result[(), u64] waits {
+fn test_preview_journal_and_reconnect(parent: Dir, clock: Clock, random: Random, tasks: Tasks,
+    net: Net) -> Result[(), u64] waits {
     let disabled = preview_run(parent, clock, random, tasks, net, 10u64, false, false)?
     let short = preview_run(parent, clock, random, tasks, net, 10u64, true, false)?
     let long = preview_run(parent, clock, random, tasks, net, 10000u64, true, false)?
@@ -376,20 +420,22 @@ fn test_preview_journal_and_reconnect(parent: Dir, clock: Clock, random: Random,
 // old key before its first delta.
 @test
 fn test_preview_slow_observer_and_retry(tasks: Tasks, clock: Clock) -> Result[(), u64] waits {
-    let hub = harness.preview.start(tasks, 1048576u64, 16u64)
-    let d = harness.preview.door(hub)
+    let hub = lash.preview.start(tasks, 1048576u64, 16u64)
+    let d = lash.preview.door(hub)
     let owner = store.Caller(issuer: 2u8, subject: string.into_bytes("run owner"))
     let stranger = store.Caller(issuer: 2u8, subject: string.into_bytes("different caller"))
-    let slow = option.unwrap(harness.preview.observe(d, "s0", owner))
-    let fast = option.unwrap(harness.preview.observe(d, "s0", owner))
-    let other = option.unwrap(harness.preview.observe(d, "s0", stranger))
-    let target = harness.preview.target(d, "s0", clock)
-    let dispatch = runner.triggers.Id(store_hi: 1u64, store_lo: 2u64, branch: 0u32, version: 3u64, index: 0u64)
-    let key = harness.preview.Key(dispatch: dispatch, run: 5u64, entry: 9u64, tool: None, attempt: 1u64)
-    let mut old = option.unwrap(harness.preview.source(target, owner, key))
+    let slow = option.unwrap(lash.preview.observe(d, "s0", owner))
+    let fast = option.unwrap(lash.preview.observe(d, "s0", owner))
+    let other = option.unwrap(lash.preview.observe(d, "s0", stranger))
+    let target = lash.preview.target(d, "s0", clock)
+    let dispatch = runner.triggers.Id(store_hi: 1u64, store_lo: 2u64, branch: 0u32, version: 3u64,
+        index: 0u64)
+    let key = lash.preview.Key(dispatch: dispatch, run: 5u64, entry: 9u64, tool: None,
+        attempt: 1u64)
+    let mut old = option.unwrap(lash.preview.source(target, owner, key))
     for i in 0u64 .. 1024u64 {
-        harness.preview.delta(mut old, "abcdefgh")
-        let Some(p) = harness.preview.read(fast) else {
+        lash.preview.delta(mut old, "abcdefgh")
+        let Some(p) = lash.preview.read(fast) else {
             return Error(1u64)
         }
         let expected = if i == 0u64 {
@@ -406,56 +452,58 @@ fn test_preview_slow_observer_and_retry(tasks: Tasks, clock: Clock) -> Result[()
             return Error(2u64)
         }
     }
-    let Some(only) = harness.preview.read(slow) else {
+    let Some(only) = lash.preview.read(slow) else {
         return Error(3u64)
     }
     if only.seq != 1024u64 || only.text != "abcdefghabcdefgh" || only.offset != 8176u64 {
         return Error(4u64)
     }
-    if let Some(_) = harness.preview.read(other) {
+    if let Some(_) = lash.preview.read(other) {
         return Error(5u64)
     }
-    let retry = harness.preview.Key(dispatch: dispatch, run: 5u64, entry: 9u64, tool: None, attempt: 2u64)
-    let mut new = option.unwrap(harness.preview.source(target, owner, retry))
-    harness.preview.delta(mut old, "stale")
-    if let Some(_) = harness.preview.read(fast) {
+    let retry = lash.preview.Key(dispatch: dispatch, run: 5u64, entry: 9u64, tool: None,
+        attempt: 2u64)
+    let mut new = option.unwrap(lash.preview.source(target, owner, retry))
+    lash.preview.delta(mut old, "stale")
+    if let Some(_) = lash.preview.read(fast) {
         return Error(6u64)
     }
-    harness.preview.delta(mut new, "fresh")
-    let Some(replacement) = harness.preview.read(fast) else {
+    lash.preview.delta(mut new, "fresh")
+    let Some(replacement) = lash.preview.read(fast) else {
         return Error(7u64)
     }
-    if replacement.key != retry || replacement.seq != 1u64 || replacement.text != "fresh" || replacement.offset != 0u64 {
+    if replacement.key != retry || replacement.seq != 1u64 || replacement.text != "fresh" ||
+        replacement.offset != 0u64 {
         return Error(8u64)
     }
-    let recent = option.unwrap(harness.preview.observe(d, "s0", owner))
-    let Some(latest_draft) = harness.preview.read(recent) else {
+    let recent = option.unwrap(lash.preview.observe(d, "s0", owner))
+    let Some(latest_draft) = lash.preview.read(recent) else {
         return Error(9u64)
     }
     if latest_draft.text != "fresh" {
         return Error(10u64)
     }
-    harness.preview.unobserve(take slow)
-    harness.preview.unobserve(take fast)
-    harness.preview.unobserve(take recent)
-    let rejoined = option.unwrap(harness.preview.observe(d, "s0", owner))
-    if let Some(_) = harness.preview.read(rejoined) {
+    lash.preview.unobserve(take slow)
+    lash.preview.unobserve(take fast)
+    lash.preview.unobserve(take recent)
+    let rejoined = option.unwrap(lash.preview.observe(d, "s0", owner))
+    if let Some(_) = lash.preview.read(rejoined) {
         return Error(11u64)
     }
-    harness.preview.delta(mut new, "after detach")
-    let Some(after_detach) = harness.preview.read(rejoined) else {
+    lash.preview.delta(mut new, "after detach")
+    let Some(after_detach) = lash.preview.read(rejoined) else {
         return Error(12u64)
     }
     if after_detach.text != "after detach" || after_detach.offset != 5u64 {
         return Error(13u64)
     }
-    harness.preview.revoke(d, "s0", owner)
-    harness.preview.delta(mut new, "after revoke")
-    if let Some(_) = harness.preview.read(rejoined) {
+    lash.preview.revoke(d, "s0", owner)
+    lash.preview.delta(mut new, "after revoke")
+    if let Some(_) = lash.preview.read(rejoined) {
         return Error(14u64)
     }
-    harness.preview.unobserve(take rejoined)
-    harness.preview.unobserve(take other)
-    harness.preview.stop(take hub)
+    lash.preview.unobserve(take rejoined)
+    lash.preview.unobserve(take other)
+    lash.preview.stop(take hub)
     Ok(())
 }

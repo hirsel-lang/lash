@@ -1,14 +1,14 @@
-// Module harness: agent frames and the prompt view (ADR 0001). The history is
+// Module lash: agent frames and the prompt view (ADR 0001). The history is
 // append-only. A frame moves where the prompt starts and seeds it; a view
 // leaves positions out of one request. Neither writes h.entries.
-
 // Opens a frame at `o.base` when it is valid: strictly past the current
 // frame, within the log, not starting on a tool result (a call and its result
 // are never split), with an inline seed, and with no row at that base yet.
 // The section and tool hashes are cleared, so the next plan() appends a
 // baseline at or after the base and the System fold never needs an earlier
 // entry. Answers whether a frame opened; an invalid open changes nothing.
-fn open_frame(mut tx: store.Tx, h: Handles, mut s: Session, take o: FrameOpen) -> Result[bool, Refused] {
+fn open_frame(mut tx: store.Tx, h: Handles, mut s: Session, take o: FrameOpen) -> Result[bool,
+    Refused] {
     if o.base <= s.frame || o.base > s.next_pos || string.byte_len(o.seed) > INLINE_LIMIT {
         return Ok(false)
     }
@@ -21,7 +21,8 @@ fn open_frame(mut tx: store.Tx, h: Handles, mut s: Session, take o: FrameOpen) -
         return Ok(false)
     }
     let FrameOpen(base: base, reason: take reason, seed: take seed) = take o
-    kept(store.put(mut tx, h.frames, base, Frame(parent: s.frame, reason: take reason, seed: take seed)))?
+    kept(store.put(mut tx, h.frames, base, Frame(parent: s.frame, reason: take reason,
+        seed: take seed)))?
     cancel_warm(mut tx, h, mut s)?
     s.frame = base
     s.active_sections_hashes = list.new()
@@ -35,7 +36,8 @@ fn pressure_of(s: Session, run: u64, round: u64) -> Pressure {
 
 // Asks the pressure hook once, bounded like a gate. Anything but a valid
 // OpenFrame continues the run unchanged.
-fn pressed[G: send, App: inert + send](mut tx: store.Tx, h: Handles, a: Agent[G, App], mut s: Session, run: u64, round: u64) -> Result[(), Refused] {
+fn pressed[G: send, App: inert + send](mut tx: store.Tx, h: Handles, a: Agent[G, App],
+    mut s: Session, run: u64, round: u64) -> Result[(), Refused] {
     let Some(hook) = a.pressure else {
         return Ok(())
     }
@@ -62,7 +64,8 @@ fn is_result(tx: store.Tx, h: Handles, p: u64) -> Result[bool, Refused] {
 // The view's omit ranges for one request, clamped to [frame, tail]. A range
 // that would split a call from its result is dropped, and at most MAX_OMIT
 // are kept. A failing or overrunning view omits nothing.
-fn viewed[G: send, App: inert + send](tx: store.Tx, h: Handles, a: Agent[G, App], s: Session, run: u64, round: u64) -> Result[List[Omit], Refused] {
+fn viewed[G: send, App: inert + send](tx: store.Tx, h: Handles, a: Agent[G, App], s: Session,
+    run: u64, round: u64) -> Result[List[Omit], Refused] {
     let mut out: List[Omit] = list.new()
     let Some(hook) = a.prompt_view else {
         return Ok(take out)
@@ -85,8 +88,16 @@ fn viewed[G: send, App: inert + send](tx: store.Tx, h: Handles, a: Agent[G, App]
         if list.len(out) == MAX_OMIT {
             break
         }
-        let from = if r.from < s.frame { s.frame } else { r.from }
-        let upto = if r.upto > tail { tail } else { r.upto }
+        let from = if r.from < s.frame {
+            s.frame
+        } else {
+            r.from
+        }
+        let upto = if r.upto > tail {
+            tail
+        } else {
+            r.upto
+        }
         if from > upto || is_result(tx, h, from)? {
             continue
         }

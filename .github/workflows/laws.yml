@@ -1,0 +1,54 @@
+name: Package laws
+on:
+  schedule:
+    - cron: '29 5 * * *'
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  HIRSEL_VERSION: v0.4.2-pre
+  HIRSEL_TARGET_ARCHIVE: hirsel-v0.4.2-pre-x86_64-unknown-linux-gnu.tar.gz
+  HIRSEL_TARGET_ARCHIVE_SHA256: 13c8f8901449d49c1cb628b9911444247d2eb418ab15bc5c08c4446557246272
+
+jobs:
+  laws:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Install the pinned Hirsel toolchain
+        run: tools/install-hirsel
+      - name: Check workspace formatting and locked dependencies
+        run: |
+          hirsel fmt --check .
+          hirsel audit --frozen
+          for member in harness notes harness/serve harness/ts-client/gateway; do
+            hirsel check "$member" --frozen
+          done
+      - name: Run package laws and check the law locks
+        run: |
+          for member in harness notes harness/serve harness/ts-client/gateway; do
+            hirsel laws check "$member"
+          done
+          hirsel test harness --locked --rerun --test-timeout 300 -j 2
+
+  scripted:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Install the pinned Hirsel toolchain
+        run: tools/install-hirsel
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Run the scripted Lash demo
+        run: harness/serve.sh --scripted

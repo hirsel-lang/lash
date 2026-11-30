@@ -1,4 +1,4 @@
-// Module harness: views. The transcript lines and status a reader sees, and the
+// Module lash: views. The transcript lines and status a reader sees, and the
 // ACL-checked windows over them.
 fn line(e: Entry) -> Option[View] {
     match e {
@@ -26,7 +26,8 @@ fn show_status(mut tx: store.Tx, h: Handles, take text: String) -> Result[(), Re
 
 // ---- reads ----
 // Trusted application code changes membership in the same store the window reads.
-pub fn set_reader(mut tx: store.Tx, h: Handles, caller: store.Caller, allowed: bool) -> Result[(), Refused] {
+pub fn set_reader(mut tx: store.Tx, h: Handles, caller: store.Caller, allowed: bool) -> Result[(),
+    Refused] {
     let Ok(take key) = reader_key(caller) else {
         return Error(Malformed("reader identity"))
     }
@@ -51,7 +52,8 @@ fn reader_key(caller: store.Caller) -> Result[Bytes, Capacity] {
 // is rows from `page_from(before, n)` up to `before`: a reader pins `before` at its
 // oldest held row, so later appends never move a page. Rows are sparse, so a page can be
 // short or empty before the first row; a reader stops when `page_from` reaches 1.
-pub type Window: codec + send = Status | Tail(u64) | From(u64) | Page(u64, u64) | Transcript | PendingTurn
+pub type Window: codec + send = Status | Tail(u64) | From(u64) | Page(u64, u64) | Transcript
+    | PendingTurn
 
 pub fn page_from(before: u64, lines: u64) -> u64 {
     if before > lines + 1u64 {
@@ -62,19 +64,24 @@ pub fn page_from(before: u64, lines: u64) -> u64 {
 }
 
 // Register with query_as so the membership read is tracked for this Caller.
-fn shown_table(h: Handles) -> store.Table[u64, View] { clone(h.views) }
+fn shown_table(h: Handles) -> store.Table[u64, View] {
+    clone(h.views)
+}
 
 pub fn window_slots() -> Result[runner.Slots[Handles], runner.RegisterError] {
     runner.table_slot("window", code.describe(shown_table))
 }
 
-fn cut_table(h: Handles) -> store.Table[u64, u64] { clone(h.fork_cuts) }
+fn cut_table(h: Handles) -> store.Table[u64, u64] {
+    clone(h.fork_cuts)
+}
 
 pub fn cut_slots() -> Result[runner.Slots[Handles], runner.RegisterError] {
     runner.table_slot("cuts", code.describe(cut_table))
 }
 
-pub fn window(tx: store.Tx, h: Handles, caller: store.Caller, take w: Window) -> Result[runner.Answer[()], Capacity] {
+pub fn window(tx: store.Tx, h: Handles, caller: store.Caller, take w: Window) -> Result[
+    runner.Answer[()], Capacity] {
     let t = view h.views
     if reader_allowed(tx, h, caller)? {
         return visible_window(tx, h, w)
@@ -92,7 +99,8 @@ pub fn reader_allowed(tx: store.Tx, h: Handles, caller: store.Caller) -> Result[
 
 // Finds cuts inside the requested page. The page starts at the newest cut,
 // then its cursor moves into the pinned predecessor on the next request.
-pub fn history_cuts(tx: store.Tx, h: Handles, caller: store.Caller, take range: (u64, u64)) -> Result[runner.Answer[()], Capacity] {
+pub fn history_cuts(tx: store.Tx, h: Handles, caller: store.Caller, take range: (u64, u64)) ->
+    Result[runner.Answer[()], Capacity] {
     let t = view h.fork_cuts
     if reader_allowed(tx, h, caller)? {
         return runner.table_answer("cuts", t, Included(range.0), Excluded(range.1))
@@ -125,6 +133,7 @@ fn visible_window(tx: store.Tx, h: Handles, w: Window) -> Result[runner.Answer[(
         } else {
             first
         }), Unbounded),
-        Page(before, n) => runner.table_answer("window", t, Included(page_from(before, n)), Excluded(before)),
+        Page(before, n) => runner.table_answer("window", t, Included(page_from(before, n)),
+            Excluded(before)),
     }
 }

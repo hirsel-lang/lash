@@ -1,7 +1,8 @@
 // Keep this inventory in sync with serve_one. DELETE goes last so a regression
 // in its guard does not remove the fixture before the other routes are checked.
 @test
-fn test_gateway_route_acl(parent: Dir, clock: Clock, random: Random, tasks: Tasks, net: Net) -> Result[(), u64] waits {
+fn test_gateway_route_acl(parent: Dir, clock: Clock, random: Random, tasks: Tasks, net: Net) ->
+    Result[(), u64] waits {
     if let Error(reason) = preview_run(parent, clock, random, tasks, net, 10u64, true, true) {
         return Error(100000000u64 + reason)
     }
@@ -9,7 +10,8 @@ fn test_gateway_route_acl(parent: Dir, clock: Clock, random: Random, tasks: Task
 }
 
 // Both tabs must have the same held draft before the idle window starts.
-fn idle_preview_tab(net: Net, clock: Clock, port: u16, me: Bytes, reads: Receiver[()]) -> Result[std.http_client.Connection, u64] waits {
+fn idle_preview_tab(net: Net, clock: Clock, port: u16, me: Bytes, reads: Receiver[()]) -> Result[
+    std.http_client.Connection, u64] waits {
     let mut other = browser(net, clock, port, me)?
     let mut decoder = std.sse.decoder(65536u64)
     let Some(_) = first_draft(mut other, mut decoder) else {
@@ -25,39 +27,60 @@ fn idle_preview_tab(net: Net, clock: Clock, port: u16, me: Bytes, reads: Receive
     }
 }
 
-fn settle_release_entry(mut tx: store.Tx, h: harness.Handles, caller: store.Caller, take ask: harness.release.DevSettlement) -> Result[harness.Filed, harness.Refused] {
-    harness.release.dev_settle(mut tx, h, caller, gated_agent(), wired()?, take ask)
+fn settle_release_entry(mut tx: store.Tx, h: lash.Handles, caller: store.Caller,
+    take ask: lash.release.DevSettlement) -> Result[lash.Filed, lash.Refused] {
+    lash.release.dev_settle(mut tx, h, caller, gated_agent(), wired()?, take ask)
 }
 
-fn routes_entries(mut r: runner.Registry[Grants, harness.Handles]) -> Result[(), runner.RegisterError] {
+fn routes_entries(mut r: runner.Registry[Grants, lash.Handles]) -> Result[(),
+    runner.RegisterError] {
     place(mut r)?
-    runner.transact(mut r, code.describe(settle_release_entry), BYTES, runner.DEFAULT_STEPS)?
-    let proposals: std.codec.Codec[harness.release.Proposal] = std.codec.of()
-    runner.query_as(mut r, code.describe(harness.release.dev_proposals), harness.release.proposal_slots()?, BYTES, runner.DEFAULT_STEPS)
+    runner.transact_recovered(mut r, code.describe(settle_release_entry), BYTES,
+        runner.DEFAULT_STEPS)?
+    let proposals: std.codec.Codec[lash.release.Proposal] = std.codec.of()
+    runner.query_as(mut r, code.describe(lash.release.dev_proposals),
+        lash.release.proposal_slots()?, BYTES, runner.DEFAULT_STEPS)
 }
 
-fn routes_place(take supplied: platform.local.Supplied, s: Services) -> Result[runner.PlaceConfig[Grants, harness.Handles, Services], Capacity] {
+fn routes_place(take supplied: platform.local.Supplied, s: Services) -> Result[runner.PlaceConfig[
+    Grants, lash.Handles, Services], Capacity] {
     let mut config = session_place(take supplied, s)?
     config.place = code.describe(routes_entries)
     Ok(take config)
 }
 
-fn cold_routes(parent: Dir, clock: Clock, random: Random, tasks: Tasks, net: Net) -> Result[(), u64] waits {
+fn cold_routes(parent: Dir, clock: Clock, random: Random, tasks: Tasks, net: Net) -> Result[(),
+    u64] waits {
     let mut name = string.with_capacity(32u64)
     let root = result.unwrap(host.mkdtemp(parent, mut name))
-    let (asks, _inbox): (Client[Client[()]], Inbox[Client[()]]) = result.unwrap(conn.new(4u64, bytes 0u64))
-    let (tallies, _held): (Client[Client[()]], Inbox[Client[()]]) = result.unwrap(conn.new(4u64, bytes 0u64))
-    let way: harness.gateway.Doorway = harness.gateway.doorway(harness.declare_tables)
-    let door = harness.gateway.door_of(way)
-    let seed = Services(model: take asks, tallies: take tallies, subagents: None, name: "", tasks: tasks, clock: clock, random: random, net: net, preview: None, chunks: 0u64)
-    let config = harness.gateway.GatewayConfig(root: root, options: runner.triggers.law_options(), factory: platform.local.seeded_factory(routes_place, copy_services), max_sessions: 2u64, idle_ms: IDLE_MS, place_bytes: 67108864u64, units: 1u64, tasks: tasks, clock: clock, random: random, net: net, watch: None, seed: take seed)
-    let g = result.unwrap(harness.gateway.gateway(take way, take config))
-    let (listener, at) = result.unwrap(host.listen(net, local(0u16), 16u16))
-    let front = harness.gateway_http.Front(bind: code.describe(runner.ingress.caller), bind_bytes: 4096u64, bind_steps: 65536u64, authority: string.into_bytes("localhost"), submit: runner.client.transact_entry(code.describe(submit_entry)), decide: runner.client.transact_entry(code.describe(decide_entry)), settle: Some(runner.client.transact_entry(code.describe(settle_release_entry))), keys: result.unwrap(runner.client.entry_keys(code.describe(routes_entries))), socket: wire().socket, agent: "scripted", narrow: All, preview: None, tasks: tasks, clock: clock, random: random, net: net, tail_lines: 64u64, within_ms: WITHIN_MS, beat_ms: 50u64, conn_bytes: EFFECT_GRANT, conns_max: 4u64, head_max: 8192u64, body_max: 65536u64)
-    let served = harness.gateway_http.serve(door, take front, take listener)
-    let me = runner.ingress.credential(random)
+    let (asks, _inbox): (Client[Client[()]], Inbox[Client[()]]) = result.unwrap(conn.new(4u64,
+        bytes 0u64))
+    let (tallies, _held): (Client[Client[()]], Inbox[Client[()]]) = result.unwrap(conn.new(4u64,
+        bytes 0u64))
+    let way: lash.gateway.Doorway = lash.gateway.doorway(lash.declare_tables)
+    let door = lash.gateway.door_of(way)
+    let seed = Services(model: take asks, tallies: take tallies, subagents: None, name: "",
+        tasks: tasks, clock: clock, random: random, net: net, preview: None, chunks: 0u64)
+    let config = lash.gateway.GatewayConfig(root: root, options: runner.triggers.law_options(),
+        factory: platform.local.seeded_factory(routes_place, copy_services), max_sessions: 2u64,
+        idle_ms: IDLE_MS, place_bytes: 67108864u64, units: 1u64, tasks: tasks, clock: clock,
+        random: random, net: net, watch: None, seed: take seed)
+    let g = result.unwrap(lash.gateway.gateway(take way, take config))
+    let (listener, at) = result.unwrap(host.listen(net, std.net.localhost(0u16), 16u16))
+    let front = lash.gateway_http.Front(bind: code.describe(lash.gateway.local_caller),
+        bind_bytes: 4096u64, bind_steps: 65536u64, authority: string.into_bytes("localhost"),
+        submit: runner.client.transact_entry(code.describe(submit_entry)),
+        decide: runner.client.transact_entry(code.describe(decide_entry)), settle: Some(
+        runner.client.transact_entry(code.describe(settle_release_entry))), keys: result.unwrap(
+        runner.client.entry_keys(code.describe(routes_entries))), socket: clone(wire().socket),
+        agent: "scripted", narrow: All, preview: None, tasks: tasks, clock: clock, random: random,
+        net: net, tail_lines: 64u64, within_ms: WITHIN_MS, beat_ms: 50u64, conn_bytes: EFFECT_GRANT,
+        conns_max: 4u64, head_max: 8192u64, body_max: 65536u64)
+    let served = lash.gateway_http.serve(door, take front, take listener)
+    let me = lash.gateway.local_credential(random)
     let s = law_stream(clock, 1u64)
-    let (created, _) = http(net, clock, at.port, "POST", "/sessions", person(me), string.into_bytes("acl"))
+    let (created, _) = http(net, clock, at.port, "POST", "/sessions", person(me), string.into_bytes(
+        "acl"))
     if created != 201u16 {
         return Error(1u64)
     }
@@ -65,23 +88,26 @@ fn cold_routes(parent: Dir, clock: Clock, random: Random, tasks: Tasks, net: Net
     if listed != 200u16 || ids != b"[0]" {
         return Error(2u64)
     }
-    if harness.gateway.marks(door, 0u64).ups != 0u64 {
+    if lash.gateway.marks(door, 0u64).ups != 0u64 {
         return Error(3u64)
     }
-    let (waits, take body) = http(net, clock, at.port, "GET", "/sessions/0/waits", person(me), list.new())
-    let format: std.json.Format[List[harness.PendingWait]] = result.unwrap(std.json.interop())
+    let (waits, take body) = http(net, clock, at.port, "GET", "/sessions/0/waits", person(me),
+        list.new())
+    let format: std.json.Format[List[lash.PendingWait]] = result.unwrap(std.json.interop())
     let Ok(rows) = std.json.decode_typed(format, take body, 65536u64) else {
         return Error(6u64)
     }
     if waits != 200u16 || list.len(rows) != 0u64 {
         return Error(6u64)
     }
-    let (releases, proposals) = http(net, clock, at.port, "GET", "/sessions/0/releases", person(me), list.new())
+    let (releases, proposals) = http(net, clock, at.port, "GET", "/sessions/0/releases", person(me),
+        list.new())
     if releases != 200u16 || proposals != b"[]" {
         return Error(7u64)
     }
     let change = runner.fixture.transact_entry(code.describe(revoke_reader))
-    let Ok((Ok(()), _)) = call_routed(door, 0u64, me, None, change, (), tasks, clock, random, net) else {
+    let Ok((Ok(()), _)) = call_routed(door, 0u64, me, None, change, (), tasks, clock, random,
+        net) else {
         return Error(4u64)
     }
     let Some(cold) = down_within(door, 0u64, clock) else {
@@ -90,17 +116,21 @@ fn cold_routes(parent: Dir, clock: Clock, random: Random, tasks: Tasks, net: Net
     let mut routes: List[(String, String, Bytes)] = list.new()
     list.push(mut routes, ("GET", "/sessions", list.new()))
     list.push(mut routes, ("POST", "/sessions", string.into_bytes("another")))
-    list.push(mut routes, ("POST", "/sessions/0/messages", json(harness.Submit(client_key: "held", text: "bump it"))))
-    list.push(mut routes, ("POST", "/sessions/0/decisions", json(harness.Decision(run: 0u64, round: 0u64, ordinal: 0u64, key: list.new(), allow: true))))
+    list.push(mut routes, ("POST", "/sessions/0/messages", json(lash.Submit(client_key: "held",
+        text: "bump it"))))
+    list.push(mut routes, ("POST", "/sessions/0/decisions", json(lash.Decision(run: 0u64,
+        round: 0u64, ordinal: 0u64, key: list.new(), allow: true))))
     list.push(mut routes, ("GET", "/sessions/0/history?before=2&lines=1", list.new()))
     list.push(mut routes, ("GET", "/sessions/0/events", list.new()))
     list.push(mut routes, ("GET", "/sessions/0/waits", list.new()))
-    list.push(mut routes, ("POST", "/sessions/0/forks", json(harness.gateway_http.ForkAsk(key: "f", cut: 1u64))))
+    list.push(mut routes, ("POST", "/sessions/0/forks", json(lash.gateway_http.ForkAsk(key: "f",
+        cut: 1u64))))
     list.push(mut routes, ("GET", "/sessions/0/releases", list.new()))
-    list.push(mut routes, ("POST", "/sessions/0/releases", json(harness.release.DevSettlement(id: b"proposal", decision: Publish))))
+    list.push(mut routes, ("POST", "/sessions/0/releases", json(lash.release.DevSettlement(
+        id: b"proposal", decision: Publish))))
     list.push(mut routes, ("DELETE", "/sessions/0", list.new()))
     let mut failures = 0u64
-    let stranger = runner.ingress.credential(random)
+    let stranger = lash.gateway.local_credential(random)
     for i in 0u64 .. list.len(routes) {
         let (method, path, payload) = view routes[i]
         for mode in 0u64 .. 3u64 {
@@ -108,7 +138,8 @@ fn cold_routes(parent: Dir, clock: Clock, random: Random, tasks: Tasks, net: Net
             // other memberships and admits a bearer to create its own session.
             if mode == 2u64 && i < 2u64 {
                 if i == 0u64 {
-                    let (status, listed_body) = http(net, clock, at.port, method, path, person(me), list.new())
+                    let (status, listed_body) = http(net, clock, at.port, method, path, person(me),
+                        list.new())
                     if status != 200u16 || listed_body != b"[]" {
                         failures = failures | (1u64 << 2u64)
                     }
@@ -126,17 +157,18 @@ fn cold_routes(parent: Dir, clock: Clock, random: Random, tasks: Tasks, net: Net
                 }, s, 1u64)
             }
             let (status, _) = http(net, clock, at.port, method, path, take headers, clone(payload))
-            if (status != 401u16 && status != 403u16) || (path == "/sessions/0/releases" && mode == 2u64 && status != 403u16) {
+            if (status != 401u16 && status != 403u16) || (path == "/sessions/0/releases" && mode ==
+                2u64 && status != 403u16) {
                 failures = failures | (1u64 << (i * 3u64 + mode))
             }
         }
     }
-    let after = harness.gateway.marks(door, 0u64)
+    let after = lash.gateway.marks(door, 0u64)
     if after.ups != cold.ups || after.downs != cold.downs {
         failures = failures | (1u64 << 63u64)
     }
-    harness.gateway_http.halt(take served)
-    let _ = harness.gateway.stop(take g)
+    lash.gateway_http.halt(take served)
+    let _ = lash.gateway.stop(take g)
     result.unwrap(std.dir.remove_all(parent, name))
     if failures == 0u64 {
         Ok(())

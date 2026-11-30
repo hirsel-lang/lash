@@ -1,2 +1,0 @@
-[workspace]
-members = ["harness", "harness/serve", "harness/ts-client/gateway", "notes"]

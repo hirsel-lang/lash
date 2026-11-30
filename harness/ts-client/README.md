@@ -1,6 +1,6 @@
 # TypeScript client for the gateway front
 
-`client.ts` is a browser client for `harness.gateway_http` with no framework and no
+`client.ts` is a browser client for `lash.gateway_http` with no framework and no
 build step. Its syntax is erasable: Node runs it as is, and a page loads it once its
 types are stripped (`node:module`'s `stripTypeScriptTypes`, as `test.ts` does).
 `example.html` is a page using it.
@@ -65,8 +65,8 @@ parsed without `client.ts`.
 ```sh
 out=$(mktemp -d)
 mkdir "$out/data"
-hirsel build gateway --limit 536870912 --dir "$out/data" --grant Stdin --grant Stdout --grant Clock \
-    --grant Random --grant Tasks --grant 'Net=Listen 127.0.0.0/8 1-65535;Connect 127.0.0.0/8 1-65535' \
+hirsel build gateway --dir "$out/data" --grant Stdin --grant Stdout --grant Clock \
+    --grant Random --grant Tasks --grant 'Net=Listen 127.0.0.0/8 0-65535;Connect 127.0.0.0/8 0-65535' \
     -o "$out/gateway"
 node test.ts "$out/gateway"          # the checks
 node test.ts "$out/gateway" serve    # the example page, until interrupted

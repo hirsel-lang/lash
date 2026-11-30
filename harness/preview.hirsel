@@ -18,9 +18,13 @@ pub type Draft: codec + send {
     text: String,
 }
 
-type Input: send = Start(String, store.Caller, Key, u64, Inbox[()]) | Delta(String, Key, u64, u64, u64, String) | Attach(String, store.Caller, Receiver[()], Option[runner.client.Signal], Sender[u64]) | Detach(u64) | Revoke(String, store.Caller, Sender[()]) | Read(u64, Sender[Option[Draft]]) | Barrier(Client[()]) | Sweep | Stop
+type Input: send = Start(String, store.Caller, Key, u64, Inbox[()]) | Delta(String, Key, u64, u64,
+    u64, String) | Attach(String, store.Caller, Receiver[()], Option[runner.client.Signal], Sender[
+    u64]) | Detach(u64) | Revoke(String, store.Caller, Sender[()]) | Read(u64, Sender[Option[
+    Draft]]) | Barrier(Client[()]) | Sweep | Stop
 
-type Production: cross = Begin(String, store.Caller, Key, u64, Client[Client[()]]) | Update(String, Key, u64, u64, u64, String) | Flush(Client[()]) | Prune
+type Production: cross = Begin(String, store.Caller, Key, u64, Client[Client[()]]) | Update(String,
+    Key, u64, u64, u64, String) | Flush(Client[()]) | Prune
 
 pub opaque type Producer: cross {
     to: Client[Production],
@@ -191,15 +195,18 @@ fn revoke_watchers(mut watching: Map[u64, Watching], audience: Audience) {
     }
 }
 
-fn starts(mut active: Map[Entry, Active], watching: Map[u64, Watching], group: String, caller: store.Caller, key: Key, produced: u64, changed: u64, take live: Inbox[()]) {
+fn starts(mut active: Map[Entry, Active], watching: Map[u64, Watching], group: String,
+    caller: store.Caller, key: Key, produced: u64, changed: u64, take live: Inbox[()]) {
     let entry = entry_of(group, key)
     if let Some(a) = map.get(active, entry) {
         let old = a.key
         if old.dispatch == key.dispatch && old.attempt >= key.attempt {
             return
         }
-        if old.dispatch.store_hi == key.dispatch.store_hi && old.dispatch.store_lo == key.dispatch.store_lo {
-            if old.dispatch.version > key.dispatch.version || (old.dispatch.version == key.dispatch.version && old.dispatch.index > key.dispatch.index) {
+        if old.dispatch.store_hi == key.dispatch.store_hi && old.dispatch.store_lo ==
+            key.dispatch.store_lo {
+            if old.dispatch.version > key.dispatch.version || (old.dispatch.version ==
+                key.dispatch.version && old.dispatch.index > key.dispatch.index) {
                 return
             }
         }
@@ -207,14 +214,17 @@ fn starts(mut active: Map[Entry, Active], watching: Map[u64, Watching], group: S
     let audience = audience_of(group, caller)
     let _ = notify(watching, audience)
     let state_seq = first_seq(key)
-    map.insert(mut active, take entry, Active(audience: take audience, key: key, live: take live, seq: state_seq, produced_ns: produced, base: 0u64, text: string.new(), changed: if state_seq == 0u64 {
+    map.insert(mut active, take entry, Active(audience: take audience, key: key, live: take live,
+        seq: state_seq, produced_ns: produced, base: 0u64, text: string.new(),
+        changed: if state_seq == 0u64 {
         0u64
     } else {
         changed
     }))
 }
 
-fn on_delta(mut active: Map[Entry, Active], watching: Map[u64, Watching], limit: u64, changed: u64, group: String, key: Key, seq: u64, produced: u64, at: u64, text: String) {
+fn on_delta(mut active: Map[Entry, Active], watching: Map[u64, Watching], limit: u64, changed: u64,
+    group: String, key: Key, seq: u64, produced: u64, at: u64, text: String) {
     let entry = entry_of(group, key)
     {
         let Some(a) = map.get(active, entry) else {
@@ -252,7 +262,8 @@ fn on_delta(mut active: Map[Entry, Active], watching: Map[u64, Watching], limit:
     map.insert(mut active, take entry, take a)
 }
 
-fn draft_for(active: Map[Entry, Active], watching: Map[u64, Watching], id: u64, limit: u64) -> Option[Draft] {
+fn draft_for(active: Map[Entry, Active], watching: Map[u64, Watching], id: u64, limit: u64) ->
+    Option[Draft] {
     let Some(w) = map.get(watching, id) else {
         return None
     }
@@ -300,7 +311,8 @@ fn receive_all(take job: (Receiver[Input], u64)) -> () waits {
             Attach(group, caller, take live, take signal, reply) => {
                 prune(mut active, mut watching)
                 next += 1u64
-                map.insert(mut watching, next, Watching(audience: audience_of(group, caller), live: take live, signal: take signal))
+                map.insert(mut watching, next, Watching(audience: audience_of(group, caller),
+                    live: take live, signal: take signal))
                 let _ = channel.send(reply, next)
             },
             Detach(id) => {
@@ -330,10 +342,12 @@ fn forward_production(take job: (Inbox[Production], Sender[Input])) -> () waits 
     while let Ok(take request) = conn.receive(incoming) {
         match take request {
             Begin(take group, take caller, key, produced, take reply) => {
-                let Ok((take lease, take live)) = (conn.new(1u64, bytes 0u64) : Result[(Client[()], Inbox[()]), Capacity]) else {
+                let Ok((take lease, take live)) = (conn.new(1u64, bytes 0u64) : Result[(Client[()],
+                    Inbox[()]), Capacity]) else {
                     continue
                 }
-                if let Error(_) = channel.send(to, Start(take group, take caller, key, produced, take live)) {
+                if let Error(_) = channel.send(to, Start(take group, take caller, key, produced,
+                    take live)) {
                     return
                 }
                 let _ = conn.send(reply, take lease)
@@ -358,10 +372,13 @@ pub fn start(tasks: Tasks, bytes_budget: u64, text_bytes: u64) -> Hub {
     } else {
         16384u64
     }
-    let (produce, requests): (Client[Production], Inbox[Production]) = result.unwrap(conn.new(64u64, bytes 64u64 * (limit + 4096u64)))
-    let relay = task.spawn(tasks, bytes 65536u64, (take requests, channel.sender(to)), forward_production)
+    let (produce, requests): (Client[Production], Inbox[Production]) = result.unwrap(conn.new(64u64,
+        bytes 64u64 * (limit + 4096u64)))
+    let relay = task.spawn(tasks, bytes 65536u64, (take requests, channel.sender(to)),
+        forward_production)
     let port = Door(to: take to, producer: Producer(to: take produce, text_bytes: limit))
-    Hub(door: take port, actor: task.spawn(tasks, bytes bytes_budget, (take inbox, limit), receive_all), relay: take relay)
+    Hub(door: take port, actor: task.spawn(tasks, bytes bytes_budget, (take inbox, limit),
+        receive_all), relay: take relay)
 }
 
 pub fn door(h: Hub) -> Door {
@@ -407,16 +424,19 @@ fn first_seq(key: Key) -> u64 {
 
 pub fn source(t: Target, caller: store.Caller, key: Key) -> Option[Source] waits {
     let p = view t.producer
-    let Ok((take reply, take answer)) = (conn.new(1u64, bytes 0u64) : Result[(Client[Client[()]], Inbox[Client[()]]), Capacity]) else {
+    let Ok((take reply, take answer)) = (conn.new(1u64, bytes 0u64) : Result[(Client[Client[()]],
+        Inbox[Client[()]]), Capacity]) else {
         return None
     }
-    if let Error(_) = conn.try_send(p.to, Begin(string.from(t.group), clone(caller), key, host.mono_ns(t.clock), take reply)) {
+    if let Error(_) = conn.try_send(p.to, Begin(string.from(t.group), clone(caller), key,
+        host.mono_ns(t.clock), take reply)) {
         return None
     }
     let Ok(take lease) = conn.receive(answer) else {
         return None
     }
-    match Source(producer: copy_producer(p), lease: Some(take lease), group: string.from(t.group), key: key, seq: first_seq(key), offset: 0u64, clock: t.clock) {
+    match Source(producer: copy_producer(p), lease: Some(take lease), group: string.from(t.group),
+        key: key, seq: first_seq(key), offset: 0u64, clock: t.clock) {
         Ok(take made) => Some(take made),
         Error(_) => None,
     }
@@ -446,7 +466,8 @@ pub fn delta(mut p: Source, text: String) {
     p.offset += n
     let _ = bound bytes p.producer.text_bytes + 4096u64 {
         let shown = string.from(string.slice(text, from, n))
-        let _ = conn.try_send(p.producer.to, Update(string.from(p.group), p.key, p.seq, host.mono_ns(p.clock), at, take shown))
+        let _ = conn.try_send(p.producer.to, Update(string.from(p.group), p.key, p.seq,
+            host.mono_ns(p.clock), at, take shown))
     }
 }
 
@@ -454,10 +475,12 @@ pub fn observe(d: Door, group: String, caller: store.Caller) -> Option[Observer]
     observe_with(d, group, caller, None)
 }
 
-pub fn observe_with(d: Door, group: String, caller: store.Caller, take signal: Option[runner.client.Signal]) -> Option[Observer] waits {
+pub fn observe_with(d: Door, group: String, caller: store.Caller, take signal: Option[
+    runner.client.Signal]) -> Option[Observer] waits {
     let (lease, live): (Sender[()], Receiver[()]) = channel.new(1u64)
     let (reply, from): (Sender[u64], Receiver[u64]) = channel.new(1u64)
-    if let Error(_) = channel.send(d.to, Attach(string.from(group), clone(caller), take live, take signal, take reply)) {
+    if let Error(_) = channel.send(d.to, Attach(string.from(group), clone(caller), take live,
+        take signal, take reply)) {
         return None
     }
     let Ok(id) = channel.receive(from) else {
@@ -483,7 +506,8 @@ pub fn revoke(d: Door, group: String, caller: store.Caller) -> () waits {
 }
 
 pub fn read(obs: Observer) -> Option[Draft] waits {
-    let Ok((take synced, take sync_in)) = (conn.new(1u64, bytes 0u64) : Result[(Client[()], Inbox[()]), Capacity]) else {
+    let Ok((take synced, take sync_in)) = (conn.new(1u64, bytes 0u64) : Result[(Client[()], Inbox[
+        ()]), Capacity]) else {
         return None
     }
     if let Error(_) = conn.send(obs.door.producer.to, Flush(take synced)) {

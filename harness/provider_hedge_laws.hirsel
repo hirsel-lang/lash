@@ -45,7 +45,8 @@ fn serve_hedge_peer(take job: HedgePeer) -> u64 waits {
     let HedgePeer(listener: take l, clock: clock, hedge: hedge) = take job
     let mut listener = take l
     let head = reply_with("200 OK", "text/event-stream", "")
-    let sse = bytes_of("data: {\"choices\":[{\"delta\":{\"content\":\"answer\"},\"finish_reason\":\"stop\"}]}\n\ndata: {\"choices\":[],\"usage\":{\"prompt_tokens\":1,\"completion_tokens\":1}}\n\ndata: [DONE]\n\n")
+    let sse = bytes_of(
+        "data: {\"choices\":[{\"delta\":{\"content\":\"answer\"},\"finish_reason\":\"stop\"}]}\n\ndata: {\"choices\":[],\"usage\":{\"prompt_tokens\":1,\"completion_tokens\":1}}\n\ndata: [DONE]\n\n")
     let fast = if hedge {
         9u64
     } else {
@@ -54,7 +55,8 @@ fn serve_hedge_peer(take job: HedgePeer) -> u64 waits {
     for _ in 0u64 .. fast {
         let (take request_in, take output) = provider_socket(mut listener)
         let mut writer = take output
-        if let Error(_) = std.http.write_wire(mut writer, head, sse, clock, std.clock.deadline_after_ms(host.mono_ns(clock), 5000u64)) {
+        if let Error(_) = std.http.write_wire(mut writer, head, sse, clock,
+            std.clock.deadline_after_ms(host.mono_ns(clock), 5000u64)) {
             fail("hedge peer: fast reply failed")
         }
         drop(take request_in)
@@ -74,7 +76,8 @@ fn serve_hedge_peer(take job: HedgePeer) -> u64 waits {
     }
     let (take winner_in, take winner_out) = provider_socket(mut listener)
     let mut winner = take winner_out
-    let won = bytes_of("data: {\"choices\":[{\"delta\":{\"content\":\"winner\"},\"finish_reason\":\"stop\"}]}\n\ndata: {\"choices\":[],\"usage\":{\"prompt_tokens\":1,\"completion_tokens\":1}}\n\ndata: [DONE]\n\n")
+    let won = bytes_of(
+        "data: {\"choices\":[{\"delta\":{\"content\":\"winner\"},\"finish_reason\":\"stop\"}]}\n\ndata: {\"choices\":[],\"usage\":{\"prompt_tokens\":1,\"completion_tokens\":1}}\n\ndata: [DONE]\n\n")
     if let Error(_) = std.http.write_wire(mut winner, head, won, clock, deadline) {
         fail("hedge peer: hedge reply failed")
     }
@@ -101,36 +104,42 @@ type HedgeServices: send {
 }
 
 type HedgeGrants: send {
-    handles: harness.Handles,
+    handles: lash.Handles,
     context: runner.TriggerContext,
     service: HedgeServices
 }
 
-fn grant_hedge(s: HedgeServices, h: harness.Handles, ctx: runner.TriggerContext) -> Result[HedgeGrants, Capacity] {
-    Ok(HedgeGrants(handles: clone(h), context: runner.share_trigger_context(ctx), service: HedgeServices(worker: provider.share_worker(s.worker), net: s.net, address: s.address, clock: s.clock, enabled: s.enabled)))
+fn grant_hedge(s: HedgeServices, h: lash.Handles, ctx: runner.TriggerContext) -> Result[HedgeGrants,
+    Capacity] {
+    Ok(HedgeGrants(handles: clone(h), context: runner.share_trigger_context(ctx),
+        service: HedgeServices(worker: provider.share_worker(s.worker), net: s.net,
+        address: s.address, clock: s.clock, enabled: s.enabled)))
 }
 
-fn model_single(g: HedgeGrants, take req: harness.Request, mut sink: Option[harness.preview.Source]) -> Result[harness.Answer, harness.ModelFault] waits {
+fn model_single(g: HedgeGrants, take req: lash.Request, mut sink: Option[lash.preview.Source]) ->
+    Result[lash.Answer, lash.ModelFault] waits {
     let s = view g.service
     provider.ask_with_preview(s.net, s.clock, route(OpenAi, s.address), take req, mut sink)
 }
 
-fn model_hedged(g: HedgeGrants, take req: harness.Request, mut sink: Option[harness.preview.Source], permit: harness.Hedge) -> Result[harness.Answer, harness.ModelFault] waits {
+fn model_hedged(g: HedgeGrants, take req: lash.Request, mut sink: Option[lash.preview.Source],
+    permit: lash.Hedge) -> Result[lash.Answer, lash.ModelFault] waits {
     let s = view g.service
     if !s.enabled {
         return Error(Rejected("guaranteed model entered the hedge worker"))
     }
-    let answer = provider.ask_hedged(s.worker, s.net, s.clock, route(OpenAi, s.address), take req, mut sink, permit)?
+    let answer = provider.ask_hedged(s.worker, s.net, s.clock, route(OpenAi, s.address), take req,
+        mut sink, permit)?
     if answer.text == "winner" {
-        if harness.try_hedge(permit) {
+        if lash.try_hedge(permit) {
             return Error(Rejected("second hedge admitted"))
         }
     }
     Ok(take answer)
 }
 
-fn hedge_agent(enabled: bool) -> harness.Agent[HedgeGrants, ()] {
-    let mut a = harness.agent("hedge", "m", code.describe(model_single), ())
+fn hedge_agent(enabled: bool) -> lash.Agent[HedgeGrants, ()] {
+    let mut a = lash.agent("hedge", "m", code.describe(model_single), ())
     if enabled {
         a.charge = BoundedDuplicate(2u64)
     }
@@ -139,39 +148,48 @@ fn hedge_agent(enabled: bool) -> harness.Agent[HedgeGrants, ()] {
     take a
 }
 
-fn hedge_wire() -> harness.Wiring {
-    result.unwrap(harness.wiring(code.describe(hedge_advance), code.describe(hedge_effect)))
+fn hedge_wire() -> lash.Wiring {
+    result.unwrap(lash.wiring(code.describe(hedge_advance), code.describe(hedge_effect)))
 }
 
-fn hedge_advance(mut tx: store.Tx, h: harness.Handles, caller: store.Caller, take wake: runner.park.ParkId) -> Result[(), harness.Refused] {
-    harness.advance_park(mut tx, h, hedge_agent(true), hedge_wire(), take wake)
+fn hedge_advance(mut tx: store.Tx, h: lash.Handles, caller: store.Caller,
+    take wake: runner.park.ParkId) -> Result[(), lash.Refused] {
+    lash.advance_park(mut tx, h, hedge_agent(true), hedge_wire(), take wake)
 }
 
-fn hedge_effect(g: HedgeGrants, caller: store.Caller, take key: harness.EffectKey) -> Result[harness.Worked, Capacity] waits {
-    harness.effect(g.context, g.handles, g, take key, hedge_agent(g.service.enabled), code.describe(hedge_settle), None)
+fn hedge_effect(g: HedgeGrants, caller: store.Caller, take key: lash.EffectKey) -> Result[
+    lash.Worked, Capacity] waits {
+    lash.effect(g.context, g.handles, g, take key, hedge_agent(g.service.enabled), code.describe(
+        hedge_settle), None)
 }
 
-fn hedge_settle(mut tx: store.Tx, h: harness.Handles, attempt: runner.triggers.Attempt, take m: harness.Settle) -> Result[harness.Filed, store.Error] {
-    harness.settle(mut tx, h, hedge_agent(false), hedge_wire(), attempt, take m)
+fn hedge_settle(mut tx: store.Tx, h: lash.Handles, attempt: runner.triggers.Attempt,
+    take m: lash.Settle) -> Result[lash.Filed, store.Error] {
+    lash.settle(mut tx, h, hedge_agent(false), hedge_wire(), attempt, take m)
 }
 
-fn hedge_place(mut r: runner.Registry[HedgeGrants, harness.Handles]) -> Result[(), runner.RegisterError] {
-    harness.register_standard(mut r, code.describe(hedge_advance), code.describe(hedge_effect), code.describe(hedge_settle), harness.select_handles, 131072u64, HEDGE_ENTRY_BYTES)
+fn hedge_place(mut r: runner.Registry[HedgeGrants, lash.Handles]) -> Result[(),
+    runner.RegisterError] {
+    lash.register_standard(mut r, code.describe(hedge_advance), code.describe(hedge_effect),
+        code.describe(hedge_settle), lash.select_handles, 131072u64, HEDGE_ENTRY_BYTES)
 }
 
-fn hedge_submit(mut tx: store.Tx, h: harness.Handles, i: u64, enabled: bool) -> Result[(), harness.Refused] {
+fn hedge_submit(mut tx: store.Tx, h: lash.Handles, i: u64, enabled: bool) -> Result[(),
+    lash.Refused] {
     let mut key = string.new()
     string.push_u64(mut key, i)
     let caller = store.Caller(issuer: 1u8, subject: b"hedge")
-    let _ = harness.submit(mut tx, h, hedge_agent(enabled), hedge_wire(), caller, NextTurn, harness.Submit(client_key: take key, text: "test"))?
+    let _ = lash.submit(mut tx, h, hedge_agent(enabled), hedge_wire(), caller, NextTurn,
+        lash.Submit(client_key: take key, text: "test"))?
     Ok(())
 }
 
 fn seed_hedge(dir: Dir, clock: Clock, random: Random, tasks: Tasks, enabled: bool) waits {
     let mut db = result.unwrap(store.open(tasks, dir, clock, random, runner.triggers.law_options()))
-    let h = result.unwrap(store.bind_declaration(mut db, Migrate, harness.declare_tables))
-    let setup = store.run(mut db, None, (store.copy_env(enabled), store.copy_env(h)), fn(mut tx, call_env) -> Result[(), harness.Refused] {
-        harness.open_session(mut tx, call_env.1, "m", All)?
+    let h = result.unwrap(store.bind_declaration(mut db, Migrate, lash.declare_tables))
+    let setup = store.run(mut db, None, (store.copy_env(enabled), store.copy_env(h)), fn(mut tx,
+        call_env) -> Result[(), lash.Refused] {
+        lash.open_session(mut tx, call_env.1, "m", All)?
         let count = if call_env.0 {
             10u64
         } else {
@@ -188,7 +206,8 @@ fn seed_hedge(dir: Dir, clock: Clock, random: Random, tasks: Tasks, enabled: boo
     result.unwrap(store.close(take db))
 }
 
-fn law_hedge_charge(parent: Dir, clock: Clock, random: Random, tasks: Tasks, net: Net, enabled: bool, seed: u64) -> Result[(), u64] waits {
+fn law_hedge_charge(parent: Dir, clock: Clock, random: Random, tasks: Tasks, net: Net,
+    enabled: bool, seed: u64) -> Result[(), u64] waits {
     let mut name = string.with_capacity(32u64)
     let dir = result.unwrap(host.mkdtemp(parent, mut name))
     seed_hedge(dir, clock, random, tasks, enabled)
@@ -196,17 +215,32 @@ fn law_hedge_charge(parent: Dir, clock: Clock, random: Random, tasks: Tasks, net
     let mut world = take initial
     let plan = std.sim.world.detach(mut world)
     let (fake, port) = provide.net(bytes 65536u64)
-    let link = task.spawn(tasks, bytes 4194304u64, Link(port: take port, clock: virtual_clock, plan: take plan, queue_bytes: 8192u64), serve_link)
-    let loopback = Addr(ip: V4(2130706433u32), port: 0u16)
+    let link = task.spawn(tasks, bytes 4194304u64, Link(port: take port, clock: virtual_clock,
+        plan: take plan, queue_bytes: 8192u64), serve_link)
+    let loopback = std.net.localhost(0u16)
     let (listener, address) = result.unwrap(host.listen(fake, loopback, 2u16))
-    let peer = task.spawn(tasks, bytes 1048576u64, HedgePeer(listener: take listener, clock: clock, hedge: enabled), serve_hedge_peer)
+    let peer = task.spawn(tasks, bytes 1048576u64, HedgePeer(listener: take listener, clock: clock,
+        hedge: enabled), serve_hedge_peer)
     let (worker, history) = provider.worker(tasks, 262144u64)
-    let service = HedgeServices(worker: take worker, net: fake, address: address, clock: clock, enabled: enabled)
-    let config = runner.TriggerConfig(entries: harness.entries(hedge_wire()), author: store.Caller(issuer: 0u8, subject: b""))
-    let config_grants: runner.Grants[HedgeGrants, harness.Handles, HedgeServices] = runner.Grants(attempt: Some(runner.Mint(seed: take service, mint: grant_hedge, mint_bytes: 65536u64, mint_steps: runner.DEFAULT_STEPS)), call: None, claim: None, bind: None)
-    let mut session = runner.wire_defaults(65536u64)
+    let service = HedgeServices(worker: take worker, net: fake, address: address, clock: clock,
+        enabled: enabled)
+    let config = runner.TriggerConfig(entries: lash.entries(hedge_wire()), author: store.Caller(
+        issuer: 0u8, subject: b""))
+    let config_grants: runner.Grants[HedgeGrants, lash.Handles, HedgeServices] = runner.Grants(
+        attempt: Some(runner.Mint(seed: take service, mint: grant_hedge, mint_bytes: 65536u64,
+        mint_steps: runner.DEFAULT_STEPS)), call: None, claim: None, bind: None)
+    let mut session = runner.wire_defaults(65536u64, std.http_origin.native_origin())
     session.n_pool = 4194304u64
-    let settings: runner.PlaceConfig[HedgeGrants, harness.Handles, HedgeServices] = runner.PlaceConfig(backing: Disk(dir), sizes: store.Overrides(resident_limit: Some(1048576u64), journal_limit: None, checkpoint_bytes: Some(4194304u64), pack_bytes: Some(512u64), group_bytes: Some(1048576u64), group_commits: Some(2u32), lock_wait_ms: None, cache_bytes: None, writer_pin_bytes: None, dirty_bytes: None, pager_task_bytes: None, readers: None), selection: Reopen, place: code.describe(hedge_place), n_place: HEDGE_ENTRY_BYTES, on_migrate: None, schema: code.describe(harness.declare_tables), session: take session, max_sessions: 1u64, proxies: list.new(), n_publisher: HEDGE_ENTRY_BYTES, listen: Tcp(loopback), net: net, tasks: tasks, clock: clock, random: random, stop: runner.Stop(lag_ms: 0u64, grace_ms: 200u64), wire: None, grants: Some(take config_grants), triggers: Some(take config), idle: Some(300u64))
+    let mut sizes = runner.triggers.law_options().settings
+    sizes.checkpoint_bytes = Some(4194304u64)
+    let settings: runner.PlaceConfig[HedgeGrants, lash.Handles, HedgeServices] = runner.PlaceConfig(
+        backing: runner.disk_backing(dir), sizes: take sizes, selection: Reopen,
+        place: code.describe(hedge_place), n_place: HEDGE_ENTRY_BYTES, on_migrate: None,
+        schema: code.describe(lash.declare_tables), session: take session, max_sessions: 1u64,
+        proxies: list.new(), publisher_bytes: Some(HEDGE_ENTRY_BYTES), listen: Tcp(loopback),
+        net: net, tasks: tasks, clock: clock, random: random, stop: runner.Stop(lag_ms: 0u64,
+        grace_ms: 200u64), wire: None, grants: Some(take config_grants), triggers: Some(
+        take config), idle: Some(300u64))
     let (stop, from): (Sender[()], Receiver[()]) = channel.new(1u64)
     let status = result.unwrap(runner.status_root())
     let ended = runner.operate(take settings, take from, latest.handle(status), None)
@@ -220,14 +254,14 @@ fn law_hedge_charge(parent: Dir, clock: Clock, random: Random, tasks: Tasks, net
         return Error(20u64)
     }
     let mut db = result.unwrap(store.open(tasks, dir, clock, random, runner.triggers.law_options()))
-    let h = result.unwrap(store.bind_declaration(mut db, Open, harness.declare_tables))
+    let h = result.unwrap(store.bind_declaration(mut db, Open, lash.declare_tables))
     let expected = if enabled {
         10u64
     } else {
         1u64
     }
     for id in 0u64 .. expected {
-        let key = harness.EffectKey(run: id, round: 0u64, kind: harness.MODEL, ordinal: 0u64)
+        let key = lash.EffectKey(run: id, round: 0u64, kind: lash.MODEL, ordinal: 0u64)
         let e = retry_effect(db, h, key)
         let raced = enabled && id == 9u64
         let dispatches = if raced {
@@ -261,8 +295,10 @@ fn law_hedge_charge(parent: Dir, clock: Clock, random: Random, tasks: Tasks, net
         if answer.text != text || e.dispatches != dispatches {
             return Error(23u64)
         }
-        let run = option.unwrap(result.unwrap(store.get(result.unwrap(store.reader(db, 0u64)), store.snapshot(db), h.runs, id)))
-        if run.spend.reserved != 0u64 || run.spend.known != 2u64 || run.spend.unresolved != (dispatches - 1u64) * 2u64 {
+        let run = option.unwrap(result.unwrap(store.get(result.unwrap(store.reader(db, 0u64)),
+            store.snapshot(db), h.runs, id)))
+        if run.spend.reserved != 0u64 || run.spend.known != 2u64 || run.spend.unresolved !=
+            (dispatches - 1u64) * 2u64 {
             return Error(24u64)
         }
     }
@@ -287,7 +323,8 @@ fn law_hedge_charge(parent: Dir, clock: Clock, random: Random, tasks: Tasks, net
 }
 
 @test
-fn test_warm_and_hedge(parent: Dir, clock: Clock, random: Random, tasks: Tasks, net: Net, seed_grant: Env) -> Result[(), u64] waits {
+fn test_warm_and_hedge(parent: Dir, clock: Clock, random: Random, tasks: Tasks, net: Net,
+    seed_grant: Env) -> Result[(), u64] waits {
     let seed = std.sim.world.test_seed(seed_grant)
     let wire_seed = match seed {
         Some(n) => n,

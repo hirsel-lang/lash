@@ -1,30 +1,34 @@
 # hirsel.lock: written by hirsel; do not edit.
-version = 1
+version = 2
 
 [[package]]
-id = "harness@1"
+id = "hirsel.ai/lash@1"
+version = "1.0.0"
 source = "member:harness"
 edges = ["mcp@1", "platform@1", "runner@1", "search@1", "std@1", "store@1"]
 
 [[package]]
-id = "harness_dev_serve@1"
+id = "local/lash_dev_serve@1"
+version = "1.0.0"
 source = "member:harness/serve"
-edges = ["harness@1", "notes@1", "platform@1", "runner@1", "std@1", "store@1"]
+edges = ["hirsel.ai/lash@1", "local/notes@1", "platform@1", "runner@1", "std@1", "store@1"]
 
 [[package]]
-id = "harness_ts_gateway@1"
+id = "local/lash_ts_gateway@1"
+version = "1.0.0"
 source = "member:harness/ts-client/gateway"
-edges = ["harness@1", "notes@1", "platform@1", "runner@1", "std@1", "store@1"]
+edges = ["hirsel.ai/lash@1", "local/notes@1", "platform@1", "runner@1", "std@1", "store@1"]
+
+[[package]]
+id = "local/notes@1"
+version = "1.0.0"
+source = "member:notes"
+edges = ["hirsel.ai/lash@1", "runner@1", "std@1", "store@1"]
 
 [[package]]
 id = "mcp@1"
 source = "toolchain"
 edges = ["std@1"]
-
-[[package]]
-id = "notes@1"
-source = "member:notes"
-edges = ["harness@1", "runner@1", "std@1", "store@1"]
 
 [[package]]
 id = "platform@1"

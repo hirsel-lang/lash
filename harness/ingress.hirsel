@@ -1,26 +1,31 @@
-// Module harness: the session ingress (ADR 0101). Submissions and commands
+// Module lash: the session ingress (ADR 0101). Submissions and commands
 // lodge in one ordered table and drain at prepare (Early input) or at the
 // turn boundary (commands, then the next input).
-
 // Admits a submission into the session's ingress. A repeated key with
 // identical bytes (and the same `when`) answers its current disposition;
 // different bytes conflict. Nothing is refused for being busy: the item waits
 // at its enqueue_seq. An idle session takes it in this same transaction.
-pub fn submit[G: send, App: inert + send](mut tx: store.Tx, h: Handles, a: Agent[G, App], w: Wiring, caller: store.Caller, when: When, take m: Submit) -> Result[Disposition, Refused] {
+pub fn submit[G: send, App: inert + send](mut tx: store.Tx, h: Handles, a: Agent[G, App], w: Wiring,
+    caller: store.Caller, when: When, take m: Submit) -> Result[Disposition, Refused] {
     if string.byte_len(m.text) > INLINE_LIMIT {
         return Error(TooLarge)
     }
     let Submit(client_key: take client_key, text: take text) = take m
-    lodge(mut tx, h, a, w, InboxKey(caller: clone(caller), client_key: take client_key), Input(when, take text))
+    lodge(mut tx, h, a, w, InboxKey(caller: clone(caller), client_key: take client_key), Input(when,
+        take text))
 }
 
 // Admits a session command. It applies at the next turn boundary, ahead of
 // every input queued with it.
-pub fn command[G: send, App: inert + send](mut tx: store.Tx, h: Handles, a: Agent[G, App], w: Wiring, caller: store.Caller, take client_key: String, take c: Command) -> Result[Disposition, Refused] {
-    lodge(mut tx, h, a, w, InboxKey(caller: clone(caller), client_key: take client_key), Command(take c))
+pub fn command[G: send, App: inert + send](mut tx: store.Tx, h: Handles, a: Agent[G, App],
+    w: Wiring, caller: store.Caller, take client_key: String, take c: Command) -> Result[
+    Disposition, Refused] {
+    lodge(mut tx, h, a, w, InboxKey(caller: clone(caller), client_key: take client_key), Command(
+        take c))
 }
 
-fn lodge[G: send, App: inert + send](mut tx: store.Tx, h: Handles, a: Agent[G, App], w: Wiring, take key: InboxKey, take item: Item) -> Result[Disposition, Refused] {
+fn lodge[G: send, App: inert + send](mut tx: store.Tx, h: Handles, a: Agent[G, App], w: Wiring,
+    take key: InboxKey, take item: Item) -> Result[Disposition, Refused] {
     let Some(raw) = encoded(item) else {
         return Error(Malformed("item"))
     }
@@ -36,7 +41,8 @@ fn lodge[G: send, App: inert + send](mut tx: store.Tx, h: Handles, a: Agent[G, A
     let seq = s.next_seq
     s.next_seq = seq + 1u64
     kept(store.put(mut tx, h.session, 0u64, s))?
-    kept(store.put(mut tx, h.inbox, clone(key), Received(digest: take d, disposition: Queued(seq))))?
+    kept(store.put(mut tx, h.inbox, clone(key), Received(digest: take d, disposition: Queued(
+        seq))))?
     kept(store.put(mut tx, h.ingress, seq, Lodged(key: clone(key), item: take item)))?
     advance(mut tx, h, a, w, Kick)?
     match kept(store.fetch(tx, h.inbox, key))? {
@@ -83,7 +89,8 @@ fn queue_window(tx: store.Tx, h: Handles, l: Limits) -> Result[List[(u64, Lodged
 
 // A turn boundary: no run is active. Every command in the window applies in
 // enqueue order, each alone, then the earliest input starts the next run.
-fn boundary[G: send, App: inert + send](mut tx: store.Tx, h: Handles, a: Agent[G, App], w: Wiring, mut s: Session) -> Result[(), Refused] {
+fn boundary[G: send, App: inert + send](mut tx: store.Tx, h: Handles, a: Agent[G, App], w: Wiring,
+    mut s: Session) -> Result[(), Refused] {
     let rows = queue_window(tx, h, a.limits)?
     if list.len(rows) == a.limits.ingress {
         let _ = arm_kick(mut tx, h, w)?
@@ -103,7 +110,9 @@ fn boundary[G: send, App: inert + send](mut tx: store.Tx, h: Handles, a: Agent[G
             s.next_run = id + 1u64
             s.active_run = Some(id)
             disposed(mut tx, h, row.key, Placed(id))?
-            let run = Run(caller: clone(row.key.caller), phase: Preparing, round: 0u64, rounds_left: a.limits.rounds, stalled: 0u64, spend: Spend(known: 0u64, reserved: 0u64, unresolved: 0u64))
+            let run = Run(caller: clone(row.key.caller), phase: Preparing, round: 0u64,
+                rounds_left: a.limits.rounds, stalled: 0u64, spend: Spend(known: 0u64,
+                reserved: 0u64, unresolved: 0u64))
             kept(store.put(mut tx, h.runs, id, clone(run)))?
             kept(store.put(mut tx, h.session, 0u64, clone(s)))?
             return prepare(mut tx, h, a, w, mut s, id, clone(run))
@@ -119,7 +128,8 @@ fn apply(mut tx: store.Tx, h: Handles, mut s: Session, c: Command) -> Result[(),
         },
         Compact(seed) => {
             let base = s.next_pos
-            let _ = open_frame(mut tx, h, mut s, FrameOpen(base: base, reason: "compact", seed: clone(seed)))?
+            let _ = open_frame(mut tx, h, mut s, FrameOpen(base: base, reason: "compact",
+                seed: clone(seed)))?
         },
     }
     Ok(())
@@ -127,7 +137,8 @@ fn apply(mut tx: store.Tx, h: Handles, mut s: Session, c: Command) -> Result[(),
 
 // Early input from the run's caller joins the run at its prepare, in enqueue
 // order. Everything else in the window waits for a boundary.
-fn steer[G: send, App: inert + send](mut tx: store.Tx, h: Handles, a: Agent[G, App], mut s: Session, id: u64, caller: store.Caller) -> Result[(), Refused] {
+fn steer[G: send, App: inert + send](mut tx: store.Tx, h: Handles, a: Agent[G, App], mut s: Session,
+    id: u64, caller: store.Caller) -> Result[(), Refused] {
     let rows = queue_window(tx, h, a.limits)?
     for (seq, row) in rows {
         if let Input(Early, text) = view row.item {

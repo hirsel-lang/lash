@@ -13,7 +13,8 @@ let closed: Promise<number | null> | undefined;
 let failed: string | undefined;
 let port: number | undefined;
 let diffLine: string | undefined;
-let diffError: string | undefined;
+let pinVersion: string | undefined;
+let controlError: string | undefined;
 let requests = 0;
 let hit = 0;
 let miss = 0;
@@ -43,8 +44,9 @@ function startGateway(path: string) {
   createInterface({ input: child.stdout }).on("line", (line) => {
     if (line.startsWith("port ")) port = Number(line.slice(5));
     else if (line.startsWith("diff ")) diffLine = line.slice(5);
-    else if (line.startsWith("diff-error ")) diffError = line.slice(11);
-    else if (line.startsWith("Build with --limit ")) console.log(line);
+    else if (line.startsWith("pin ")) pinVersion = line.slice(4);
+    else if (line.startsWith("control-error ")) controlError = line.slice(14);
+    else if (line.startsWith("pin-error ")) failed = line.slice(10);
     else if (line.startsWith("notes: ")) failed = line.slice(7);
     else if (line === "OpenRouter request attempted") requests += 1;
     else if (line.startsWith("OpenRouter prompt tokens: ")) {
@@ -124,8 +126,14 @@ async function run(base: string, chatOnly: boolean) {
   if (chatOnly) return;
 
   const forkId = await parent.client.fork(first.at, "demo fork");
+  gateway!.stdin.write("pin-submit " + JSON.stringify({
+    session: forkId, bearer: credential, text: "Reply with FORKED and nothing else.",
+  }) + "\n");
+  await until(() => {
+    if (controlError) throw new Error(controlError);
+    return pinVersion;
+  }, "The gateway did not submit on the pinned fork base.");
   const child = open(base, forkId);
-  await send(child, "Reply with FORKED and nothing else.", "fork chat");
   const forked = answer(await progress(child, first.at, "answered"));
   if (scripted && forked.text !== "FORKED") throw new Error("Unexpected scripted fork answer.");
   console.log(`Fork ${forkId} ${forked.text}`);
@@ -133,7 +141,7 @@ async function run(base: string, chatOnly: boolean) {
 
   gateway!.stdin.write(`diff ${forkId}\n`);
   const raw = await until(() => {
-    if (diffError) throw new Error(diffError);
+    if (controlError) throw new Error(controlError);
     return diffLine;
   }, "The gateway did not answer the cache diff. Check its output.");
   const diff = JSON.parse(raw);

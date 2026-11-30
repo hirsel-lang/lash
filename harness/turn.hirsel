@@ -1,12 +1,14 @@
-// Module harness: the turn. Submissions, decisions, advance, rounds and the fenced
+// Module lash: the turn. Submissions, decisions, advance, rounds and the fenced
 // begin/settle protocol, as rows and short transactions.
 // Appends one entry at the session tail and its visible line in the same
 // transaction. The caller writes the session row.
-fn append[G: send, App: inert + send](mut tx: store.Tx, h: Handles, a: Agent[G, App], mut s: Session, take e: Entry) -> Result[u64, Refused] {
+fn append[G: send, App: inert + send](mut tx: store.Tx, h: Handles, a: Agent[G, App],
+    mut s: Session, take e: Entry) -> Result[u64, Refused] {
     let at = put_entry(mut tx, h, mut s, e)?
     for r in a.reactions {
         if !reacted(mut tx, h, a.app, r, at, e, a.limits) {
-            let _ = put_entry(mut tx, h, mut s, Note("reaction failed", string.into_bytes(clone(r.name))))?
+            let _ = put_entry(mut tx, h, mut s, Note("reaction failed", string.into_bytes(clone(
+                r.name))))?
         }
     }
     Ok(at)
@@ -24,9 +26,11 @@ fn put_entry(mut tx: store.Tx, h: Handles, mut s: Session, e: Entry) -> Result[u
 
 // One reaction, under the Inside byte and step bounds, with its writes rolled
 // back if it fails or overruns.
-fn reacted[App: inert + send](mut tx: store.Tx, h: Handles, app: App, r: After[App], at: u64, e: Entry, l: Limits) -> bool {
+fn reacted[App: inert + send](mut tx: store.Tx, h: Handles, app: App, r: After[App], at: u64,
+    e: Entry, l: Limits) -> bool {
     let go = code.callable(r.run)
-    let ran = store.rollback_writes_on_overrun(mut tx, l.inside_steps, scoped fn(mut t: store.Tx) -> Result[(), Fault] {
+    let ran = store.rollback_writes_on_overrun(mut tx, l.inside_steps, scoped fn(mut t: store.Tx) ->
+        Result[(), Fault] {
         let bounded = bound bytes l.inside_bytes {
             go(mut t, h, app, at, clone(e))
         }
@@ -48,7 +52,8 @@ pub type Submit: codec + send {
 
 // Ends the run. Queued ingress gets a Kick that commits with the finish, so
 // the boundary runs in the next transaction even after a crash.
-fn finish(mut tx: store.Tx, h: Handles, w: Wiring, mut s: Session, id: u64, take r: Run, take why: Finish, warm: Option[(KeepWarm, u64)]) -> Result[(), Refused] {
+fn finish(mut tx: store.Tx, h: Handles, w: Wiring, mut s: Session, id: u64, take r: Run,
+    take why: Finish, warm: Option[(KeepWarm, u64)]) -> Result[(), Refused] {
     let mut run = take r
     let shown = match why {
         Answered => "answered",
@@ -64,7 +69,8 @@ fn finish(mut tx: store.Tx, h: Handles, w: Wiring, mut s: Session, id: u64, take
         let _ = arm_kick(mut tx, h, w)?
     } else if let Some((config, answered_ms)) = warm {
         s.warm_left = config.requests
-        arm_warm(mut tx, h, w, mut s, EffectKey(run: id, round: round, kind: MODEL, ordinal: 0u64), config, answered_ms)?
+        arm_warm(mut tx, h, w, mut s, EffectKey(run: id, round: round, kind: MODEL, ordinal: 0u64),
+            config, answered_ms)?
     }
     kept(store.put(mut tx, h.session, 0u64, s))?
     status(mut tx, h, take shown)
@@ -72,7 +78,8 @@ fn finish(mut tx: store.Tx, h: Handles, w: Wiring, mut s: Session, id: u64, take
 
 // Only the run's caller may cancel. A repeated cancel returns the terminal
 // receipt, even after a later run has taken the session.
-pub fn cancel(mut tx: store.Tx, h: Handles, w: Wiring, caller: store.Caller, id: u64) -> Result[Finish, Refused] {
+pub fn cancel(mut tx: store.Tx, h: Handles, w: Wiring, caller: store.Caller, id: u64) -> Result[
+    Finish, Refused] {
     let Some(take found) = kept(store.fetch(tx, h.runs, id))? else {
         return Error(Malformed("no such run"))
     }
@@ -89,10 +96,12 @@ pub fn cancel(mut tx: store.Tx, h: Handles, w: Wiring, caller: store.Caller, id:
     }
     match run.phase {
         AwaitingModel(round) => {
-            cancel_effect(mut tx, h, EffectKey(run: id, round: round, kind: MODEL, ordinal: 0u64), mut run.spend)?
+            cancel_effect(mut tx, h, EffectKey(run: id, round: round, kind: MODEL, ordinal: 0u64),
+                mut run.spend)?
         },
         AwaitingRound(round, n) => for i in 0u64 .. n {
-            cancel_effect(mut tx, h, EffectKey(run: id, round: round, kind: TOOL, ordinal: i), mut run.spend)?
+            cancel_effect(mut tx, h, EffectKey(run: id, round: round, kind: TOOL, ordinal: i),
+                mut run.spend)?
         },
         _ => (),
     }
@@ -100,7 +109,8 @@ pub fn cancel(mut tx: store.Tx, h: Handles, w: Wiring, caller: store.Caller, id:
     Ok(Cancelled)
 }
 
-fn cancel_effect(mut tx: store.Tx, h: Handles, key: EffectKey, mut spend: Spend) -> Result[(), Refused] {
+fn cancel_effect(mut tx: store.Tx, h: Handles, key: EffectKey, mut spend: Spend) -> Result[(),
+    Refused] {
     let Some(take found) = kept(store.fetch(tx, h.effects, key))? else {
         return Error(Malformed("effect"))
     }
@@ -113,8 +123,11 @@ fn cancel_effect(mut tx: store.Tx, h: Handles, key: EffectKey, mut spend: Spend)
             false
         },
         Held => {
-            let wait = WaitKey(run: key.run, slot: key.ordinal, kind: APPROVAL, generation: key.round)
-            if let Some(Open(_, _, id)) = kept(store.fetch(tx, h.waits, wait))? { cancel_wake(mut tx, h, id)? }
+            let wait = WaitKey(run: key.run, slot: key.ordinal, kind: APPROVAL,
+                generation: key.round)
+            if let Some(Open(_, _, id)) = kept(store.fetch(tx, h.waits, wait))? {
+                cancel_wake(mut tx, h, id)?
+            }
             kept(store.put(mut tx, h.waits, wait, Revoked))?
             false
         },
@@ -140,7 +153,8 @@ fn cancel_effect(mut tx: store.Tx, h: Handles, key: EffectKey, mut spend: Spend)
     kept(store.put(mut tx, h.effects, key, e))
 }
 
-fn cancel_trigger(mut tx: store.Tx, h: Handles, trigger: Option[runner.triggers.Id]) -> Result[(), Refused] {
+fn cancel_trigger(mut tx: store.Tx, h: Handles, trigger: Option[runner.triggers.Id]) -> Result[(),
+    Refused] {
     if let Some(id) = trigger {
         match runner.triggers.request_cancel(mut tx, h.triggers, id) {
             Ok(()) => (),
@@ -152,7 +166,10 @@ fn cancel_trigger(mut tx: store.Tx, h: Handles, trigger: Option[runner.triggers.
 }
 
 fn tool_search_enabled[G: send, App: inert + send](a: Agent[G, App]) -> bool {
-    match a.mcp_peer { Some(_) => true, None => false }
+    match a.mcp_peer {
+        Some(_) => true,
+        None => false
+    }
 }
 
 fn tool_of[G: send, App: inert + send](a: Agent[G, App], name: String) -> Option[Tool[G, App]] {
@@ -185,7 +202,8 @@ fn matching_remote(pinned: Option[Entry], name: String, row: mcp_tools.Remote) -
     false
 }
 
-fn current_remote(tx: store.Tx, h: Handles, cutoff: Cutoff, name: String) -> Result[Option[mcp_tools.Remote], Refused] {
+fn current_remote(tx: store.Tx, h: Handles, cutoff: Cutoff, name: String) -> Result[Option[
+    mcp_tools.Remote], Refused] {
     let Some(pos) = cutoff.tools_pos else {
         return Ok(None)
     }
@@ -200,7 +218,8 @@ fn current_remote(tx: store.Tx, h: Handles, cutoff: Cutoff, name: String) -> Res
     }
 }
 
-fn resolve_tool[G: send, App: inert + send](tx: store.Tx, h: Handles, a: Agent[G, App], cutoff: Cutoff, name: String) -> Result[Option[Tool[G, App]], Refused] {
+fn resolve_tool[G: send, App: inert + send](tx: store.Tx, h: Handles, a: Agent[G, App],
+    cutoff: Cutoff, name: String) -> Result[Option[Tool[G, App]], Refused] {
     if !mcp_tools.reserved(name) {
         return Ok(tool_of(a, name))
     }
@@ -210,11 +229,14 @@ fn resolve_tool[G: send, App: inert + send](tx: store.Tx, h: Handles, a: Agent[G
     let Some(row) = current_remote(tx, h, cutoff, name)? else {
         return Ok(None)
     }
-    Ok(Some(Tool(name: clone(name), about: string.from(mcp_tools.about(row)), input: string.from(mcp_tools.input(row)), rev: 0u64, repair: None, run: Mcp(clone(mcp_tools.fingerprint(row))))))
+    Ok(Some(Tool(name: clone(name), about: string.from(mcp_tools.about(row)), input: string.from(
+        mcp_tools.input(row)), rev: 0u64, repair: None, run: Mcp(clone(mcp_tools.fingerprint(
+        row))))))
 }
 
 // Runs the tool's repair on the call's arguments, bounded like a gate.
-fn repaired[G: send, App: inert + send](t: Tool[G, App], l: Limits, mut call: Call) -> Result[(), String] {
+fn repaired[G: send, App: inert + send](t: Tool[G, App], l: Limits, mut call: Call) -> Result[(),
+    String] {
     let Some(f) = t.repair else {
         return Ok(())
     }
@@ -251,7 +273,8 @@ fn rank(v: Verdict) -> u8 {
 
 // The fold of every gate's verdict by maximum. A gate that overruns its
 // bounds denies: a gate fails closed.
-pub fn verdict[G: send, App: inert + send](tx: store.Tx, h: Handles, a: Agent[G, App], ask: Ask) -> Verdict {
+pub fn verdict[G: send, App: inert + send](tx: store.Tx, h: Handles, a: Agent[G, App], ask: Ask) ->
+    Verdict {
     let mut out: Verdict = Pass
     for g in a.gates {
         let go = code.callable(g.check)
@@ -278,15 +301,15 @@ pub const APPROVAL: u8 = 0u8
 // new approval.
 pub fn approval_key(name: String, rev: u64, args: Payload) -> Bytes {
     let mut raw: Bytes = list.new()
-    std.codec.put_key_string(name, mut raw)
-    std.codec.put_key_u64(rev, mut raw)
+    std.codec.encode_key(std.codec.key_string(), name, mut raw)
+    std.codec.encode_key(std.codec.key_u64(), rev, mut raw)
     hash_approval(take raw, args)
 }
 
 fn remote_approval(name: String, fingerprint: Bytes, args: Payload) -> Bytes {
     let mut raw: Bytes = list.new()
-    std.codec.put_key_string(name, mut raw)
-    std.codec.put_key_bytes(fingerprint, mut raw)
+    std.codec.encode_key(std.codec.key_string(), name, mut raw)
+    std.codec.encode_key(std.codec.key_bytes(), fingerprint, mut raw)
     hash_approval(take raw, args)
 }
 
@@ -329,7 +352,8 @@ fn ruled(allow: bool) -> Ruling {
 // key the call is held under; a key for any other tool, revision or
 // arguments conflicts and changes nothing. The first decision wins: a repeat
 // of it returns its ruling, and a different one conflicts.
-pub fn decide[G: send, App: inert + send](mut tx: store.Tx, h: Handles, a: Agent[G, App], w: Wiring, caller: store.Caller, take d: Decision) -> Result[Ruling, Refused] {
+pub fn decide[G: send, App: inert + send](mut tx: store.Tx, h: Handles, a: Agent[G, App], w: Wiring,
+    caller: store.Caller, take d: Decision) -> Result[Ruling, Refused] {
     let Some(run) = kept(store.fetch(tx, h.runs, d.run))? else {
         return Error(Malformed("no such run"))
     }
@@ -389,7 +413,8 @@ pub fn decide[G: send, App: inert + send](mut tx: store.Tx, h: Handles, a: Agent
     Ok(ruled(d.allow))
 }
 
-fn lapse(mut tx: store.Tx, h: Handles, wait: WaitKey, member_key: EffectKey, id: runner.park.ParkId) -> Result[(), Refused] {
+fn lapse(mut tx: store.Tx, h: Handles, wait: WaitKey, member_key: EffectKey,
+    id: runner.park.ParkId) -> Result[(), Refused] {
     let Some(take m) = kept(store.fetch(tx, h.effects, member_key))? else {
         return Error(Malformed("no such call"))
     }
@@ -412,18 +437,22 @@ fn expire(mut tx: store.Tx, h: Handles, wait: WaitKey) -> Result[(), Refused] {
     if now(mut tx) < expires {
         return Ok(())
     }
-    lapse(mut tx, h, wait, EffectKey(run: wait.run, round: wait.generation, kind: TOOL, ordinal: wait.slot), id)
+    lapse(mut tx, h, wait, EffectKey(run: wait.run, round: wait.generation, kind: TOOL,
+        ordinal: wait.slot), id)
 }
 
 // Settles a parked Inside call. The app's own entry calls it from whatever
 // wakes the park, after authorizing its caller. Only the first resume of a
 // parked call in the active run counts.
-pub fn resume[G: send, App: inert + send](mut tx: store.Tx, h: Handles, a: Agent[G, App], w: Wiring, key: EffectKey, take outcome: Outcome) -> Result[Filed, Refused] {
+pub fn resume[G: send, App: inert + send](mut tx: store.Tx, h: Handles, a: Agent[G, App], w: Wiring,
+    key: EffectKey, take outcome: Outcome) -> Result[Filed, Refused] {
     let Some(take found) = kept(store.fetch(tx, h.effects, key))? else {
         return Ok(Ignored)
     }
     let mut e = take found
-    let Some(id) = parked_id(e.phase) else { return Ok(Ignored) }
+    let Some(id) = parked_id(e.phase) else {
+        return Ok(Ignored)
+    }
     let s = session_of(tx, h)?
     if s.active_run != Some(key.run) {
         return Ok(Ignored)
@@ -447,7 +476,8 @@ pub fn resume[G: send, App: inert + send](mut tx: store.Tx, h: Handles, a: Agent
     Ok(Recorded)
 }
 
-fn tool_named[G: send, App: inert + send](a: Agent[G, App], name: String) -> Option[ToolRun[G, App]] {
+fn tool_named[G: send, App: inert + send](a: Agent[G, App], name: String) -> Option[ToolRun[G,
+    App]] {
     if name == TOOL_SEARCH && tool_search_enabled(a) {
         return Some(Inside(code.describe(tool_search)))
     }
@@ -473,9 +503,11 @@ fn narrowed(s: Session, name: String) -> bool {
     }
 }
 
-fn seal(mut tx: store.Tx, h: Handles, w: Wiring, key: EffectKey, take e: Effect) -> Result[(), Refused] {
+fn seal(mut tx: store.Tx, h: Handles, w: Wiring, key: EffectKey, take e: Effect) -> Result[(),
+    Refused] {
     let mut sealed = take e
-    let id = armed(runner.triggers.write(mut tx, h.triggers, w.entries, w.effect, key, AfterCommit))?
+    let id = armed(runner.triggers.write(mut tx, h.triggers, w.entries, w.effect, key,
+        AfterCommit))?
     let _ = arm_wake(mut tx, h, w, EffectDue(key), sealed.deadline)?
     sealed.trigger = Some(id)
     sealed.phase = Sealed
@@ -490,7 +522,8 @@ fn now(mut tx: store.Tx) -> u64 {
 // most `limits.calls` effect rows of the current round, so its cost does not
 // depend on the length of the conversation. It runs at most one Inside tool
 // and schedules itself AfterCommit when more remain.
-pub fn advance[G: send, App: inert + send](mut tx: store.Tx, h: Handles, a: Agent[G, App], w: Wiring, take wake: Wake) -> Result[(), Refused] {
+pub fn advance[G: send, App: inert + send](mut tx: store.Tx, h: Handles, a: Agent[G, App],
+    w: Wiring, take wake: Wake) -> Result[(), Refused] {
     let mut s = session_of(tx, h)?
     if let Warm(frame) = wake {
         return warm_wake(mut tx, h, a, w, mut s, frame)
@@ -533,7 +566,8 @@ pub fn advance[G: send, App: inert + send](mut tx: store.Tx, h: Handles, a: Agen
     }
 }
 
-fn prepare[G: send, App: inert + send](mut tx: store.Tx, h: Handles, a: Agent[G, App], w: Wiring, mut s: Session, id: u64, take r: Run) -> Result[(), Refused] {
+fn prepare[G: send, App: inert + send](mut tx: store.Tx, h: Handles, a: Agent[G, App], w: Wiring,
+    mut s: Session, id: u64, take r: Run) -> Result[(), Refused] {
     let mut run = take r
     if run.rounds_left == 0u64 {
         return finish(mut tx, h, w, mut s, id, take run, OutOfRounds, None)
@@ -545,8 +579,11 @@ fn prepare[G: send, App: inert + send](mut tx: store.Tx, h: Handles, a: Agent[G,
     let omit = viewed(tx, h, a, s, id, run.round)?
     let key = EffectKey(run: id, round: run.round, kind: MODEL, ordinal: 0u64)
     let deadline = now(mut tx) + a.limits.model_ms
-    let cutoff = Cutoff(frame: s.frame, tail_pos: s.next_pos - 1u64, route: clone(a.route), policy: 0u64, tools_pos: clone(s.active_tools_pos), omit: take omit)
-    let e = Effect(cutoff: take cutoff, call: None, repeat: repeat_of(a.charge), deadline: deadline, phase: Pending, trigger: None, dispatches: 0u64, stream: true, reserve: a.limits.model_reserve)
+    let cutoff = Cutoff(frame: s.frame, tail_pos: s.next_pos - 1u64, route: clone(a.route),
+        policy: 0u64, tools_pos: clone(s.active_tools_pos), omit: take omit)
+    let e = Effect(cutoff: take cutoff, call: None, repeat: repeat_of(a.charge), deadline: deadline,
+        phase: Pending, trigger: None, dispatches: 0u64, stream: true,
+        reserve: a.limits.model_reserve)
     seal(mut tx, h, w, key, take e)?
     run.spend.reserved += a.limits.model_reserve
     run.phase = AwaitingModel(run.round)
@@ -557,7 +594,8 @@ fn prepare[G: send, App: inert + send](mut tx: store.Tx, h: Handles, a: Agent[G,
 // After model.answer committed: one member row per returned call, in model
 // order. Calls beyond the limit, unknown tools and narrowed-away tools are
 // settled at once with a typed outcome and never dispatched.
-fn derive[G: send, App: inert + send](mut tx: store.Tx, h: Handles, a: Agent[G, App], w: Wiring, mut s: Session, id: u64, take r: Run, round: u64, answered_ms: u64) -> Result[(), Refused] {
+fn derive[G: send, App: inert + send](mut tx: store.Tx, h: Handles, a: Agent[G, App], w: Wiring,
+    mut s: Session, id: u64, take r: Run, round: u64, answered_ms: u64) -> Result[(), Refused] {
     let mut run = take r
     let model_key = EffectKey(run: id, round: round, kind: MODEL, ordinal: 0u64)
     let Some(e) = kept(store.fetch(tx, h.effects, model_key))? else {
@@ -586,25 +624,30 @@ fn derive[G: send, App: inert + send](mut tx: store.Tx, h: Handles, a: Agent[G, 
                 None => Settled(Tool(Gone)),
                 Some(t) => match repaired(t, a.limits, mut call) {
                     Error(take why) => Settled(Tool(Failed(take why))),
-                    Ok(()) => match verdict(tx, h, a, Ask(caller: clone(run.caller), call: clone(call))) {
+                    Ok(()) => match verdict(tx, h, a, Ask(caller: clone(run.caller), call: clone(
+                        call))) {
                         Pass => Pending,
                         Deny(take why) => Settled(Tool(Denied(take why))),
                         Hold(_) => {
-                            let wait = WaitKey(run: id, slot: ordinal, kind: APPROVAL, generation: round)
+                            let wait = WaitKey(run: id, slot: ordinal, kind: APPROVAL,
+                                generation: round)
                             let expires = now(mut tx) + a.limits.hold_ms
                             let approval = match t.run {
                                 Mcp(fp) => remote_approval(t.name, fp, call.args),
                                 _ => approval_key(t.name, t.rev, call.args),
                             }
                             let park = arm_wake(mut tx, h, w, ApprovalDue(wait), expires)?
-                            kept(store.put(mut tx, h.waits, wait, Open(take approval, expires, park)))?
+                            kept(store.put(mut tx, h.waits, wait, Open(take approval, expires,
+                                park)))?
                             Held
                         },
                     },
                 },
             }
         }
-        let member = Effect(cutoff: clone(e.cutoff), call: Some(take call), repeat: Once, deadline: 0u64, phase: take phase, trigger: None, dispatches: 0u64, stream: true, reserve: 0u64)
+        let member = Effect(cutoff: clone(e.cutoff), call: Some(take call), repeat: Once,
+            deadline: 0u64, phase: take phase, trigger: None, dispatches: 0u64, stream: true,
+            reserve: 0u64)
         kept(store.put(mut tx, h.effects, key, member))?
         ordinal += 1u64
     }
@@ -615,7 +658,8 @@ fn derive[G: send, App: inert + send](mut tx: store.Tx, h: Handles, a: Agent[G, 
     Ok(())
 }
 
-fn step_round[G: send, App: inert + send](mut tx: store.Tx, h: Handles, a: Agent[G, App], w: Wiring, mut s: Session, id: u64, take r: Run, round: u64, n: u64) -> Result[(), Refused] {
+fn step_round[G: send, App: inert + send](mut tx: store.Tx, h: Handles, a: Agent[G, App], w: Wiring,
+    mut s: Session, id: u64, take r: Run, round: u64, n: u64) -> Result[(), Refused] {
     let mut open = false
     // Whether an open member has a worker or a sealed call; a round whose
     // open members are all Held or Parked shows "waiting".
@@ -715,13 +759,16 @@ fn step_round[G: send, App: inert + send](mut tx: store.Tx, h: Handles, a: Agent
 // bounds. A tool that fails or overruns either bound leaves none of its writes.
 type Ran = Gave(Outcome) | Parks
 
-fn run_inside[App: inert + send](mut tx: store.Tx, h: Handles, app: App, f: StaticFn[fn(mut store.Tx, Handles, App, Invoke) -> Result[Reply, Fault]], key: EffectKey, args: Payload, l: Limits) -> Ran {
+fn run_inside[App: inert + send](mut tx: store.Tx, h: Handles, app: App, f: StaticFn[fn(
+    mut store.Tx, Handles, App, Invoke) -> Result[Reply, Fault]], key: EffectKey, args: Payload,
+    l: Limits) -> Ran {
     let Inline(raw) = view args else {
         return Gave(Failed("blob arguments are not supported yet"))
     }
     let go = code.callable(f)
     let given = Invoke(key: key, args: clone(raw))
-    let ran = store.rollback_writes_on_overrun(mut tx, l.inside_steps, scoped fn(mut t: store.Tx) -> Result[Reply, Fault] {
+    let ran = store.rollback_writes_on_overrun(mut tx, l.inside_steps, scoped fn(mut t: store.Tx) ->
+        Result[Reply, Fault] {
         let bounded = bound bytes l.inside_bytes {
             go(mut t, h, app, given)
         }
@@ -753,7 +800,8 @@ fn fault_text(take f: Fault) -> String {
 
 // All members settled: append their results in model order, then prepare the
 // next request in the same transaction.
-fn present[G: send, App: inert + send](mut tx: store.Tx, h: Handles, a: Agent[G, App], w: Wiring, mut s: Session, id: u64, take r: Run, round: u64, n: u64) -> Result[(), Refused] {
+fn present[G: send, App: inert + send](mut tx: store.Tx, h: Handles, a: Agent[G, App], w: Wiring,
+    mut s: Session, id: u64, take r: Run, round: u64, n: u64) -> Result[(), Refused] {
     let mut run = take r
     let mut progressed = false
     for i in 0u64 .. n {
@@ -779,7 +827,11 @@ fn present[G: send, App: inert + send](mut tx: store.Tx, h: Handles, a: Agent[G,
     run.round = round + 1u64
     run.rounds_left -= 1u64
     run.phase = Preparing
-    run.stalled = if progressed { 0u64 } else { run.stalled + 1u64 }
+    run.stalled = if progressed {
+        0u64
+    } else {
+        run.stalled + 1u64
+    }
     if let Bounded(most) = a.limits.no_progress {
         if run.stalled >= most {
             return finish(mut tx, h, w, mut s, id, take run, Stopped("no progress"), None)
@@ -802,7 +854,10 @@ fn inspect(mut tx: store.Tx, h: Handles, w: Wiring, key: EffectKey) -> Result[()
     let dispatched = match e.phase {
         Dispatched(_) => true,
         Sealed => false,
-        Parked(id) => { cancel_wake(mut tx, h, id)?; false },
+        Parked(id) => {
+            cancel_wake(mut tx, h, id)?;
+            false
+        },
         _ => return Ok(()),
     }
     cancel_trigger(mut tx, h, e.trigger)?
@@ -828,7 +883,8 @@ fn inspect(mut tx: store.Tx, h: Handles, w: Wiring, key: EffectKey) -> Result[()
 }
 
 // A model effect closed without an answer ends its run.
-fn model_closed(mut tx: store.Tx, h: Handles, w: Wiring, key: EffectKey, reserve: u64, doubted: bool) -> Result[(), Refused] {
+fn model_closed(mut tx: store.Tx, h: Handles, w: Wiring, key: EffectKey, reserve: u64,
+    doubted: bool) -> Result[(), Refused] {
     let Some(take found) = kept(store.fetch(tx, h.runs, key.run))? else {
         return Ok(())
     }
@@ -862,7 +918,8 @@ fn active(tx: store.Tx, h: Handles, run: u64) -> Result[bool, store.Error] {
 // begin(E) records the dispatch before the worker may send. A Once effect
 // whose earlier attempt began and never settled is in doubt at once; it never
 // waits for its deadline and never sends again.
-fn begin(mut tx: store.Tx, h: Handles, attempt: runner.triggers.Attempt, take key: EffectKey) -> Result[Permit, store.Error] {
+fn begin(mut tx: store.Tx, h: Handles, attempt: runner.triggers.Attempt, take key: EffectKey) ->
+    Result[Permit, store.Error] {
     let Some(take found) = store.fetch(tx, h.effects, key)? else {
         return Ok(Shut)
     }
@@ -878,7 +935,9 @@ fn begin(mut tx: store.Tx, h: Handles, attempt: runner.triggers.Attempt, take ke
     }
     let n = runner.triggers.number(attempt)
     match e.phase {
-        Sealed => if (e.dispatches > 0u64 || key.kind == WARM) && now(mut tx) >= e.deadline { return Ok(Shut) },
+        Sealed => if (e.dispatches > 0u64 || key.kind == WARM) && now(mut tx) >= e.deadline {
+            return Ok(Shut)
+        },
         Dispatched(prev) => {
             if prev >= n {
                 return Ok(Shut)
@@ -928,18 +987,30 @@ pub fn share_hedge(h: Hedge) -> Hedge {
 }
 
 pub fn try_hedge(h: Hedge) -> bool waits {
-    let allowed: Option[bool] = call_attempt(h.context, code.describe(hedge_attempt), (h.key, h.dispatches))
+    let allowed: Option[bool] = call_attempt(h.context, code.describe(hedge_attempt), (h.key,
+        h.dispatches))
     allowed == Some(true)
 }
 
-fn hedge_attempt(mut tx: store.Tx, h: Handles, attempt: runner.triggers.Attempt, take ask: (EffectKey, u64)) -> Result[bool, store.Error] {
+fn hedge_attempt(mut tx: store.Tx, h: Handles, attempt: runner.triggers.Attempt, take ask: (
+    EffectKey, u64)) -> Result[bool, store.Error] {
     let (key, dispatches) = take ask
-    if key.kind != MODEL { return Ok(false) }
-    if !active(tx, h, key.run)? { return Ok(false) }
-    let Some(take saved) = store.fetch(tx, h.effects, key)? else { return Ok(false) }
+    if key.kind != MODEL {
+        return Ok(false)
+    }
+    if !active(tx, h, key.run)? {
+        return Ok(false)
+    }
+    let Some(take saved) = store.fetch(tx, h.effects, key)? else {
+        return Ok(false)
+    }
     let mut e = take saved
-    let Repeatable(max) = e.repeat else { return Ok(false) }
-    let Dispatched(n) = view e.phase else { return Ok(false) }
+    let Repeatable(max) = e.repeat else {
+        return Ok(false)
+    }
+    let Dispatched(n) = view e.phase else {
+        return Ok(false)
+    }
     if e.trigger != Some(runner.triggers.run_id(attempt)) || n != runner.triggers.number(attempt) {
         return Ok(false)
     }
@@ -952,33 +1023,44 @@ fn hedge_attempt(mut tx: store.Tx, h: Handles, attempt: runner.triggers.Attempt,
     Ok(true)
 }
 
-pub fn select_handles(h: Handles) -> Handles { clone(h) }
+pub fn select_handles(h: Handles) -> Handles {
+    clone(h)
+}
 
-fn register[G: send, H: shareable + inert + send](mut r: runner.Registry[G, H], select: fn(H) -> Handles, n: u64, steps: u64) -> Result[(), runner.RegisterError] {
-    runner.register_attempt(mut r, code.describe(begin), select, fn(mut tx: store.Tx, h: H, a: runner.triggers.Attempt, take key: EffectKey, pick: fn(H) -> Handles) -> Result[Permit, store.Error] {
+fn register[G: send, H: shareable + inert + send](mut r: runner.Registry[G, H], select: fn(H) ->
+    Handles, n: u64, steps: u64) -> Result[(), runner.RegisterError] {
+    runner.register_attempt(mut r, code.describe(begin), select, fn(mut tx: store.Tx, h: H,
+        a: runner.triggers.Attempt, take key: EffectKey, pick: fn(H) -> Handles) -> Result[Permit,
+        store.Error] {
         begin(mut tx, pick(h), a, take key)
     }, n, steps)?
-    runner.register_attempt(mut r, code.describe(hedge_attempt), select, fn(mut tx: store.Tx, h: H, a: runner.triggers.Attempt, take asked: (EffectKey, u64), pick: fn(H) -> Handles) -> Result[bool, store.Error] {
+    runner.register_attempt(mut r, code.describe(hedge_attempt), select, fn(mut tx: store.Tx, h: H,
+        a: runner.triggers.Attempt, take asked: (EffectKey, u64), pick: fn(H) -> Handles) -> Result[
+        bool, store.Error] {
         hedge_attempt(mut tx, pick(h), a, take asked)
     }, n, steps)
 }
 
 // Registers the application's advance and effect, plus the fenced attempts used by the effect.
 pub fn register_standard[G: send, H: shareable + inert + send](mut r: runner.Registry[G, H],
-    advance_entry: StaticFn[fn(mut store.Tx, H, store.Caller, take runner.park.ParkId) -> Result[(), Refused]],
-    effect_entry: StaticFn[fn(G, store.Caller, take EffectKey) -> Result[Worked, Capacity] waits],
-    settle_entry: StaticFn[fn(mut store.Tx, H, runner.triggers.Attempt, take Settle) -> Result[Filed, store.Error]],
-    select: fn(H) -> Handles, n: u64, effect_n: u64) -> Result[(), runner.RegisterError] {
+    advance_entry: StaticFn[fn(mut store.Tx, H, store.Caller, take runner.park.ParkId) -> Result[(),
+    Refused]], effect_entry: StaticFn[fn(G, store.Caller, take EffectKey) -> Result[Worked,
+    Capacity] waits], settle_entry: StaticFn[fn(mut store.Tx, H, runner.triggers.Attempt,
+    take Settle) -> Result[Filed, store.Error]], select: fn(H) -> Handles, n: u64, effect_n: u64) ->
+    Result[(), runner.RegisterError] {
     let steps = runner.DEFAULT_STEPS
     let choose = fn(h: H) -> runner.triggers.Tables {
         let handles = select(h)
         clone(handles.triggers)
     }
     runner.use_trigger_tables(mut r, take choose)
-    runner.transact(mut r, advance_entry, n, steps)?
+    runner.transact_recovered(mut r, advance_entry, n, steps)?
     runner.granted(mut r, effect_entry, effect_n, steps)?
     register(mut r, select, n, steps)?
-    runner.register_attempt(mut r, settle_entry, settle_entry, fn(mut tx: store.Tx, h: H, a: runner.triggers.Attempt, take asked: Settle, body: StaticFn[fn(mut store.Tx, H, runner.triggers.Attempt, take Settle) -> Result[Filed, store.Error]]) -> Result[Filed, store.Error] {
+    runner.register_attempt(mut r, settle_entry, settle_entry, fn(mut tx: store.Tx, h: H,
+        a: runner.triggers.Attempt, take asked: Settle, body: StaticFn[fn(mut store.Tx, H,
+        runner.triggers.Attempt, take Settle) -> Result[Filed, store.Error]]) -> Result[Filed,
+        store.Error] {
         code.callable(body)(mut tx, h, a, take asked)
     }, n, steps)
 }
