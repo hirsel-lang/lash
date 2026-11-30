@@ -51,11 +51,11 @@ fn place_settings(registered: Registered, take allowed: runner.triggers.Entries,
     wire.n_pool = 4194304u64
     let mut sizes = runner.triggers.law_options().settings
     sizes.checkpoint_bytes = Some(4194304u64)
-    runner.PlaceConfig(backing: runner.disk_backing(dir), sizes: take sizes, selection: Reopen,
-        place: registered, n_place: PLACE_BYTES, on_migrate: None, schema: code.describe(
-        lash.declare_tables), session: wire, max_sessions: 1u64, proxies: list.new(),
-        publisher_bytes: Some(PLACE_BYTES), listen: Tcp(std.net.localhost(0u16)), net: net,
-        tasks: tasks, clock: clock, random: random, stop: runner.Stop(lag_ms: 0u64,
-        grace_ms: 200u64), wire: take binding, grants: Some(take config_grants), triggers: Some(
-        take config), idle: idle)
+    runner.PlaceConfig(startup: None, backing: runner.disk_backing(dir), sizes: take sizes,
+        selection: Reopen, place: registered, n_place: PLACE_BYTES, on_migrate: None,
+        schema: code.describe(lash.declare_tables), session: wire, max_sessions: 1u64,
+        proxies: list.new(), publisher_bytes: Some(PLACE_BYTES), listen: Tcp(std.net.localhost(
+        0u16)), net: net, tasks: tasks, clock: clock, random: random, stop: runner.Stop(
+        lag_ms: 0u64, grace_ms: 200u64), wire: take binding, grants: Some(take config_grants),
+        triggers: Some(take config), idle: idle)
 }

@@ -679,13 +679,13 @@ fn helper_settings(dir: Dir, clock: Clock, random: Random, tasks: Tasks, net: Ne
     let config_grants: runner.Grants[HelperGrants, lash.Handles, ()] = runner.Grants(attempt: Some(
         runner.Mint(seed: (), mint: helper_grants, mint_bytes: 65536u64,
         mint_steps: runner.DEFAULT_STEPS)), call: None, claim: None, bind: None)
-    runner.PlaceConfig(backing: runner.disk_backing(dir), sizes: sizes(), selection: Reopen,
-        place: code.describe(helper_place), n_place: PLACE_BYTES, on_migrate: None,
-        schema: code.describe(lash.declare_tables), session: wire(), max_sessions: 1u64,
-        proxies: list.new(), publisher_bytes: Some(PLACE_BYTES), listen: Tcp(std.net.localhost(
-        0u16)), net: net, tasks: tasks, clock: clock, random: random, stop: runner.Stop(
-        lag_ms: 0u64, grace_ms: 200u64), wire: None, grants: Some(take config_grants),
-        triggers: Some(take config), idle: Some(IDLE_MS))
+    runner.PlaceConfig(startup: None, backing: runner.disk_backing(dir), sizes: sizes(),
+        selection: Reopen, place: code.describe(helper_place), n_place: PLACE_BYTES,
+        on_migrate: None, schema: code.describe(lash.declare_tables), session: wire(),
+        max_sessions: 1u64, proxies: list.new(), publisher_bytes: Some(PLACE_BYTES), listen: Tcp(
+        std.net.localhost(0u16)), net: net, tasks: tasks, clock: clock, random: random,
+        stop: runner.Stop(lag_ms: 0u64, grace_ms: 200u64), wire: None, grants: Some(
+        take config_grants), triggers: Some(take config), idle: Some(IDLE_MS))
 }
 
 fn helper_ask(seed: HelperSeed, n: u64, take line: String) -> Result[String, String] waits {
@@ -820,7 +820,7 @@ fn place_settings(take backing: runner.Backing, clock: Clock, random: Random, ta
     let config_grants: runner.Grants[Grants, Handles, Services] = runner.Grants(attempt: Some(
         runner.Mint(seed: take s, mint: make_grants, mint_bytes: mint_bytes,
         mint_steps: runner.DEFAULT_STEPS)), call: None, claim: None, bind: take bind_mint)
-    runner.PlaceConfig(backing: take backing, sizes: sizes(), selection: Reopen,
+    runner.PlaceConfig(startup: None, backing: take backing, sizes: sizes(), selection: Reopen,
         place: code.describe(place), n_place: PLACE_BYTES, on_migrate: None, schema: code.describe(
         schema), session: wire(), max_sessions: 1u64, proxies: list.new(), publisher_bytes: Some(
         PLACE_BYTES), listen: Tcp(std.net.localhost(0u16)), net: net, tasks: tasks, clock: clock,

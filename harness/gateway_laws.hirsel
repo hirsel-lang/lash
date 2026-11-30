@@ -308,14 +308,15 @@ fn session_place(take supplied: platform.local.Supplied, s: Services) -> Result[
         mint_bytes: EFFECT_GRANT, mint_steps: runner.DEFAULT_STEPS)), call: None, claim: None,
         bind: Some(runner.Mint(seed: services_of(s, string.from(supplied.name)), mint: bind_grants,
         mint_bytes: EFFECT_GRANT, mint_steps: runner.DEFAULT_STEPS)))
-    Ok(runner.PlaceConfig(backing: runner.memory_backing(), sizes: store.default_settings(),
-        selection: Reopen, place: code.describe(place), n_place: PLACE_BYTES, on_migrate: None,
-        schema: code.describe(lash.declare_tables), session: wire(), max_sessions: 1u64,
-        proxies: list.new(), publisher_bytes: Some(PLACE_BYTES), listen: Tcp(std.net.localhost(
-        0u16)), net: supplied.net, tasks: supplied.tasks, clock: supplied.clock,
-        random: supplied.random, stop: runner.Stop(lag_ms: 0u64, grace_ms: 200u64), wire: Some(
-        runner.wire(code.describe(bound_caller), 4096u64, 65536u64)), grants: Some(
-        take config_grants), triggers: Some(take config), idle: Some(IDLE_MS)))
+    Ok(runner.PlaceConfig(startup: None, backing: runner.memory_backing(),
+        sizes: store.default_settings(), selection: Reopen, place: code.describe(place),
+        n_place: PLACE_BYTES, on_migrate: None, schema: code.describe(lash.declare_tables),
+        session: wire(), max_sessions: 1u64, proxies: list.new(), publisher_bytes: Some(
+        PLACE_BYTES), listen: Tcp(std.net.localhost(0u16)), net: supplied.net,
+        tasks: supplied.tasks, clock: supplied.clock, random: supplied.random, stop: runner.Stop(
+        lag_ms: 0u64, grace_ms: 200u64), wire: Some(runner.wire(code.describe(bound_caller),
+        4096u64, 65536u64)), grants: Some(take config_grants), triggers: Some(take config),
+        idle: Some(IDLE_MS)))
 }
 
 fn copy_services(s: Services) -> Services {

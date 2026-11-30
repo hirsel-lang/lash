@@ -14,8 +14,8 @@ fn checked_status(mut client: runner.client.Client, f: Front) -> Result[String, 
     }
 }
 
-fn read_cover[A: codec](mut client: runner.client.Client, f: Front, entry: runner.client.Callee[A,
-    ()], take arg: A) -> Result[runner.client.Seen[()], u16] waits {
+fn read_cover[A: codec](mut client: runner.client.Client, f: Front, entry: runner.client.ViewEntry[
+    A, ()], take arg: A) -> Result[runner.client.Seen[()], u16] waits {
     let Ok(sub) = runner.client.subscribe(mut client, entry, take arg, f.within_ms) else {
         return Error(503u16)
     }

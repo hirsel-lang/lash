@@ -3,8 +3,8 @@
 const TREE_BYTES: u64 = platform.DEFAULT_SOURCE_BYTES + platform.DEFAULT_MANIFEST_BYTES
 
 pub type Entries: send {
-    pending: runner.client.Callee[(), ()],
-    source: runner.client.Callee[Option[String], ()],
+    pending: runner.client.ViewEntry[(), ()],
+    source: runner.client.ViewEntry[Option[String], ()],
     settle: runner.client.Callee[release.Settlement, Result[lash.Filed, lash.Refused]]
 }
 
@@ -43,9 +43,9 @@ fn source_input(p: release.Proposal, take files: List[release.File], e: Entries)
     }
     let mut required: List[platform.launcher.RequiredEntry] = list.new()
     list.push(mut required, platform.launcher.RequiredEntry(kind: Query,
-        key: runner.client.entry_key(e.pending)))
+        key: runner.client.view_entry_key(e.pending)))
     list.push(mut required, platform.launcher.RequiredEntry(kind: Query,
-        key: runner.client.entry_key(e.source)))
+        key: runner.client.view_entry_key(e.source)))
     list.push(mut required, platform.launcher.RequiredEntry(kind: Transact,
         key: runner.client.entry_key(e.settle)))
     let mut submitted: List[platform.launcher.SourceFile] = list.with_capacity(list.len(files))
@@ -72,7 +72,7 @@ fn published(activation: u64, assembly: Bytes) -> release.State {
     Published("activation \(activation:d) assembly \(std.hex.encode(assembly))")
 }
 
-fn read_app[A: codec](mut app: runner.client.Client, entry: runner.client.Callee[A, ()],
+fn read_app[A: codec](mut app: runner.client.Client, entry: runner.client.ViewEntry[A, ()],
     take arg: A, within_ms: u64) -> Result[runner.client.Seen[()], Error] waits {
     let sub = runner.client.subscribe(mut app, entry, take arg, within_ms) ?=> App
     let seen = runner.client.seen_at(mut app, sub, 0u64, within_ms)

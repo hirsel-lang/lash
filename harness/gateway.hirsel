@@ -269,7 +269,7 @@ pub fn stop(take g: Gateway) -> List[platform.local.Unloaded] waits {
 // over the ACL-checked transcript, and how to reach it.
 pub type Child: send {
     submit: runner.client.Callee[lash.Submit, Result[lash.Disposition, lash.Refused]],
-    shown: runner.client.Callee[lash.Window, ()],
+    shown: runner.client.ViewEntry[lash.Window, ()],
     keys: List[Bytes],
     socket: std.wsock.Config,
     authority: Bytes,

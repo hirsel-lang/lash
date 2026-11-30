@@ -104,7 +104,7 @@ fn copy_front(f: Front) -> Front {
         body_max: f.body_max)
 }
 
-fn window_entry() -> runner.client.Callee[lash.Window, ()] {
+fn window_entry() -> runner.client.ViewEntry[lash.Window, ()] {
     let codec: std.codec.Codec[lash.View] = std.codec.of()
     runner.client.query_as_entry(code.describe(lash.window), result.unwrap(lash.window_slots()))
 }
