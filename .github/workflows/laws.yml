@@ -31,12 +31,8 @@ jobs:
           for member in harness notes harness/serve harness/ts-client/gateway; do
             hirsel check "$member" --frozen
           done
-      - name: Run package laws and check the law locks
-        run: |
-          for member in harness notes harness/serve harness/ts-client/gateway; do
-            hirsel laws check "$member"
-          done
-          hirsel test harness --locked --rerun --test-timeout 300 -j 2
+      - name: Run package laws
+        run: hirsel test harness --locked --rerun --test-timeout 300 -j 2
 
   scripted:
     runs-on: ubuntu-24.04

@@ -37,7 +37,6 @@ hirsel env          # shows the installed root and package cache in use
 hirsel lock .                      # refresh hirsel.lock after changing a manifest
 hirsel check harness
 hirsel test harness
-hirsel laws check harness
 ```
 
 The same commands take `notes`, `harness/serve` and `harness/ts-client/gateway`.

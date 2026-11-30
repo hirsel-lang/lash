@@ -328,12 +328,34 @@ fn matrix_case(clock: Clock, random: Random, tasks: Tasks, net: Net, scenario: M
         shape && approvals, poisoned)
 }
 
+type MatrixJob: send {
+    clock: Clock,
+    random: Random,
+    tasks: Tasks,
+    net: Net,
+    scenario: MatrixScenario,
+    site: u64
+}
+
+// Room for one case: its lives run one at a time, beside the mounts and the oracle's Store.
+const MATRIX_CASE_BYTES: u64 = 134217728u64
+
+// A port is charged to the limit current where it is made until that limit ends
+// (Hirsel docs/spec/provider-operations.md, Cell lifetime). Each case of the sweep runs
+// in its own task, so its four mounts return to the test's root when the case ends.
+fn matrix_job(take job: MatrixJob) -> Cut waits {
+    matrix_case(job.clock, job.random, job.tasks, job.net, job.scenario, job.site, job.site + 1u64)
+}
+
 fn check_matrix(clock: Clock, random: Random, tasks: Tasks, net: Net, scenario: MatrixScenario) ->
     () waits {
     let mut site = 0u64
     let mut poisoned = 0u64
     loop {
-        match matrix_case(clock, random, tasks, net, scenario, site, site + 1u64) {
+        let job = MatrixJob(clock, random, tasks, net, scenario, site)
+        let cut = result.unwrap(task.join(task.spawn(tasks, bytes MATRIX_CASE_BYTES, take job,
+            matrix_job)))
+        match cut {
             Beyond => break,
             Reached(true, saw_poison) => if saw_poison {
                 poisoned += 1u64

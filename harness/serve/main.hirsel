@@ -114,7 +114,8 @@ pub fn main(out: Stdout, input: Stdin, data: Dir, clock: Clock, random: Random, 
         _ => string.from(notes.main.LIVE_MODEL),
     }
     let until: Until = At(clock, std.clock.deadline_after_ms(host.mono_ns(clock), 5000u64))
-    let Ok(ips) = std.net.lookup(network, notes.main.OPENROUTER, until) else {
+    let mut ips: List[Ip] = list.new()
+    if let Error(_) = std.net.lookup(network, mut ips, notes.main.OPENROUTER, until) {
         return notes.main.quit(out,
             "Could not resolve openrouter.ai. Check your network and restart the gateway.")
     }
