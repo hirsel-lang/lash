@@ -268,7 +268,7 @@ fn follow_from(d: lash.gateway.Door, f: Front, id: u64, wake: bool, nudged: bool
             runner.client.close(take client);
             return Error(503u16)
         }
-        let Ok(image) = runner.client.seen_at(mut client, tail_sub, 0u64, f.within_ms) else {
+        let Ok(image) = runner.client.changed(mut client, tail_sub, 0u64, f.within_ms) else {
             runner.client.close(take client);
             return Error(503u16)
         }
@@ -304,7 +304,7 @@ fn follow_from(d: lash.gateway.Door, f: Front, id: u64, wake: bool, nudged: bool
         runner.client.close(take client)
         return Error(503u16)
     }
-    let Ok(head) = runner.client.seen_at(mut client, status, 0u64, f.within_ms) else {
+    let Ok(head) = runner.client.changed(mut client, status, 0u64, f.within_ms) else {
         runner.client.close(take client)
         return Error(503u16)
     }

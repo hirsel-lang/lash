@@ -19,7 +19,7 @@ fn read_cover[A: codec](mut client: runner.client.Client, f: Front, entry: runne
     let Ok(sub) = runner.client.subscribe(mut client, entry, take arg, f.within_ms) else {
         return Error(503u16)
     }
-    let seen = runner.client.seen_at(mut client, sub, 0u64, f.within_ms)
+    let seen = runner.client.changed(mut client, sub, 0u64, f.within_ms)
     runner.client.unsubscribe(mut client, sub)
     Ok(seen ?=> |_| 503u16)
 }

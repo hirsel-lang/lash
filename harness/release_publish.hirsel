@@ -75,7 +75,7 @@ fn published(activation: u64, assembly: Bytes) -> release.State {
 fn read_app[A: codec](mut app: runner.client.Client, entry: runner.client.ViewEntry[A, ()],
     take arg: A, within_ms: u64) -> Result[runner.client.Seen[()], Error] waits {
     let sub = runner.client.subscribe(mut app, entry, take arg, within_ms) ?=> App
-    let seen = runner.client.seen_at(mut app, sub, 0u64, within_ms)
+    let seen = runner.client.changed(mut app, sub, 0u64, within_ms)
     runner.client.unsubscribe(mut app, sub)
     Ok(seen ?=> App)
 }

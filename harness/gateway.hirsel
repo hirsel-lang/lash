@@ -373,7 +373,7 @@ fn look(d: Door, id: u64, c: Child, credential: Bytes, take submit: Option[lash.
         runner.client.close(take client);
         return Error(Unavailable)
     }
-    let seen = runner.client.seen_at(mut client, sub, 0u64, c.within_ms)
+    let seen = runner.client.changed(mut client, sub, 0u64, c.within_ms)
     runner.client.close(take client)
     let Ok(image) = take seen else {
         return Error(Unavailable)
