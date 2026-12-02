@@ -1,12 +1,13 @@
 // Keep this inventory in sync with serve_one. DELETE goes last so a regression
 // in its guard does not remove the fixture before the other routes are checked.
 @test
-fn test_gateway_route_acl(parent: Dir, clock: Clock, random: Random, tasks: Tasks, net: Net) ->
-    Result[(), u64] waits {
-    if let Error(reason) = preview_run(parent, clock, random, tasks, net, 10u64, true, true) {
+fn test_gateway_route_acl(parent: Dir, clock: Clock, random: Random, tasks: Tasks, net: Net,
+    telemetry: Telemetry) -> Result[(), u64] waits {
+    if let Error(reason) = preview_run(parent, clock, random, tasks, net, telemetry, 10u64, true,
+        true) {
         return Error(100000000u64 + reason)
     }
-    cold_routes(parent, clock, random, tasks, net)
+    cold_routes(parent, clock, random, tasks, net, telemetry)
 }
 
 // Both tabs must have the same held draft before the idle window starts.
@@ -49,8 +50,8 @@ fn routes_place(take supplied: platform.local.Supplied, s: Services) -> Result[r
     Ok(take config)
 }
 
-fn cold_routes(parent: Dir, clock: Clock, random: Random, tasks: Tasks, net: Net) -> Result[(),
-    u64] waits {
+fn cold_routes(parent: Dir, clock: Clock, random: Random, tasks: Tasks, net: Net,
+    telemetry: Telemetry) -> Result[(), u64] waits {
     let mut name = string.with_capacity(32u64)
     let root = result.unwrap(host.mkdtemp(parent, mut name))
     let (asks, _inbox): (Client[Client[()]], Inbox[Client[()]]) = result.unwrap(conn.new(4u64,
@@ -64,7 +65,7 @@ fn cold_routes(parent: Dir, clock: Clock, random: Random, tasks: Tasks, net: Net
     let config = lash.gateway.GatewayConfig(root: root, options: runner.triggers.law_options(),
         factory: platform.local.seeded_factory(routes_place, copy_services), max_sessions: 2u64,
         idle_ms: IDLE_MS, place_bytes: 67108864u64, units: 1u64, tasks: tasks, clock: clock,
-        random: random, net: net, watch: None, seed: take seed)
+        random: random, net: net, telemetry: telemetry, watch: None, seed: take seed)
     let g = result.unwrap(lash.gateway.gateway(take way, take config))
     let (listener, at) = result.unwrap(host.listen(net, std.net.localhost(0u16), 16u16))
     let front = lash.gateway_http.Front(bind: code.describe(lash.gateway.local_caller),

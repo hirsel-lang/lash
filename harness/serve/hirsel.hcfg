@@ -1,18 +1,19 @@
 pkg_v1.Package(
     name: "local/lash_dev_serve",
     version: "1.0.0",
+    min_hirsel: "0.4.4",
     description: Some("Development HTTP gateway for the Lash notes agent."),
     charge: ChargeV1,
     sources: [
         ("main.hirsel", "main"),
     ],
     dependencies: [
-        ("notes", Path(package: "local/notes", major: 1, path: "../../notes", authority: [Dir, Net, Clock, Random, Tasks, Stdout, Secret, Cred, Stderr])),
+        ("notes", Path(package: "local/notes", major: 1, path: "../../notes", authority: [Dir, Net, Clock, Random, Telemetry, Tasks, Stdout, Secret, Cred, Stderr])),
         ("std", Toolchain(package: "std", major: 1, authority: [])),
         ("store", Toolchain(package: "store", major: 1, authority: [])),
         ("runner", Toolchain(package: "runner", major: 1, authority: [])),
         ("platform", Toolchain(package: "platform", major: 1, authority: [])),
-        ("lash", Path(package: "hirsel.ai/lash", major: 1, path: "..", authority: [Dir, Net, Clock, Random, Tasks, Stdout, Secret, Cred])),
+        ("lash", Path(package: "hirsel.ai/lash", major: 1, path: "..", authority: [Dir, Net, Clock, Random, Telemetry, Tasks, Stdout, Secret, Cred])),
     ],
     build: Some(Build(root_limit: Some(536870912))),
     program: Some(Program(module: Some("main"), function: Some("main"))),

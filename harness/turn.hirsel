@@ -301,15 +301,15 @@ pub const APPROVAL: u8 = 0u8
 // new approval.
 pub fn approval_key(name: String, rev: u64, args: Payload) -> Bytes {
     let mut raw: Bytes = list.new()
-    std.codec.encode_key(std.codec.key_string(), name, mut raw)
-    std.codec.encode_key(std.codec.key_u64(), rev, mut raw)
+    std.codec.encode_key(std.codec.key_string(), mut raw, name)
+    std.codec.encode_key(std.codec.key_u64(), mut raw, rev)
     hash_approval(take raw, args)
 }
 
 fn remote_approval(name: String, fingerprint: Bytes, args: Payload) -> Bytes {
     let mut raw: Bytes = list.new()
-    std.codec.encode_key(std.codec.key_string(), name, mut raw)
-    std.codec.encode_key(std.codec.key_bytes(), fingerprint, mut raw)
+    std.codec.encode_key(std.codec.key_string(), mut raw, name)
+    std.codec.encode_key(std.codec.key_bytes(), mut raw, fingerprint)
     hash_approval(take raw, args)
 }
 

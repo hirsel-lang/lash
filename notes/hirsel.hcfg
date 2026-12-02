@@ -1,6 +1,7 @@
 pkg_v1.Package(
     name: "local/notes",
     version: "1.0.0",
+    min_hirsel: "0.4.4",
     description: Some("Offline notes agent and example of composing a Lash application."),
     charge: ChargeV1,
     sources: [
@@ -10,7 +11,7 @@ pkg_v1.Package(
         ("std", Toolchain(package: "std", major: 1, authority: [])),
         ("store", Toolchain(package: "store", major: 1, authority: [])),
         ("runner", Toolchain(package: "runner", major: 1, authority: [])),
-        ("lash", Path(package: "hirsel.ai/lash", major: 1, path: "../harness", authority: [Dir, Net, Clock, Random, Tasks, Stdout, Secret, Cred])),
+        ("lash", Path(package: "hirsel.ai/lash", major: 1, path: "../harness", authority: [Dir, Net, Clock, Random, Telemetry, Tasks, Stdout, Secret, Cred])),
     ],
     build: Some(Build(root_limit: Some(268435456))),
     program: Some(Program(module: Some("main"), function: Some("main"))),

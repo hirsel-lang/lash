@@ -286,7 +286,8 @@ fn bind_grants(s: Services, h: lash.Handles, _bind: ()) -> Result[Grants, Capaci
 }
 
 // The ingress binding over this place's G (RUNNER-SPEC v2.70); it reads nothing from G.
-fn bound_caller(_g: Grants, credential: Bytes) -> Result[runner.BoundCaller, runner.BindRefusal] {
+fn bound_caller(_g: Grants, credential: Bytes) -> Result[runner.BindAnswer[runner.BoundCaller],
+    runner.BindRefusal] {
     lash.gateway.local_caller((), credential)
 }
 
@@ -310,13 +311,13 @@ fn session_place(take supplied: platform.local.Supplied, s: Services) -> Result[
         mint_bytes: EFFECT_GRANT, mint_steps: runner.DEFAULT_STEPS)))
     Ok(runner.PlaceConfig(startup: None, backing: runner.memory_backing(),
         sizes: store.default_settings(), selection: Reopen, place: code.describe(place),
-        n_place: PLACE_BYTES, on_migrate: None, schema: code.describe(lash.declare_tables),
-        session: wire(), max_sessions: 1u64, proxies: list.new(), publisher_bytes: Some(
-        PLACE_BYTES), listen: Tcp(std.net.localhost(0u16)), net: supplied.net,
-        tasks: supplied.tasks, clock: supplied.clock, random: supplied.random, stop: runner.Stop(
-        lag_ms: 0u64, grace_ms: 200u64), wire: Some(runner.wire(code.describe(bound_caller),
-        4096u64, 65536u64)), grants: Some(take config_grants), triggers: Some(take config),
-        idle: Some(IDLE_MS)))
+        n_place: PLACE_BYTES, schema: code.describe(lash.declare_tables), session: wire(),
+        max_sessions: 1u64, proxies: list.new(), publisher_bytes: Some(PLACE_BYTES),
+        listen: Network(std.net.localhost(0u16)), net: supplied.net, tasks: supplied.tasks,
+        clock: supplied.clock, random: supplied.random, telemetry: supplied.telemetry,
+        stop: runner.Stop(lag_ms: 0u64, grace_ms: 200u64), wire: Some(runner.wire(code.describe(
+        bound_caller), 4096u64, 65536u64)), grants: Some(take config_grants), triggers: Some(
+        take config), idle: Some(IDLE_MS), http: None, members: None))
 }
 
 fn copy_services(s: Services) -> Services {
@@ -331,7 +332,7 @@ fn session_factory() -> platform.local.Factory[Services] {
 fn bytes_of[A: codec](a: A) -> Bytes {
     let codec: std.codec.Codec[A] = std.codec.of()
     let mut raw: Bytes = list.new()
-    result.unwrap(std.codec.encode(codec, a, mut raw))
+    result.unwrap(std.codec.encode(codec, mut raw, a))
     take raw
 }
 
@@ -435,7 +436,7 @@ fn log_of(take tool: String, take outcome: lash.Outcome) -> List[Bytes] {
 // says. Oracle: the hand-derived log; the first three entries are the log at unload.
 // The answer is the first check that failed, or 0.
 pub fn law_wake_resumes_transcript(parent: Dir, clock: Clock, random: Random, tasks: Tasks,
-    net: Net) -> u64 waits {
+    net: Net, telemetry: Telemetry) -> u64 waits {
     let mut name = string.with_capacity(32u64)
     let root = result.unwrap(host.mkdtemp(parent, mut name))
     let (asks, inbox): (Client[Client[()]], Inbox[Client[()]]) = result.unwrap(conn.new(4u64,
@@ -451,8 +452,8 @@ pub fn law_wake_resumes_transcript(parent: Dir, clock: Clock, random: Random, ta
         tasks: tasks, clock: clock, random: random, net: net, preview: None, chunks: 0u64)
     let config = lash.gateway.GatewayConfig(root: root, options: runner.triggers.law_options(),
         factory: session_factory(), max_sessions: 1u64, idle_ms: IDLE_MS, place_bytes: 67108864u64,
-        units: 1u64, tasks: tasks, clock: clock, random: random, net: net, watch: Some(take watch),
-        seed: take seed)
+        units: 1u64, tasks: tasks, clock: clock, random: random, net: net, telemetry: telemetry,
+        watch: Some(take watch), seed: take seed)
     let g = match lash.gateway.gateway(take way, take config) {
         Ok(take made) => take made,
         Error(_) => return 1u64
@@ -512,9 +513,9 @@ pub fn law_wake_resumes_transcript(parent: Dir, clock: Clock, random: Random, ta
 }
 
 @test
-fn test_wake_resumes_transcript(parent: Dir, clock: Clock, random: Random, tasks: Tasks,
-    net: Net) -> Result[(), u64] waits {
-    let bad = law_wake_resumes_transcript(parent, clock, random, tasks, net)
+fn test_wake_resumes_transcript(parent: Dir, clock: Clock, random: Random, tasks: Tasks, net: Net,
+    telemetry: Telemetry) -> Result[(), u64] waits {
+    let bad = law_wake_resumes_transcript(parent, clock, random, tasks, net, telemetry)
     if bad == 0u64 {
         Ok(())
     } else {
@@ -570,7 +571,7 @@ fn unload_task(take job: (lash.gateway.Door, u64, Sender[Result[platform.local.U
 // two sessions, and both logs are as the script says. Oracle: the hand-derived logs and
 // the test's own count of tally runs. The answer is the first check that failed, or 0.
 pub fn law_subagent_once(parent: Dir, clock: Clock, random: Random, tasks: Tasks, net: Net,
-    crash_child: bool) -> u64 waits {
+    telemetry: Telemetry, crash_child: bool) -> u64 waits {
     let mut name = string.with_capacity(32u64)
     let root = result.unwrap(host.mkdtemp(parent, mut name))
     let (asks, inbox): (Client[Client[()]], Inbox[Client[()]]) = result.unwrap(conn.new(4u64,
@@ -591,8 +592,8 @@ pub fn law_subagent_once(parent: Dir, clock: Clock, random: Random, tasks: Tasks
         name: "", tasks: tasks, clock: clock, random: random, net: net, preview: None, chunks: 0u64)
     let config = lash.gateway.GatewayConfig(root: root, options: runner.triggers.law_options(),
         factory: session_factory(), max_sessions: 2u64, idle_ms: IDLE_MS, place_bytes: 134217728u64,
-        units: 1u64, tasks: tasks, clock: clock, random: random, net: net, watch: Some(take watch),
-        seed: take seed)
+        units: 1u64, tasks: tasks, clock: clock, random: random, net: net, telemetry: telemetry,
+        watch: Some(take watch), seed: take seed)
     let g = match lash.gateway.gateway(take way, take config) {
         Ok(take made) => take made,
         Error(_) => return 1u64
@@ -669,7 +670,7 @@ pub fn law_subagent_once(parent: Dir, clock: Clock, random: Random, tasks: Tasks
             Ok(Forced(_)) => (),
             Ok(Stopped(_)) => return 60u64,
             Ok(Unstarted) => return 61u64,
-            Ok(Deposed(_)) => return 64u64,
+            Ok(Deposed(_, _)) => return 64u64,
             Error(_) => return 62u64
         },
         Some(Error(_)) => return 7u64,
@@ -710,9 +711,9 @@ pub fn law_subagent_once(parent: Dir, clock: Clock, random: Random, tasks: Tasks
 }
 
 @test
-fn test_subagent_once_child_crash(parent: Dir, clock: Clock, random: Random, tasks: Tasks,
-    net: Net) -> Result[(), u64] waits {
-    let bad = law_subagent_once(parent, clock, random, tasks, net, true)
+fn test_subagent_once_child_crash(parent: Dir, clock: Clock, random: Random, tasks: Tasks, net: Net,
+    telemetry: Telemetry) -> Result[(), u64] waits {
+    let bad = law_subagent_once(parent, clock, random, tasks, net, telemetry, true)
     if bad == 0u64 {
         Ok(())
     } else {
@@ -722,8 +723,8 @@ fn test_subagent_once_child_crash(parent: Dir, clock: Clock, random: Random, tas
 
 @test
 fn test_subagent_once_parent_crash(parent: Dir, clock: Clock, random: Random, tasks: Tasks,
-    net: Net) -> Result[(), u64] waits {
-    let bad = law_subagent_once(parent, clock, random, tasks, net, false)
+    net: Net, telemetry: Telemetry) -> Result[(), u64] waits {
+    let bad = law_subagent_once(parent, clock, random, tasks, net, telemetry, false)
     if bad == 0u64 {
         Ok(())
     } else {

@@ -31,6 +31,7 @@ pub type GatewayConfig[T: cross]: send {
     clock: Clock,
     random: Random,
     net: Net,
+    telemetry: Telemetry,
     watch: Option[Sender[platform.local.Change]],
     seed: T,
 }
@@ -119,13 +120,14 @@ pub fn gateway[T: cross](take way: Doorway, take config: GatewayConfig[T]) -> Re
     Refused] waits {
     let GatewayConfig(root: root, options: take options, factory: take making,
         max_sessions: max_sessions, idle_ms: idle_ms, place_bytes: place_bytes, units: units,
-        tasks: tasks, clock: clock, random: random, net: net, watch: take watch, seed: take seed) =
-        take config
+        tasks: tasks, clock: clock, random: random, net: net, telemetry: telemetry,
+        watch: take watch, seed: take seed) = take config
     let settings = platform.local.Settings(shards: None, backing: Some(DiskBacking),
         place_bytes: Some(place_bytes), units: Some(units), sessions: Some(PLACE_SESSIONS),
         journal: Some(Standalone), host: platform.settings(Some(max_sessions), Some(idle_ms)))
     let lconfig = platform.local.Config(root: root, options: take options, factory: take making,
-        seed: take seed, tasks: tasks, clock: clock, random: random, net: net, watch: take watch)
+        seed: take seed, tasks: tasks, clock: clock, random: random, net: net, telemetry: telemetry,
+        watch: take watch)
     let Doorway(way: take w, schema: schema) = take way
     match platform.local.local(take w, take settings, take lconfig) {
         Ok(take host) => Ok(Gateway(host: take host, schema: schema)),
@@ -175,7 +177,7 @@ fn export_cold(reader: store.ReadOnly, arg: Bytes) -> Result[Bytes, String] wait
     }
     let c_prefix: std.codec.Codec[lash.Prefix] = std.codec.of()
     let mut out: Bytes = list.new()
-    if let Error(_) = std.codec.encode(c_prefix, prefix, mut out) {
+    if let Error(_) = std.codec.encode(c_prefix, mut out, prefix) {
         return Error(string.from("fork prefix"))
     }
     Ok(take out)
@@ -187,7 +189,7 @@ pub fn fork(d: Door, source: u64, cut: u64, key: Bytes, take caller: store.Calle
     Refused] waits {
     let c_cut: std.codec.Codec[u64] = std.codec.of()
     let mut arg: Bytes = list.new()
-    if let Error(_) = std.codec.encode(c_cut, cut, mut arg) {
+    if let Error(_) = std.codec.encode(c_cut, mut arg, cut) {
         return Error(Place(Failed(string.from("fork cut"))))
     }
     let raw = mapped(platform.local.read_cold(d.host, source, platform.local.ColdRead(arg: take arg,
@@ -282,8 +284,14 @@ pub type Child: send {
 
 // The loopback demo displays one private random credential per user. Binding keeps
 // its caller identity stable across HTTP and in-process connections.
-pub fn local_caller(_seed: (), credential: Bytes) -> Result[runner.BoundCaller,
+pub fn local_caller(_seed: (), credential: Bytes) -> Result[runner.BindAnswer[runner.BoundCaller],
     runner.BindRefusal] {
+    let caller = local_identity(credential)?
+    Ok(Named(runner.BoundCaller(caller: take caller, expires_at_ms: None)))
+}
+
+// The Caller a loopback credential names, as `local_caller` binds it.
+pub fn local_identity(credential: Bytes) -> Result[store.Caller, runner.BindRefusal] {
     if list.len(credential) != 16u64 {
         return Error(Rejected)
     }
@@ -296,8 +304,7 @@ pub fn local_caller(_seed: (), credential: Bytes) -> Result[runner.BoundCaller,
     for i in 0u64 .. 16u64 {
         list.push(mut subject, digest[i])
     }
-    Ok(runner.BoundCaller(caller: store.Caller(issuer: 2u8, subject: take subject),
-        expires_at_ms: None))
+    Ok(store.Caller(issuer: 2u8, subject: take subject))
 }
 
 pub fn local_credential(random: Random) -> Bytes {
@@ -335,7 +342,7 @@ pub fn child_key(parent: String, ctx: runner.TriggerContext) -> Bytes {
     let mut key = string.into_bytes(string.from(parent))
     list.push(mut key, 0u8)
     let codec: std.codec.Codec[runner.triggers.Id] = std.codec.of()
-    let _ = std.codec.encode(codec, runner.triggers.run_id(runner.trigger_attempt(ctx)), mut key)
+    let _ = std.codec.encode(codec, mut key, runner.triggers.run_id(runner.trigger_attempt(ctx)))
     key
 }
 
@@ -431,8 +438,8 @@ fn look(d: Door, id: u64, c: Child, credential: Bytes, take submit: Option[lash.
 pub fn ask(d: Door, take key: Bytes, take seeding: Seeding, c: Child, take text: String) -> Result[
     Bytes, lash.Fault] waits {
     let credential = child_credential(key)
-    let caller = match local_caller((), credential) {
-        Ok(runner.BoundCaller(caller: take caller, ..)) => take caller,
+    let caller = match local_identity(credential) {
+        Ok(take caller) => take caller,
         Error(Unavailable) => return Error(Unavailable),
         Error(_) => return Error(Refused("child credential rejected")),
     }

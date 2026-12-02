@@ -272,7 +272,8 @@ fn bind_grants(s: Services, h: Handles, _bind: ()) -> Result[Grants, Capacity] {
 }
 
 // The ingress binding over this place's G (RUNNER-SPEC v2.70); it reads nothing from G.
-fn bound_caller(_g: Grants, credential: Bytes) -> Result[runner.BoundCaller, runner.BindRefusal] {
+fn bound_caller(_g: Grants, credential: Bytes) -> Result[runner.BindAnswer[runner.BoundCaller],
+    runner.BindRefusal] {
     lash.gateway.local_caller((), credential)
 }
 
@@ -668,11 +669,12 @@ pub type HelperSeed: send {
     clock: Clock,
     random: Random,
     tasks: Tasks,
-    net: Net
+    net: Net,
+    telemetry: Telemetry
 }
 
-fn helper_settings(dir: Dir, clock: Clock, random: Random, tasks: Tasks, net: Net) ->
-    runner.PlaceConfig[HelperGrants, lash.Handles, ()] {
+fn helper_settings(dir: Dir, clock: Clock, random: Random, tasks: Tasks, net: Net,
+    telemetry: Telemetry) -> runner.PlaceConfig[HelperGrants, lash.Handles, ()] {
     let w = result.unwrap(helper_wired())
     let config = runner.TriggerConfig(entries: lash.entries(w), author: store.Caller(issuer: 0u8,
         subject: list.new()))
@@ -681,11 +683,12 @@ fn helper_settings(dir: Dir, clock: Clock, random: Random, tasks: Tasks, net: Ne
         mint_steps: runner.DEFAULT_STEPS)), call: None, claim: None, bind: None)
     runner.PlaceConfig(startup: None, backing: runner.disk_backing(dir), sizes: sizes(),
         selection: Reopen, place: code.describe(helper_place), n_place: PLACE_BYTES,
-        on_migrate: None, schema: code.describe(lash.declare_tables), session: wire(),
-        max_sessions: 1u64, proxies: list.new(), publisher_bytes: Some(PLACE_BYTES), listen: Tcp(
-        std.net.localhost(0u16)), net: net, tasks: tasks, clock: clock, random: random,
+        schema: code.describe(lash.declare_tables), session: wire(), max_sessions: 1u64,
+        proxies: list.new(), publisher_bytes: Some(PLACE_BYTES), listen: Network(std.net.localhost(
+        0u16)), net: net, tasks: tasks, clock: clock, random: random, telemetry: telemetry,
         stop: runner.Stop(lag_ms: 0u64, grace_ms: 200u64), wire: None, grants: Some(
-        take config_grants), triggers: Some(take config), idle: Some(IDLE_MS))
+        take config_grants), triggers: Some(take config), idle: Some(IDLE_MS), http: None,
+        members: None)
 }
 
 fn helper_ask(seed: HelperSeed, n: u64, take line: String) -> Result[String, String] waits {
@@ -719,7 +722,8 @@ fn helper_ask(seed: HelperSeed, n: u64, take line: String) -> Result[String, Str
     let Ok(()) = store.close(take db) else {
         return Error("helper: close")
     }
-    until_idle(helper_settings(seed.dir, seed.clock, seed.random, seed.tasks, seed.net))?
+    until_idle(helper_settings(seed.dir, seed.clock, seed.random, seed.tasks, seed.net,
+        seed.telemetry))?
     let Ok(db2) = store.open(seed.tasks, seed.dir, seed.clock, seed.random, options()) else {
         return Error("helper: reopen")
     }
@@ -786,22 +790,27 @@ fn until_idle[G: send, H: shareable + inert + send, S: send](take config: runner
         Error(InapplicableSetting(name)) => Error("place: inapplicable setting \(name)"),
         Error(Exceeds(_)) => Error("place: a bound was exceeded"),
         Error(Full(_)) => Error("place: out of capacity"),
+        Error(ServerReserve(_)) => Error("place: its HTTP server reserve is short"),
+        Error(Route(_)) => Error("place: a route did not bind"),
+        Error(StopLost) => Error("place: its stop was lost"),
     }
 }
 
 pub fn settings(take backing: runner.Backing, clock: Clock, random: Random, tasks: Tasks, net: Net,
-    take s: Services) -> runner.PlaceConfig[Grants, Handles, Services] {
-    place_settings(take backing, clock, random, tasks, net, take s, false)
+    telemetry: Telemetry, take s: Services) -> runner.PlaceConfig[Grants, Handles, Services] {
+    place_settings(take backing, clock, random, tasks, net, telemetry, take s, false)
 }
 
 // `settings` with the loopback credential binding and the bind mint it needs.
 pub fn wired_settings(take backing: runner.Backing, clock: Clock, random: Random, tasks: Tasks,
-    net: Net, take s: Services) -> runner.PlaceConfig[Grants, Handles, Services] {
-    place_settings(take backing, clock, random, tasks, net, take s, true)
+    net: Net, telemetry: Telemetry, take s: Services) -> runner.PlaceConfig[Grants, Handles,
+    Services] {
+    place_settings(take backing, clock, random, tasks, net, telemetry, take s, true)
 }
 
 fn place_settings(take backing: runner.Backing, clock: Clock, random: Random, tasks: Tasks,
-    net: Net, take s: Services, ingress: bool) -> runner.PlaceConfig[Grants, Handles, Services] {
+    net: Net, telemetry: Telemetry, take s: Services, ingress: bool) -> runner.PlaceConfig[Grants,
+    Handles, Services] {
     let w = result.unwrap(wired())
     let mint_bytes = if let Some(_) = view s.live {
         LIVE_GRANT_BYTES
@@ -821,11 +830,12 @@ fn place_settings(take backing: runner.Backing, clock: Clock, random: Random, ta
         runner.Mint(seed: take s, mint: make_grants, mint_bytes: mint_bytes,
         mint_steps: runner.DEFAULT_STEPS)), call: None, claim: None, bind: take bind_mint)
     runner.PlaceConfig(startup: None, backing: take backing, sizes: sizes(), selection: Reopen,
-        place: code.describe(place), n_place: PLACE_BYTES, on_migrate: None, schema: code.describe(
-        schema), session: wire(), max_sessions: 1u64, proxies: list.new(), publisher_bytes: Some(
-        PLACE_BYTES), listen: Tcp(std.net.localhost(0u16)), net: net, tasks: tasks, clock: clock,
-        random: random, stop: runner.Stop(lag_ms: 0u64, grace_ms: 200u64), wire: take binding,
-        grants: Some(take config_grants), triggers: Some(take config), idle: Some(IDLE_MS))
+        place: code.describe(place), n_place: PLACE_BYTES, schema: code.describe(schema),
+        session: wire(), max_sessions: 1u64, proxies: list.new(), publisher_bytes: Some(
+        PLACE_BYTES), listen: Network(std.net.localhost(0u16)), net: net, tasks: tasks,
+        clock: clock, random: random, telemetry: telemetry, stop: runner.Stop(lag_ms: 0u64,
+        grace_ms: 200u64), wire: take binding, grants: Some(take config_grants), triggers: Some(
+        take config), idle: Some(IDLE_MS), http: None, members: None)
 }
 
 // ---- printing ----
@@ -1050,8 +1060,8 @@ fn report(out: Stdout, dir: Dir, clock: Clock, random: Random, tasks: Tasks) -> 
     Ok(())
 }
 
-pub fn main(out: Stdout, data: Dir, clock: Clock, random: Random, tasks: Tasks, net: Net) -> Result[
-    (), Exit] waits {
+pub fn main(out: Stdout, data: Dir, clock: Clock, random: Random, tasks: Tasks, net: Net,
+    telemetry: Telemetry) -> Result[(), Exit] waits {
     let prompt = "The team meeting moved to Thursday. Please note it and tidy up."
     let mut parent_name = string.with_capacity(32u64)
     let Ok(parent) = host.mkdtemp(data, mut parent_name) else {
@@ -1067,14 +1077,14 @@ pub fn main(out: Stdout, data: Dir, clock: Clock, random: Random, tasks: Tasks, 
     emit(out, "you: ", prompt)
     let (ask, asks): (Client[HelperAsk], Inbox[HelperAsk]) = result.unwrap(conn.new(1u64,
         bytes 0u64))
-    let config = helper_settings(helper, clock, random, tasks, net)
+    let config = helper_settings(helper, clock, random, tasks, net, telemetry)
     let writer = store.writer_bytes(result.unwrap(store.writer_plan(Directory, options())))
     // Runner's 1 MiB keep and 8 MiB for the helper's submit and read work.
     let allowance = result.unwrap(runner.operate_bytes(config)) + 9 * 1048576u64 + writer
     let helping = task.spawn(tasks, bytes allowance, HelperSeed(inbox: take asks, dir: helper,
-        clock: clock, random: random, tasks: tasks, net: net), helper_service)
+        clock: clock, random: random, tasks: tasks, net: net, telemetry: telemetry), helper_service)
     let first = until_idle(settings(runner.disk_backing(parent), clock, random, tasks, net,
-        Services(helper: conn.client(ask), clock: clock, live: None, stream: None)))
+        telemetry, Services(helper: conn.client(ask), clock: clock, live: None, stream: None)))
     if let Error(take why) = first {
         return quit(out, why)
     }
@@ -1082,7 +1092,7 @@ pub fn main(out: Stdout, data: Dir, clock: Clock, random: Random, tasks: Tasks, 
         return quit(out, why)
     }
     let second = until_idle(settings(runner.disk_backing(parent), clock, random, tasks, net,
-        Services(helper: conn.client(ask), clock: clock, live: None, stream: None)))
+        telemetry, Services(helper: conn.client(ask), clock: clock, live: None, stream: None)))
     if let Error(take why) = second {
         return quit(out, why)
     }

@@ -1,6 +1,7 @@
 // The operator-side publisher. The app supplies an authenticated WIRE connection and the
 // entries it authorizes for this host. Only the publisher has the operator socket.
-const TREE_BYTES: u64 = platform.DEFAULT_SOURCE_BYTES + platform.DEFAULT_MANIFEST_BYTES
+// Bytes of one Data frame of an upload.
+const DATA_CHUNK: u64 = 1048576u64
 
 pub type Entries: send {
     pending: runner.client.ViewEntry[(), ()],
@@ -8,24 +9,40 @@ pub type Entries: send {
     settle: runner.client.Callee[release.Settlement, Result[lash.Filed, lash.Refused]]
 }
 
+// The group a publisher deploys to, its document (every Begin carries it, launch.md
+// "Registering a group"), and the host's operator root.
 pub type Target: send {
     group: platform.launcher.Group,
+    spec: platform.operator.Registration,
     operator_root: String,
 }
 
-pub type Progress: send = Idle | InProgress(Bytes, platform.operator.Phase) | Settled(Bytes,
-    release.State)
+pub type Progress: send =
+    Idle
+    | InProgress(Bytes, platform.operator.Phase)
+    | Settled(Bytes, release.State)
 
-pub type Error: send = App(runner.client.CallError) | AppRefused(lash.Refused) | Wire | Operator
+pub type Error: send =
+    App(runner.client.CallError)
+    | AppRefused(lash.Refused)
+    | Wire
+    | Operator
     | Refused(platform.operator.Class, String)
+
+// A source as the host receives it (launch.md "Source by content"): the manifest Begin
+// carries, and each file's bytes by SHA-256, for the blobs a Need names.
+type Source: send {
+    input: platform.operator.BeginInput,
+    blobs: Map[Bytes, Bytes]
+}
 
 // A proposal's D remains the same on every host restart. Group incarnation distinguishes
 // a new place that reuses both a group name and an effect key.
 fn request_id(g: platform.launcher.Group, id: Bytes) -> Bytes {
     let mut subject = string.into_bytes("hirsel release proposal v1")
-    std.codec.encode_key(std.codec.key_string(), g.name, mut subject)
-    std.codec.encode_key(std.codec.key_u64(), g.incarnation, mut subject)
-    std.codec.encode_key(std.codec.key_bytes(), id, mut subject)
+    std.codec.encode_key(std.codec.key_string(), mut subject, g.name)
+    std.codec.encode_key(std.codec.key_u64(), mut subject, g.incarnation)
+    std.codec.encode_key(std.codec.key_bytes(), mut subject, id)
     let hash = std.sha256.hash(subject)
     let mut short: Bytes = list.with_capacity(16u64)
     for i in 0u64 .. 16u64 {
@@ -34,8 +51,18 @@ fn request_id(g: platform.launcher.Group, id: Bytes) -> Bytes {
     take short
 }
 
-fn source_input(p: release.Proposal, take files: List[release.File], e: Entries) -> Result[
-    platform.operator.BeginInput, String] {
+fn digest_of(b: Bytes) -> Bytes {
+    let digest = std.sha256.hash(b)
+    let mut out: Bytes = list.with_capacity(32u64)
+    for i in 0u64 .. 32u64 {
+        list.push(mut out, digest[i])
+    }
+    out
+}
+
+// `files` arrive in path order, so the manifest's files are sorted as the host requires.
+fn source_input(p: release.Proposal, take files: List[release.File], e: Entries) -> Result[Source,
+    String] {
     for grant in p.build.grants {
         if platform.launcher.foreign_or_exec(grant) {
             return Error("a release proposal cannot approve Foreign or Exec")
@@ -48,28 +75,34 @@ fn source_input(p: release.Proposal, take files: List[release.File], e: Entries)
         key: runner.client.view_entry_key(e.source)))
     list.push(mut required, platform.launcher.RequiredEntry(kind: Transact,
         key: runner.client.entry_key(e.settle)))
-    let mut submitted: List[platform.launcher.SourceFile] = list.with_capacity(list.len(files))
+    let mut named: List[platform.launcher.ManifestFile] = list.with_capacity(list.len(files))
+    let mut blobs: Map[Bytes, Bytes] = map.new()
     for take file in take files {
         let release.File(path: take path, text: take text) = take file
-        list.push(mut submitted, platform.launcher.SourceFile(path: take path,
-            content: string.into_bytes(take text)))
+        let content = string.into_bytes(take text)
+        let digest = digest_of(content)
+        list.push(mut named, platform.launcher.ManifestFile(path: take path, digest: clone(digest),
+            len: list.len(content)))
+        map.insert(mut blobs, take digest, take content)
     }
-    let tree = platform.launcher.Tree(package: string.from(p.build.package), grants: clone(
-        p.build.grants), dirs: clone(p.build.dirs), files: take submitted,
-        required_entries: take required)
-    let codec: std.codec.Codec[platform.launcher.Tree] = std.codec.of()
+    let manifest = platform.launcher.Manifest(package: string.from(p.build.package), grants: clone(
+        p.build.grants), dirs: clone(p.build.dirs), required_entries: take required,
+        files: take named)
+    let codec: std.codec.Codec[platform.launcher.Manifest] = std.codec.of()
     let mut encoded: Bytes = list.new()
-    if let Error(_) = std.codec.encode(codec, tree, mut encoded) {
-        return Error("the proposed source tree does not encode")
+    if let Error(_) = std.codec.encode(codec, mut encoded, manifest) {
+        return Error("the proposed source manifest does not encode")
     }
-    if list.len(encoded) > TREE_BYTES {
-        return Error("the proposed source tree exceeds the launcher's byte limit")
+    if list.len(encoded) > platform.DEFAULT_MANIFEST_BYTES {
+        return Error("the proposed source manifest exceeds the host's byte limit")
     }
-    Ok(SourceBegin(take encoded, false))
+    Ok(Source(input: SourceBegin(take encoded, false), blobs: take blobs))
 }
 
 fn published(activation: u64, assembly: Bytes) -> release.State {
-    Published("activation \(activation:d) assembly \(std.hex.encode(assembly))")
+    let mut text = string.from("activation \(activation:d) assembly ")
+    std.hex.encode(mut text, assembly)
+    Published(take text)
 }
 
 fn read_app[A: codec](mut app: runner.client.Client, entry: runner.client.ViewEntry[A, ()],
@@ -114,10 +147,10 @@ fn settle_app(mut app: runner.client.Client, e: Entries, id: Bytes, d: Bytes,
 }
 
 fn source_of(mut app: runner.client.Client, e: Entries, p: release.Proposal, within_ms: u64) ->
-    Result[Result[platform.operator.BeginInput, String], Error] waits {
+    Result[Result[Source, String], Error] waits {
     let mut files: List[release.File] = list.new()
     let mut after: Option[String] = None
-    let mut size = 4u64
+    let mut size = 0u64
     loop {
         let seen = read_app(mut app, e.source, clone(after), within_ms)?
         if list.len(seen.rows) == 0u64 {
@@ -138,9 +171,9 @@ fn source_of(mut app: runner.client.Client, e: Entries, p: release.Proposal, wit
             return Error(Wire)
         }
         let text = std.codec.decode(std.codec.of_string(), raw) ?=> |_| Wire
-        size += 8u64 + string.byte_len(path) + string.byte_len(text)
-        if size > TREE_BYTES {
-            return Ok(Error("the proposed source tree exceeds the launcher's byte limit"))
+        size += string.byte_len(text)
+        if size > platform.DEFAULT_SOURCE_BYTES {
+            return Ok(Error("the proposed source tree exceeds the host's content limit"))
         }
         after = Some(string.from(path))
         list.push(mut files, release.File(path: take path, text: take text))
@@ -158,6 +191,128 @@ fn ask(net: Net, target: Target, clock: Clock, within_ms: u32, a: platform.opera
         platform.operator.MAX_FRAME, at) {
         Some(take answer) => Ok(take answer),
         None => Error(Operator),
+    }
+}
+
+// One answer on an open operator connection, reassembled from its Part frames.
+fn read_answer(mut r: ReadHalf, until: Until) -> Option[platform.operator.Answer] waits {
+    let codec: std.codec.Codec[platform.operator.Answer] = std.codec.of()
+    let mut total: Option[u64] = None
+    let mut whole: Bytes = list.new()
+    loop {
+        let body = platform.operator.read_frame(mut r, until)?
+        let Ok(take decoded) = std.codec.decode(codec, body) else {
+            return None
+        }
+        match take decoded {
+            PartAnswer(n, offset, take chunk) => {
+                if offset != list.len(whole) || offset > n || list.len(chunk) == 0u64 || list.len(
+                    chunk) > n - offset {
+                    return None
+                }
+                if let Some(expected) = total {
+                    if n != expected {
+                        return None
+                    }
+                }
+                total = Some(n)
+                list.append(mut whole, list.slice(chunk, 0u64, list.len(chunk)))
+                if list.len(whole) == n {
+                    return match std.codec.decode(codec, whole) {
+                        Ok(PartAnswer(_, _, _)) => None,
+                        Ok(take complete) => Some(take complete),
+                        Error(_) => None,
+                    }
+                }
+            },
+            take answer => {
+                if let Some(_) = total {
+                    return None
+                }
+                return Some(take answer)
+            },
+        }
+    }
+}
+
+// Begins request `d` with `source` on its own connection and, as its owner, sends the blobs
+// each Need names: their bytes back to back in Need order, then EndInput (launch.md "Source
+// by content"). Once the input is complete the admission runs without this connection, so
+// the answer is then D's status. Before that, the first answer that is not D's AwaitInput or
+// Need is the answer. A Need for a digest `source` does not hold is the tree having moved.
+fn begin_source(network: Net, target: Target, clock: Clock, within_ms: u32, d: Bytes,
+    subject: platform.operator.Precondition, source: Source) -> Result[Result[
+    platform.operator.Answer, String], Error] waits {
+    let at = At(clock, std.clock.deadline_after_ms(host.mono_ns(clock), int.widen(within_ms)))
+    let Ok(take socket) = host.connect_unix(network, target.operator_root, "operator.sock",
+        at) else {
+        return Error(Operator)
+    }
+    let (take rd, take wr) = net.split(take socket)
+    let mut r = take rd
+    let mut w = take wr
+    let begin: platform.operator.Ask = BeginAsk(clone(d), clone(subject), clone(source.input),
+        list.new(), list.new(), clone(target.spec), false)
+    if !platform.operator.send_frame(mut w, platform.operator.ask_bytes(begin), at) {
+        return Error(Operator)
+    }
+    let mut needed: List[Bytes] = list.new()
+    loop {
+        let Some(take answer) = read_answer(mut r, at) else {
+            return Error(Operator)
+        }
+        match take answer {
+            StateAnswer(key, _, _, AwaitInput(_)) if key == d => (),
+            NeedAnswer(key, a, wanted, last) if key == d => {
+                for k in wanted {
+                    let BlobKey(digest) = k else {
+                        return Error(Wire)
+                    }
+                    list.push(mut needed, clone(digest))
+                }
+                if !last {
+                    continue
+                }
+                if list.len(needed) > 0u64 {
+                    let mut chunk: Bytes = list.new()
+                    for digest in needed {
+                        let Some(content) = map.get(source.blobs, digest) else {
+                            return Ok(Error(string.from(
+                                "the source tree moved after the proposal was filed")))
+                        }
+                        let mut i = 0u64
+                        while i < list.len(content) {
+                            let end = order.min(i + DATA_CHUNK - list.len(chunk), list.len(content))
+                            list.append(mut chunk, list.slice(content, i, end))
+                            i = end
+                            if list.len(chunk) == DATA_CHUNK {
+                                let data: platform.operator.Ask = DataAsk(clone(d), clone(a),
+                                    take chunk)
+                                if !platform.operator.send_frame(mut w, platform.operator.ask_bytes(
+                                    data), at) {
+                                    return Error(Operator)
+                                }
+                                chunk = list.new()
+                            }
+                        }
+                    }
+                    if list.len(chunk) > 0u64 {
+                        let data: platform.operator.Ask = DataAsk(clone(d), clone(a), take chunk)
+                        if !platform.operator.send_frame(mut w, platform.operator.ask_bytes(data),
+                            at) {
+                            return Error(Operator)
+                        }
+                    }
+                    let end_input: platform.operator.Ask = EndAsk(clone(d), clone(a))
+                    if !platform.operator.send_frame(mut w, platform.operator.ask_bytes(end_input),
+                        at) {
+                        return Error(Operator)
+                    }
+                }
+                return Ok(Ok(ask(network, target, clock, within_ms, StatusAsk(clone(d)))?))
+            },
+            take other => return Ok(Ok(take other)),
+        }
     }
 }
 
@@ -195,20 +350,24 @@ fn drive(mut app: runner.client.Client, e: Entries, net: Net, target: Target, cl
     within_ms: u32, id: Bytes, p: release.Proposal) -> Result[Progress, Error] waits {
     let d = request_id(target.group, id)
     let first = ask(net, target, clock, within_ms, StatusAsk(clone(d)))?
-    let submitted = match first {
-        ErrorAnswer(UnknownRequestClass, _) => match source_of(mut app, e, p, int.widen(
-            within_ms))? {
-            Ok(take input) => Some(take input),
-            Error(take why) => return settle_app(mut app, e, id, d, Rejected(take why), within_ms),
-        },
+    // AwaitInput after a restart means the launcher lost its attempt. Repeat the original
+    // Begin from the catalog's manifest, with the blobs the source rows still hold.
+    let resumed: Option[Option[Bytes]] = match first {
+        ErrorAnswer(UnknownRequestClass, _) => Some(None),
         StateAnswer(key, g, SourceInput(b), AwaitInput(_)) if key == d &&
-            platform.launcher.same_group(g, target.group) => Some(SourceBegin(clone(b), false)),
+            platform.launcher.same_group(g, target.group) => Some(Some(clone(b))),
         _ => None,
     }
-    // AwaitInput after a restart means the launcher lost its attempt. Repeat the original
-    // Begin from the catalog, even if the harness has edited the source rows since then.
-    let state = match take submitted {
-        Some(take input) => {
+    let state = match take resumed {
+        Some(take recorded) => {
+            let mut source = match source_of(mut app, e, p, int.widen(within_ms))? {
+                Ok(take s) => take s,
+                Error(take why) => return settle_app(mut app, e, id, d, Rejected(take why),
+                    within_ms),
+            }
+            if let Some(take manifest) = take recorded {
+                source.input = SourceBegin(take manifest, false)
+            }
             let observed = ask(net, target, clock, within_ms, ObserveGroupAsk(clone(
                 target.group.name)))?
             let PreconditionAnswer(take subject) = take observed else {
@@ -218,8 +377,11 @@ fn drive(mut app: runner.client.Client, e: Entries, net: Net, target: Target, cl
                 target.group.incarnation || subject.predecessor == None {
                 return Error(Operator)
             }
-            ask(net, target, clock, within_ms, BeginAsk(clone(d), take subject, take input,
-                list.new(), list.new(), false))?
+            match begin_source(net, target, clock, within_ms, d, subject, source)? {
+                Ok(take answer) => take answer,
+                Error(take why) => return settle_app(mut app, e, id, d, Rejected(take why),
+                    within_ms),
+            }
         },
         None => take first,
     }

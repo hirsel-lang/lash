@@ -1,8 +1,8 @@
 // Extend J1 through settlement. The first worker is halted after the blob
 // write. Reopen the cut filesystem and verify that the Once dispatch
 // is in doubt and the body never hits the journal.
-fn law_blob_results(parent: Dir, clock: Clock, random: Random, tasks: Tasks, net: Net, seed: Option[
-    u64]) -> bool waits {
+fn law_blob_results(parent: Dir, clock: Clock, random: Random, tasks: Tasks, net: Net,
+    telemetry: Telemetry, seed: Option[u64]) -> bool waits {
     let wire_seed = match seed {
         Some(n) => n,
         None => 7u64
@@ -21,7 +21,7 @@ fn law_blob_results(parent: Dir, clock: Clock, random: Random, tasks: Tasks, net
     cut_fixture.cut = Some(channel.sender(checkpoint))
     let mut cut_services = copy_services(services)
     cut_services.blobs = Some(take cut_fixture)
-    let config = blob_settings(first_dir, clock, random, tasks, net, take cut_services)
+    let config = blob_settings(first_dir, clock, random, tasks, net, telemetry, take cut_services)
     let allowance = life_bytes(config)
     let status = result.unwrap(runner.status_root())
     let life = Life(config: take config, stop: take stop_in, status: take status)
@@ -48,7 +48,7 @@ fn law_blob_results(parent: Dir, clock: Clock, random: Random, tasks: Tasks, net
     std.sim.fs.crash(mut crashed, mut plan)
     let (reopened, replay) = mount(tasks, clock, take crashed, std.sim.world.plan(0u64))
     let (second, _stop_second, _) = launch(tasks, blob_settings(reopened, clock, random, tasks, net,
-        copy_services(services)))
+        telemetry, copy_services(services)))
     let _ = result.unwrap(result.unwrap(task.join(take second)))
     let _ = stored_blob(reopened, clock, random, tasks, true)
     let _ = unmount(take reopened, take replay)
@@ -68,7 +68,7 @@ fn law_blob_results(parent: Dir, clock: Clock, random: Random, tasks: Tasks, net
     let mut clean_services = copy_services(services)
     clean_services.blobs = Some(copy_blob_fixture(fixture))
     let (third, _stop_third, _) = launch(tasks, blob_settings(clean, clock, random, tasks, net,
-        take clean_services))
+        telemetry, take clean_services))
     let _ = result.unwrap(result.unwrap(task.join(take third)))
     let reference = option.unwrap(stored_blob(clean, clock, random, tasks, false))
     let checked = check_blob(fixture, reference) && model_asked(services) == 4u64 && tool_ran(
@@ -211,8 +211,8 @@ fn approval_rows(read_handle: store.Reader, snap: store.Snapshot, h: lash.Handle
 // its 4096 reserve unresolved; the run finishes and the session is idle; an
 // Answered run has the complete transcript in order. The approval and park
 // scenario adds one approval, one resumed tool, and a patch from the reaction.
-fn matrix_case(clock: Clock, random: Random, tasks: Tasks, net: Net, scenario: MatrixScenario,
-    site: u64, cut_seed: u64) -> Cut waits {
+fn matrix_case(clock: Clock, random: Random, tasks: Tasks, net: Net, telemetry: Telemetry,
+    scenario: MatrixScenario, site: u64, cut_seed: u64) -> Cut waits {
     let (seed_dir, seed_server) = mount(tasks, clock, std.sim.fs.new(), std.sim.world.plan(0u64))
     if scenario == ToolAndAnswer {
         seed_session(seed_dir, clock, random, tasks)
@@ -230,7 +230,7 @@ fn matrix_case(clock: Clock, random: Random, tasks: Tasks, net: Net, scenario: M
     let services = Services(model: take model, tool: take tool, blobs: None)
     let (first_dir, first_server) = mount(tasks, clock, take seeded, take faults)
     let (first, _stop_first, status) = launch(tasks, matrix_settings(scenario, first_dir, clock,
-        random, tasks, net, copy_services(services)))
+        random, tasks, net, telemetry, copy_services(services)))
     let (first_ended, poisoned) = match task.join(take first) {
         Ok(Error(Open(Store(Poisoned(Other(5)))))) => (true, match latest.read(status).phase {
             Ready => true,
@@ -255,7 +255,7 @@ fn matrix_case(clock: Clock, random: Random, tasks: Tasks, net: Net, scenario: M
     std.sim.fs.crash(mut cut, mut cutting)
     let (second_dir, second_server) = mount(tasks, clock, take cut, std.sim.world.plan(0u64))
     let (second, _stop_second, _) = launch(tasks, matrix_settings(scenario, second_dir, clock,
-        random, tasks, net, copy_services(services)))
+        random, tasks, net, telemetry, copy_services(services)))
     let second_ended = match task.join(take second) {
         Ok(Ok(Stopped(_))) => true,
         _ => false
@@ -333,6 +333,7 @@ type MatrixJob: send {
     random: Random,
     tasks: Tasks,
     net: Net,
+    telemetry: Telemetry,
     scenario: MatrixScenario,
     site: u64
 }
@@ -344,15 +345,16 @@ const MATRIX_CASE_BYTES: u64 = 134217728u64
 // (Hirsel docs/spec/provider-operations.md, Cell lifetime). Each case of the sweep runs
 // in its own task, so its four mounts return to the test's root when the case ends.
 fn matrix_job(take job: MatrixJob) -> Cut waits {
-    matrix_case(job.clock, job.random, job.tasks, job.net, job.scenario, job.site, job.site + 1u64)
+    matrix_case(job.clock, job.random, job.tasks, job.net, job.telemetry, job.scenario, job.site,
+        job.site + 1u64)
 }
 
-fn check_matrix(clock: Clock, random: Random, tasks: Tasks, net: Net, scenario: MatrixScenario) ->
-    () waits {
+fn check_matrix(clock: Clock, random: Random, tasks: Tasks, net: Net, telemetry: Telemetry,
+    scenario: MatrixScenario) -> () waits {
     let mut site = 0u64
     let mut poisoned = 0u64
     loop {
-        let job = MatrixJob(clock, random, tasks, net, scenario, site)
+        let job = MatrixJob(clock, random, tasks, net, telemetry, scenario, site)
         let cut = result.unwrap(task.join(task.spawn(tasks, bytes MATRIX_CASE_BYTES, take job,
             matrix_job)))
         match cut {
@@ -382,8 +384,8 @@ fn check_matrix(clock: Clock, random: Random, tasks: Tasks, net: Net, scenario: 
 }
 
 @test
-fn test_crash_matrix(clock: Clock, random: Random, tasks: Tasks, net: Net, seed_grant: Env) ->
-    Result[(), ()] waits {
+fn test_crash_matrix(clock: Clock, random: Random, tasks: Tasks, net: Net, telemetry: Telemetry,
+    seed_grant: Env) -> Result[(), ()] waits {
     if let Some(seed) = std.sim.world.test_seed(seed_grant) {
         // The ordinary law sweeps every site. A campaign seed samples a
         // scenario, EIO site and crash image, with a reached site required.
@@ -395,18 +397,18 @@ fn test_crash_matrix(clock: Clock, random: Random, tasks: Tasks, net: Net, seed_
         }
         let site = std.sim.world.pick(mut plan, 256u64)
         let cut_seed = std.sim.world.pick(mut plan, 0xffffffffffffffffu64)
-        match matrix_case(clock, random, tasks, net, scenario, site, cut_seed) {
+        match matrix_case(clock, random, tasks, net, telemetry, scenario, site, cut_seed) {
             Reached(true, _) => return Ok(()),
             Reached(false, _) => return Error(()),
             Beyond => (),
         }
-        match matrix_case(clock, random, tasks, net, scenario, site % 20u64, cut_seed) {
+        match matrix_case(clock, random, tasks, net, telemetry, scenario, site % 20u64, cut_seed) {
             Reached(true, _) => return Ok(()),
             _ => return Error(()),
         }
     }
-    check_matrix(clock, random, tasks, net, ToolAndAnswer)
-    check_matrix(clock, random, tasks, net, ApprovalAndPark)
+    check_matrix(clock, random, tasks, net, telemetry, ToolAndAnswer)
+    check_matrix(clock, random, tasks, net, telemetry, ApprovalAndPark)
     Ok(())
 }
 
@@ -526,8 +528,8 @@ type Raced {
     said: String
 }
 
-fn race_case(parent: Dir, clock: Clock, random: Random, tasks: Tasks, net: Net, late: Late) ->
-    Raced waits {
+fn race_case(parent: Dir, clock: Clock, random: Random, tasks: Tasks, net: Net,
+    telemetry: Telemetry, late: Late) -> Raced waits {
     let mut name = string.with_capacity(32u64)
     let dir = result.unwrap(host.mkdtemp(parent, mut name))
     seed_with(dir, clock, random, tasks, race_agent(), result.unwrap(race_wired()))
@@ -549,7 +551,7 @@ fn race_case(parent: Dir, clock: Clock, random: Random, tasks: Tasks, net: Net, 
         hold_ms: tool_hold), late_tool_service)
     let services = Services(model: take model, tool: take tool, blobs: None)
     let config = settings_of(code.describe(race_place), lash.entries(result.unwrap(race_wired())),
-        dir, clock, random, tasks, net, copy_services(services), Some(IDLE_MS))
+        dir, clock, random, tasks, net, telemetry, copy_services(services), Some(IDLE_MS))
     let (life, _stop, _) = launch(tasks, take config)
     let ended = task.join(take life)
     if let Ok(Ok(Stopped(_))) = ended {} else {
@@ -741,8 +743,8 @@ fn cancel_model_race(parent: Dir, clock: Clock, random: Random, tasks: Tasks, ca
     let r: std.codec.Codec[lash.Filed] = std.codec.of()
     let key = result.unwrap(runner.attempt_key(code.describe(settle), c, r))
     let mut raw: Bytes = list.new()
-    result.unwrap(std.codec.encode(c, lash.Settle(key: id, receipt: Some(Model(scripted_answer(
-        true)))), mut raw))
+    result.unwrap(std.codec.encode(c, mut raw, lash.Settle(key: id, receipt: Some(Model(
+        scripted_answer(true))))))
     let reply = runner.apply_attempt(mut db, reg, h, h.triggers, who, dispatched.value, key, raw)
     let fenced = match take reply {
         Ok(Committed(done)) if !cancel_first => {
@@ -796,9 +798,9 @@ fn cancel_model_race(parent: Dir, clock: Clock, random: Random, tasks: Tasks, ca
 //   changes nothing: the tool's "1" is Returned and the run is the plain one.
 // Oracle: the services' own counts and the outcomes and spend derived by
 // hand from the script (10+5 tokens per answer).
-pub fn law_deadline_races(parent: Dir, clock: Clock, random: Random, tasks: Tasks, net: Net) ->
-    u64 waits {
-    let a = race_case(parent, clock, random, tasks, net, LateModel)
+pub fn law_deadline_races(parent: Dir, clock: Clock, random: Random, tasks: Tasks, net: Net,
+    telemetry: Telemetry) -> u64 waits {
+    let a = race_case(parent, clock, random, tasks, net, telemetry, LateModel)
     let model_late = a.asked == 1u64 && a.ran == 0u64 && a.next_pos == 2u64 && spent_as(a, 0u64,
         4096u64) && match a.finish {
         Some(Stopped(why)) => why == "model call in doubt",
@@ -807,7 +809,7 @@ pub fn law_deadline_races(parent: Dir, clock: Clock, random: Random, tasks: Task
     if !model_late {
         return 1u64
     }
-    let b = race_case(parent, clock, random, tasks, net, LateTool)
+    let b = race_case(parent, clock, random, tasks, net, telemetry, LateTool)
     let tool_late = b.asked == 2u64 && b.ran == 1u64 && b.next_pos == 5u64 && spent_as(b, 30u64,
         0u64) && b.said == "done" && match b.result {
         Some(InDoubt) => true,
@@ -819,7 +821,7 @@ pub fn law_deadline_races(parent: Dir, clock: Clock, random: Random, tasks: Task
     if !tool_late {
         return 2u64
     }
-    let c = race_case(parent, clock, random, tasks, net, SlowTool)
+    let c = race_case(parent, clock, random, tasks, net, telemetry, SlowTool)
     let prompt = c.asked == 2u64 && c.ran == 1u64 && c.next_pos == 5u64 && spent_as(c, 30u64,
         0u64) && c.said == "done" && match c.result {
         Some(Returned(Inline(out))) => out == string.into_bytes("1"),
@@ -856,10 +858,10 @@ pub fn law_deadline_races(parent: Dir, clock: Clock, random: Random, tasks: Task
 }
 
 @test
-fn test_deadline_races(parent: Dir, clock: Clock, random: Random, tasks: Tasks, net: Net) -> Result[
-    (), u64] waits {
+fn test_deadline_races(parent: Dir, clock: Clock, random: Random, tasks: Tasks, net: Net,
+    telemetry: Telemetry) -> Result[(), u64] waits {
     // The law answers the first case that broke, or 0.
-    let bad = law_deadline_races(parent, clock, random, tasks, net)
+    let bad = law_deadline_races(parent, clock, random, tasks, net, telemetry)
     if bad == 0u64 {
         Ok(())
     } else {

@@ -137,7 +137,8 @@ fn anthropic_body(w: std.json.Writer, mut out: String, mut items: std.json.Items
     std.json.write_bool(w, mut out, req.stream)
     let cache = m.cache_control == Ephemeral
     if list.len(req.system) > 0u64 {
-        let prompt = string.join(req.system, "\n\n")
+        let mut prompt = string.new()
+        string.join(mut prompt, req.system, "\n\n")
         if cache {
             std.json.write_member(w, mut out, mut items, "system")
             std.json.array(w, mut out, items.depth, fn(sw, mut system_out, mut blocks) {
@@ -307,7 +308,9 @@ fn openai_body(w: std.json.Writer, mut out: String, mut items: std.json.Items, m
     std.json.write_member(w, mut out, mut items, "messages")
     std.json.array(w, mut out, items.depth, fn(mw, mut messages_out, mut msgs) {
         if list.len(req.system) > 0u64 {
-            role_message(mw, mut messages_out, mut msgs, "system", string.join(req.system, "\n\n"))
+            let mut prompt = string.new()
+            string.join(mut prompt, req.system, "\n\n")
+            role_message(mw, mut messages_out, mut msgs, "system", take prompt)
         }
         for e in req.messages {
             match e {

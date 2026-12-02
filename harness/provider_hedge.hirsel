@@ -5,8 +5,11 @@ const TTFT_WINDOW: u64 = 64u64
 
 const REQUESTS_PER_HEDGE: u64 = 10u64
 
-type HistoryMessage: send = Threshold(Sender[Option[u64]]) | Sent | Claim(Sender[bool]) | Sample(
-    u64)
+type HistoryMessage: send =
+    Threshold(Sender[Option[u64]])
+    | Sent
+    | Claim(Sender[bool])
+    | Sample(u64)
 
 pub opaque type Worker: send {
     tasks: Tasks,

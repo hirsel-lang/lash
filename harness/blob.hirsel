@@ -116,7 +116,7 @@ pub type Worked: codec + send = Sent | Doubted | Skipped | Lost
 fn encoded[A: codec](a: A) -> Option[Bytes] {
     let codec: std.codec.Codec[A] = std.codec.of()
     let mut raw: Bytes = list.new()
-    match std.codec.encode(codec, a, mut raw) {
+    match std.codec.encode(codec, mut raw, a) {
         Ok(_) => Some(take raw),
         Error(_) => None
     }

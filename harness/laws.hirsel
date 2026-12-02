@@ -134,7 +134,8 @@ fn bind_grants(s: Services, h: lash.Handles, _bind: ()) -> Result[Grants, Capaci
 }
 
 // The ingress binding over this place's G (RUNNER-SPEC v2.70); it reads nothing from G.
-fn bound_caller(_g: Grants, credential: Bytes) -> Result[runner.BoundCaller, runner.BindRefusal] {
+fn bound_caller(_g: Grants, credential: Bytes) -> Result[runner.BindAnswer[runner.BoundCaller],
+    runner.BindRefusal] {
     lash.gateway.local_caller((), credential)
 }
 
@@ -292,8 +293,8 @@ fn says_done(e: Option[lash.Entry]) -> bool {
 // stops the place; law M1 cuts the image at this boundary and every other.
 // Oracle: the services' own counts (tool 1, model 2: one per round) and the
 // transcript and spend derived by hand from the script.
-pub fn law_once_tool_crash(parent: Dir, clock: Clock, random: Random, tasks: Tasks, net: Net) ->
-    bool waits {
+pub fn law_once_tool_crash(parent: Dir, clock: Clock, random: Random, tasks: Tasks, net: Net,
+    telemetry: Telemetry) -> bool waits {
     let mut name = string.with_capacity(32u64)
     let dir = result.unwrap(host.mkdtemp(parent, mut name))
     seed_session(dir, clock, random, tasks)
@@ -304,7 +305,7 @@ pub fn law_once_tool_crash(parent: Dir, clock: Clock, random: Random, tasks: Tas
     let tools = task.spawn(tasks, bytes 65536u64, ToolSeed(inbox: take tool_in, seen: take seen,
         hold: 1u64), tool_service)
     let services = Services(model: take model, tool: take tool, blobs: None)
-    let (first, stop_first, _) = launch(tasks, settings(dir, clock, random, tasks, net,
+    let (first, stop_first, _) = launch(tasks, settings(dir, clock, random, tasks, net, telemetry,
         copy_services(services), None))
     if let Error(_) = channel.receive(saw) {
         fail("crash: the tool was never called")
@@ -316,7 +317,7 @@ pub fn law_once_tool_crash(parent: Dir, clock: Clock, random: Random, tasks: Tas
         _ => false
     }
     let (second, _stop_second, _) = launch(tasks, settings(dir, clock, random, tasks, net,
-        copy_services(services), Some(IDLE_MS)))
+        telemetry, copy_services(services), Some(IDLE_MS)))
     let second_join = task.join(take second)
     let second_ended = match second_join {
         Ok(Ok(Stopped(_))) => true,
@@ -360,9 +361,9 @@ pub fn law_once_tool_crash(parent: Dir, clock: Clock, random: Random, tasks: Tas
 }
 
 @test
-fn test_once_tool_crash(parent: Dir, clock: Clock, random: Random, tasks: Tasks, net: Net) ->
-    Result[(), ()] waits {
-    if law_once_tool_crash(parent, clock, random, tasks, net) {
+fn test_once_tool_crash(parent: Dir, clock: Clock, random: Random, tasks: Tasks, net: Net,
+    telemetry: Telemetry) -> Result[(), ()] waits {
+    if law_once_tool_crash(parent, clock, random, tasks, net, telemetry) {
         Ok(())
     } else {
         Error(())
@@ -378,7 +379,7 @@ fn history(dir: Dir, clock: Clock, random: Random, tasks: Tasks, n: u64) -> stor
         call_env) -> Result[(), lash.Refused] {
         lash.open_session(mut tx, call_env.1, "scripted", All)?
         for p in 0u64 .. call_env.0 {
-            match store.put(mut tx, call_env.1 .entries, p, User(string.repeat("x", 200u64))) {
+            match store.put(mut tx, call_env.1 .entries, p, User(repeated_text("x", 200u64))) {
                 Ok(()) => (),
                 Error(_) => return Error(Storage)
             }
@@ -456,9 +457,9 @@ pub fn law_round_bytes_bounded(parent: Dir, clock: Clock, random: Random, tasks:
 
 @test
 fn test_round_bytes_bounded(parent: Dir, clock: Clock, random: Random, tasks: Tasks, net: Net,
-    seed_grant: Env) -> Result[(), ()] waits {
+    telemetry: Telemetry, seed_grant: Env) -> Result[(), ()] waits {
     if law_round_bytes_bounded(parent, clock, random, tasks) && law_blob_results(parent, clock,
-        random, tasks, net, std.sim.world.test_seed(seed_grant)) {
+        random, tasks, net, telemetry, std.sim.world.test_seed(seed_grant)) {
         Ok(())
     } else {
         Error(())
@@ -516,7 +517,7 @@ fn logged(dir: Dir, clock: Clock, random: Random, tasks: Tasks, log: List[lash.E
 fn bytes_of[A: codec](a: A) -> Bytes {
     let codec: std.codec.Codec[A] = std.codec.of()
     let mut raw: Bytes = list.new()
-    result.unwrap(std.codec.encode(codec, a, mut raw))
+    result.unwrap(std.codec.encode(codec, mut raw, a))
     take raw
 }
 
@@ -1445,7 +1446,7 @@ fn park(mut tx: store.Tx, h: lash.Handles, app: (), inv: lash.Invoke) -> Result[
         Ok(Some(Status(n))) => string.byte_len(n),
         _ => 0u64
     }
-    let Ok(()) = store.put(mut tx, h.views, 4000u64, Status(string.repeat("x", runs + 1u64))) else {
+    let Ok(()) = store.put(mut tx, h.views, 4000u64, Status(repeated_text("x", runs + 1u64))) else {
         return Error(Unavailable)
     }
     Ok(Later)
@@ -1556,7 +1557,7 @@ fn matrix_reaction(mut tx: store.Tx, h: lash.Handles, app: (), at: u64, e: lash.
         Some(Status(text)) => string.byte_len(text),
         _ => 0u64,
     }
-    store.put(mut tx, h.views, 1000u64, Status(string.repeat("x", seen + 1u64))) ?=> |_| Unavailable
+    store.put(mut tx, h.views, 1000u64, Status(repeated_text("x", seen + 1u64))) ?=> |_| Unavailable
     Ok(())
 }
 
@@ -1649,14 +1650,15 @@ fn matrix_place(mut r: runner.Registry[Grants, lash.Handles]) -> Result[(), runn
 }
 
 fn matrix_settings(scenario: MatrixScenario, dir: Dir, clock: Clock, random: Random, tasks: Tasks,
-    net: Net, take s: Services) -> runner.PlaceConfig[Grants, lash.Handles, Services] {
+    net: Net, telemetry: Telemetry, take s: Services) -> runner.PlaceConfig[Grants, lash.Handles,
+    Services] {
     if scenario == ToolAndAnswer {
-        return settings(dir, clock, random, tasks, net, take s, Some(MATRIX_IDLE_MS))
+        return settings(dir, clock, random, tasks, net, telemetry, take s, Some(MATRIX_IDLE_MS))
     }
     let mut allowed = lash.entries(result.unwrap(matrix_wired()))
     let _ = result.unwrap(add_matrix_action(mut allowed))
-    settings_of(code.describe(matrix_place), take allowed, dir, clock, random, tasks, net, take s,
-        Some(MATRIX_IDLE_MS))
+    settings_of(code.describe(matrix_place), take allowed, dir, clock, random, tasks, net,
+        telemetry, take s, Some(MATRIX_IDLE_MS))
 }
 
 type MatrixModel: send {
@@ -1770,7 +1772,7 @@ fn blob_credentials() -> std.cred.Credentials {
 }
 
 fn blob_fixture(tasks: Tasks, clock: Clock, random: Random, capacity: u64, seed: u64) -> (
-    BlobFixture, Task[std.sim.s3.Report]) {
+    BlobFixture, Task[std.sim.s3.Report]) waits {
     let address = std.net.localhost(8080u16)
     let mut network = std.sim.net.new(std.sim.net.defaults())
     let mut ips: List[Ip] = list.new()
@@ -1839,9 +1841,10 @@ fn blob_place(mut r: runner.Registry[Grants, lash.Handles]) -> Result[(), runner
 }
 
 fn blob_settings(dir: Dir, clock: Clock, random: Random, tasks: Tasks, net: Net,
-    take services: Services) -> runner.PlaceConfig[Grants, lash.Handles, Services] {
+    telemetry: Telemetry, take services: Services) -> runner.PlaceConfig[Grants, lash.Handles,
+    Services] {
     settings_of(code.describe(blob_place), lash.entries(result.unwrap(wired())), dir, clock, random,
-        tasks, net, take services, Some(IDLE_MS))
+        tasks, net, telemetry, take services, Some(IDLE_MS))
 }
 
 type FirstBlobLife: send {
@@ -1965,4 +1968,10 @@ fn saved_blob(report: std.sim.s3.Report, writes: u64) -> bool {
         return report.writes == writes && saved.data == blob_bytes(BLOB_SIZE)
     }
     false
+}
+
+fn repeated_text(s: String, n: u64) -> String {
+    let mut out = string.new()
+    string.push_repeat(mut out, s, n)
+    take out
 }

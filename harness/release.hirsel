@@ -193,8 +193,8 @@ fn tree_of(tx: store.Tx, t: Tables) -> Result[(Bytes, u64), store.Error] {
 
 fn hash_file(mut hash: std.sha256.Sha256, path: String, text: String) {
     let mut raw: Bytes = list.new()
-    std.codec.encode_key(std.codec.key_string(), path, mut raw)
-    std.codec.encode_key(std.codec.key_string(), text, mut raw)
+    std.codec.encode_key(std.codec.key_string(), mut raw, path)
+    std.codec.encode_key(std.codec.key_string(), mut raw, text)
     std.sha256.add(mut hash, raw, 0u64, list.len(raw))
 }
 
@@ -209,10 +209,10 @@ fn tree_hash(take hash: std.sha256.Sha256) -> Bytes {
 
 fn call_id(key: lash.EffectKey) -> Bytes {
     let mut out: Bytes = list.new()
-    std.codec.encode_key(std.codec.key_u64(), key.run, mut out)
-    std.codec.encode_key(std.codec.key_u64(), key.round, mut out)
-    std.codec.encode_key(std.codec.key_u8(), key.kind, mut out)
-    std.codec.encode_key(std.codec.key_u64(), key.ordinal, mut out)
+    std.codec.encode_key(std.codec.key_u64(), mut out, key.run)
+    std.codec.encode_key(std.codec.key_u64(), mut out, key.round)
+    std.codec.encode_key(std.codec.key_u8(), mut out, key.kind)
+    std.codec.encode_key(std.codec.key_u64(), mut out, key.ordinal)
     take out
 }
 

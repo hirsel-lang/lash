@@ -52,7 +52,12 @@ fn reader_key(caller: store.Caller) -> Result[Bytes, Capacity] {
 // is rows from `page_from(before, n)` up to `before`: a reader pins `before` at its
 // oldest held row, so later appends never move a page. Rows are sparse, so a page can be
 // short or empty before the first row; a reader stops when `page_from` reaches 1.
-pub type Window: codec + send = Status | Tail(u64) | From(u64) | Page(u64, u64) | Transcript
+pub type Window: codec + send =
+    Status
+    | Tail(u64)
+    | From(u64)
+    | Page(u64, u64)
+    | Transcript
     | PendingTurn
 
 pub fn page_from(before: u64, lines: u64) -> u64 {

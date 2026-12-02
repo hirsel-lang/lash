@@ -13,28 +13,30 @@ fn live(take life: Life) -> Result[runner.Ended, runner.StartError] waits {
 type Registered = StaticFn[fn(mut runner.Registry[Grants, lash.Handles]) -> Result[(),
     runner.RegisterError]]
 
-fn settings(dir: Dir, clock: Clock, random: Random, tasks: Tasks, net: Net, take s: Services,
-    idle: Option[u64]) -> runner.PlaceConfig[Grants, lash.Handles, Services] {
+fn settings(dir: Dir, clock: Clock, random: Random, tasks: Tasks, net: Net, telemetry: Telemetry,
+    take s: Services, idle: Option[u64]) -> runner.PlaceConfig[Grants, lash.Handles, Services] {
     settings_of(code.describe(place), lash.entries(result.unwrap(wired())), dir, clock, random,
-        tasks, net, take s, idle)
+        tasks, net, telemetry, take s, idle)
 }
 
 fn settings_of(registered: Registered, take allowed: runner.triggers.Entries, dir: Dir,
-    clock: Clock, random: Random, tasks: Tasks, net: Net, take s: Services, idle: Option[u64]) ->
-    runner.PlaceConfig[Grants, lash.Handles, Services] {
-    place_settings(registered, take allowed, dir, clock, random, tasks, net, take s, idle, false)
+    clock: Clock, random: Random, tasks: Tasks, net: Net, telemetry: Telemetry, take s: Services,
+    idle: Option[u64]) -> runner.PlaceConfig[Grants, lash.Handles, Services] {
+    place_settings(registered, take allowed, dir, clock, random, tasks, net, telemetry, take s,
+        idle, false)
 }
 
 // `settings_of` with the loopback credential binding and the bind mint it needs.
 fn wired_settings_of(registered: Registered, take allowed: runner.triggers.Entries, dir: Dir,
-    clock: Clock, random: Random, tasks: Tasks, net: Net, take s: Services, idle: Option[u64]) ->
-    runner.PlaceConfig[Grants, lash.Handles, Services] {
-    place_settings(registered, take allowed, dir, clock, random, tasks, net, take s, idle, true)
+    clock: Clock, random: Random, tasks: Tasks, net: Net, telemetry: Telemetry, take s: Services,
+    idle: Option[u64]) -> runner.PlaceConfig[Grants, lash.Handles, Services] {
+    place_settings(registered, take allowed, dir, clock, random, tasks, net, telemetry, take s,
+        idle, true)
 }
 
 fn place_settings(registered: Registered, take allowed: runner.triggers.Entries, dir: Dir,
-    clock: Clock, random: Random, tasks: Tasks, net: Net, take s: Services, idle: Option[u64],
-    ingress: bool) -> runner.PlaceConfig[Grants, lash.Handles, Services] {
+    clock: Clock, random: Random, tasks: Tasks, net: Net, telemetry: Telemetry, take s: Services,
+    idle: Option[u64], ingress: bool) -> runner.PlaceConfig[Grants, lash.Handles, Services] {
     let config = runner.TriggerConfig(entries: take allowed, author: store.Caller(issuer: 0u8,
         subject: list.new()))
     let (binding, bind_mint) = if ingress {
@@ -52,10 +54,10 @@ fn place_settings(registered: Registered, take allowed: runner.triggers.Entries,
     let mut sizes = runner.triggers.law_options().settings
     sizes.checkpoint_bytes = Some(4194304u64)
     runner.PlaceConfig(startup: None, backing: runner.disk_backing(dir), sizes: take sizes,
-        selection: Reopen, place: registered, n_place: PLACE_BYTES, on_migrate: None,
-        schema: code.describe(lash.declare_tables), session: wire, max_sessions: 1u64,
-        proxies: list.new(), publisher_bytes: Some(PLACE_BYTES), listen: Tcp(std.net.localhost(
-        0u16)), net: net, tasks: tasks, clock: clock, random: random, stop: runner.Stop(
+        selection: Reopen, place: registered, n_place: PLACE_BYTES, schema: code.describe(
+        lash.declare_tables), session: wire, max_sessions: 1u64, proxies: list.new(),
+        publisher_bytes: Some(PLACE_BYTES), listen: Network(std.net.localhost(0u16)), net: net,
+        tasks: tasks, clock: clock, random: random, telemetry: telemetry, stop: runner.Stop(
         lag_ms: 0u64, grace_ms: 200u64), wire: take binding, grants: Some(take config_grants),
-        triggers: Some(take config), idle: idle)
+        triggers: Some(take config), idle: idle, http: None, members: None)
 }

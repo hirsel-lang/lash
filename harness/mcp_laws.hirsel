@@ -310,12 +310,11 @@ fn mcp_status(at: Addr, credential: Bytes, clock: Clock, random: Random, tasks: 
 // status, then send exactly 100 KiB of text and recover the stored result.
 @test
 fn test_mcp_working_and_blob(parent: Dir, clock: Clock, random: Random, tasks: Tasks, network: Net,
-    seed_grant: Env) -> Result[(), u64] waits {
+    telemetry: Telemetry, seed_grant: Env) -> Result[(), u64] waits {
     let mut name = string.with_capacity(32u64)
     let dir = result.unwrap(host.mkdtemp(parent, mut name))
     let credential = lash.gateway.local_credential(random)
-    seed_mcp_blob(dir, clock, random, tasks, result.unwrap(lash.gateway.local_caller((),
-        credential)).caller)
+    seed_mcp_blob(dir, clock, random, tasks, result.unwrap(lash.gateway.local_identity(credential)))
     let (take input, at) = result.unwrap(host.listen(network, std.net.localhost(0u16), 1u16))
     let mut listener = take input
     let seed = match std.sim.world.test_seed(seed_grant) {
@@ -336,7 +335,7 @@ fn test_mcp_working_and_blob(parent: Dir, clock: Clock, random: Random, tasks: T
         fixture)))
     let w = result.unwrap(mcp_blob_wiring())
     let config = wired_settings_of(code.describe(mcp_blob_place), lash.entries(w), dir, clock,
-        random, tasks, network, take services, Some(IDLE_MS))
+        random, tasks, network, telemetry, take services, Some(IDLE_MS))
     let socket: std.wsock.Config = clone(runner.wire_defaults(65536u64,
         std.http_origin.native_origin()).socket)
     let (running, _stop, status) = launch(tasks, take config)
@@ -452,7 +451,7 @@ fn admission_entry(read_handle: store.Reader, snap: store.Snapshot, h: lash.Hand
 fn admission_bytes(entry: lash.Entry) -> Bytes {
     let codec: std.codec.Codec[lash.Entry] = std.codec.of()
     let mut raw: Bytes = list.new()
-    result.unwrap(std.codec.encode(codec, entry, mut raw))
+    result.unwrap(std.codec.encode(codec, mut raw, entry))
     take raw
 }
 
@@ -570,7 +569,7 @@ fn competing_settle(ctx: runner.TriggerContext, key: lash.EffectKey) -> bool wai
         return false
     }
     let mut input: Bytes = list.new()
-    if let Error(_) = std.codec.encode(arg, other_receipt(key), mut input) {
+    if let Error(_) = std.codec.encode(arg, mut input, other_receipt(key)) {
         return false
     }
     let Ok(Returned(raw)) = runner.trigger_call(ctx, take entry, take input) else {
@@ -651,7 +650,7 @@ fn reconcile_place(mut r: runner.Registry[Grants, lash.Handles]) -> Result[(),
 
 @test
 fn test_wave2_catalog_reconcile_outside_crash(parent: Dir, clock: Clock, random: Random,
-    tasks: Tasks, net: Net, seed_grant: Env) -> Result[(), u64] waits {
+    tasks: Tasks, net: Net, telemetry: Telemetry, seed_grant: Env) -> Result[(), u64] waits {
     let seed = std.sim.world.test_seed(seed_grant)
     let (dir, take first_disk, take name): (Dir, Option[Task[(std.sim.fs.Fs, std.sim.world.Plan)]],
         Option[String]) = match seed {
@@ -675,7 +674,7 @@ fn test_wave2_catalog_reconcile_outside_crash(parent: Dir, clock: Clock, random:
         hold: 3u64), tool_service)
     let services = Services(model: take model, tool: take tool, blobs: None)
     let (first, stop, _) = launch(tasks, settings_of(code.describe(reconcile_place), lash.entries(
-        w), dir, clock, random, tasks, net, copy_services(services), None))
+        w), dir, clock, random, tasks, net, telemetry, copy_services(services), None))
     for _ in 0u64 .. 3u64 {
         result.unwrap(channel.receive(saw))
     }
@@ -694,7 +693,7 @@ fn test_wave2_catalog_reconcile_outside_crash(parent: Dir, clock: Clock, random:
         },
     }
     let (second, _stop, _) = launch(tasks, settings_of(code.describe(reconcile_place), lash.entries(
-        w), reopened, clock, random, tasks, net, copy_services(services), Some(IDLE_MS)))
+        w), reopened, clock, random, tasks, net, telemetry, copy_services(services), Some(IDLE_MS)))
     let _ = result.unwrap(result.unwrap(task.join(take second)))
     let asked = model_asked(services)
     let dispatched = tool_ran(services)

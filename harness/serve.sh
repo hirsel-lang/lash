@@ -37,7 +37,7 @@ work=$(mktemp -d)
 trap 'rm -rf -- "$work"' EXIT
 mkdir "$work/data"
 "${HIRSEL:-hirsel}" build "$here/serve" --dir "$work/data" \
-    --grant Stdin --grant Stdout --grant Clock --grant Random --grant Tasks --grant "Net=$net" \
+    --grant Stdin --grant Stdout --grant Clock --grant Random --grant Tasks --grant Telemetry --grant "Net=$net" \
     "${entry[@]}" -o "$work/gateway"
 
 case "$mode" in

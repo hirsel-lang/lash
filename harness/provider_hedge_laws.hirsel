@@ -207,7 +207,7 @@ fn seed_hedge(dir: Dir, clock: Clock, random: Random, tasks: Tasks, enabled: boo
 }
 
 fn law_hedge_charge(parent: Dir, clock: Clock, random: Random, tasks: Tasks, net: Net,
-    enabled: bool, seed: u64) -> Result[(), u64] waits {
+    telemetry: Telemetry, enabled: bool, seed: u64) -> Result[(), u64] waits {
     let mut name = string.with_capacity(32u64)
     let dir = result.unwrap(host.mkdtemp(parent, mut name))
     seed_hedge(dir, clock, random, tasks, enabled)
@@ -235,12 +235,12 @@ fn law_hedge_charge(parent: Dir, clock: Clock, random: Random, tasks: Tasks, net
     sizes.checkpoint_bytes = Some(4194304u64)
     let settings: runner.PlaceConfig[HedgeGrants, lash.Handles, HedgeServices] = runner.PlaceConfig(
         startup: None, backing: runner.disk_backing(dir), sizes: take sizes, selection: Reopen,
-        place: code.describe(hedge_place), n_place: HEDGE_ENTRY_BYTES, on_migrate: None,
-        schema: code.describe(lash.declare_tables), session: take session, max_sessions: 1u64,
-        proxies: list.new(), publisher_bytes: Some(HEDGE_ENTRY_BYTES), listen: Tcp(loopback),
-        net: net, tasks: tasks, clock: clock, random: random, stop: runner.Stop(lag_ms: 0u64,
+        place: code.describe(hedge_place), n_place: HEDGE_ENTRY_BYTES, schema: code.describe(
+        lash.declare_tables), session: take session, max_sessions: 1u64, proxies: list.new(),
+        publisher_bytes: Some(HEDGE_ENTRY_BYTES), listen: Network(loopback), net: net, tasks: tasks,
+        clock: clock, random: random, telemetry: telemetry, stop: runner.Stop(lag_ms: 0u64,
         grace_ms: 200u64), wire: None, grants: Some(take config_grants), triggers: Some(
-        take config), idle: Some(300u64))
+        take config), idle: Some(300u64), http: None, members: None)
     let (stop, from): (Sender[()], Receiver[()]) = channel.new(1u64)
     let status = result.unwrap(runner.status_root())
     let ended = runner.operate(take settings, take from, latest.handle(status), None)
@@ -324,13 +324,13 @@ fn law_hedge_charge(parent: Dir, clock: Clock, random: Random, tasks: Tasks, net
 
 @test
 fn test_warm_and_hedge(parent: Dir, clock: Clock, random: Random, tasks: Tasks, net: Net,
-    seed_grant: Env) -> Result[(), u64] waits {
+    telemetry: Telemetry, seed_grant: Env) -> Result[(), u64] waits {
     let seed = std.sim.world.test_seed(seed_grant)
     let wire_seed = match seed {
         Some(n) => n,
         None => 0u64
     }
     law_warm_bounds(tasks, random, seed)?
-    law_hedge_charge(parent, clock, random, tasks, net, true, wire_seed)?
-    law_hedge_charge(parent, clock, random, tasks, net, false, wire_seed)
+    law_hedge_charge(parent, clock, random, tasks, net, telemetry, true, wire_seed)?
+    law_hedge_charge(parent, clock, random, tasks, net, telemetry, false, wire_seed)
 }

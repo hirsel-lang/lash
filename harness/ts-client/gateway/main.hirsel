@@ -14,9 +14,9 @@ fn scripted_entries(mut r: runner.Registry[notes.main.Grants, notes.main.Handles
 fn scripted_place(take supplied: platform.local.Supplied, s: notes.main.Services) -> Result[
     runner.PlaceConfig[notes.main.Grants, notes.main.Handles, notes.main.Services], Capacity] {
     let mut config = notes.main.wired_settings(runner.memory_backing(), supplied.clock,
-        supplied.random, supplied.tasks, supplied.net, notes.main.Services(helper: conn.client(
-        s.helper), clock: s.clock, live: None, stream: notes.main.copy_stream(s.stream,
-        supplied.name)))
+        supplied.random, supplied.tasks, supplied.net, supplied.telemetry, notes.main.Services(
+        helper: conn.client(s.helper), clock: s.clock, live: None, stream: notes.main.copy_stream(
+        s.stream, supplied.name)))
     config.place = code.describe(scripted_entries)
     Ok(take config)
 }
@@ -84,7 +84,8 @@ fn scripted_controls(input: Stdin, out: Stdout, data: Dir, d: lash.gateway.Door,
             notes.main.emit(out, "control-error ", "invalid command")
             continue
         }
-        let Some(credential) = std.base64.decode(clone(string.as_bytes(control.credential))) else {
+        let mut credential: Bytes = list.new()
+        if !std.base64.decode(mut credential, string.as_bytes(control.credential)) {
             notes.main.emit(out, "control-error ", "invalid credential")
             continue
         }
@@ -103,7 +104,7 @@ fn scripted_controls(input: Stdin, out: Stdout, data: Dir, d: lash.gateway.Door,
 // Serves the scripted notes agent over HTTP until the fixture input closes. It prints `port N` once
 // it listens, then `down N` each time session 0's place stops.
 pub fn main(out: Stdout, input: Stdin, data: Dir, clock: Clock, random: Random, tasks: Tasks,
-    net: Net) -> Result[(), Exit] waits {
+    net: Net, telemetry: Telemetry) -> Result[(), Exit] waits {
     let mut helper_name = string.with_capacity(32u64)
     let Ok(helper_dir) = host.mkdtemp(data, mut helper_name) else {
         return notes.main.quit(out, "cannot make the helper directory")
@@ -111,8 +112,8 @@ pub fn main(out: Stdout, input: Stdin, data: Dir, clock: Clock, random: Random, 
     let (ask, asks): (Client[notes.main.HelperAsk], Inbox[notes.main.HelperAsk]) = result.unwrap(
         conn.new(1u64, bytes 0u64))
     let helping = task.spawn(tasks, bytes 67108864u64, notes.main.HelperSeed(inbox: take asks,
-        dir: helper_dir, clock: clock, random: random, tasks: tasks, net: net),
-        notes.main.helper_service)
+        dir: helper_dir, clock: clock, random: random, tasks: tasks, net: net,
+        telemetry: telemetry), notes.main.helper_service)
     let hub = lash.preview.start(tasks, 1048576u64, 4096u64)
     let way: lash.gateway.Doorway = lash.gateway.doorway(notes.main.seed_schema)
     let d = lash.gateway.door_of(way)
@@ -121,7 +122,7 @@ pub fn main(out: Stdout, input: Stdin, data: Dir, clock: Clock, random: Random, 
     let config = lash.gateway.GatewayConfig(root: data, options: notes.main.options(),
         factory: scripted_factory(), max_sessions: 2u64, idle_ms: notes.main.IDLE_MS,
         place_bytes: 134217728u64, units: 1u64, tasks: tasks, clock: clock, random: random,
-        net: net, watch: None, seed: take seed)
+        net: net, telemetry: telemetry, watch: None, seed: take seed)
     let Ok(take g) = lash.gateway.gateway(take way, take config) else {
         return notes.main.quit(out, "could not start the gateway")
     }

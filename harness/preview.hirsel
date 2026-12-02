@@ -18,13 +18,22 @@ pub type Draft: codec + send {
     text: String,
 }
 
-type Input: send = Start(String, store.Caller, Key, u64, Inbox[()]) | Delta(String, Key, u64, u64,
-    u64, String) | Attach(String, store.Caller, Receiver[()], Option[runner.client.Signal], Sender[
-    u64]) | Detach(u64) | Revoke(String, store.Caller, Sender[()]) | Read(u64, Sender[Option[
-    Draft]]) | Barrier(Client[()]) | Sweep | Stop
+type Input: send =
+    Start(String, store.Caller, Key, u64, Inbox[()])
+    | Delta(String, Key, u64, u64, u64, String)
+    | Attach(String, store.Caller, Receiver[()], Option[runner.client.Signal], Sender[u64])
+    | Detach(u64)
+    | Revoke(String, store.Caller, Sender[()])
+    | Read(u64, Sender[Option[Draft]])
+    | Barrier(Client[()])
+    | Sweep
+    | Stop
 
-type Production: cross = Begin(String, store.Caller, Key, u64, Client[Client[()]]) | Update(String,
-    Key, u64, u64, u64, String) | Flush(Client[()]) | Prune
+type Production: cross =
+    Begin(String, store.Caller, Key, u64, Client[Client[()]])
+    | Update(String, Key, u64, u64, u64, String)
+    | Flush(Client[()])
+    | Prune
 
 pub opaque type Producer: cross {
     to: Client[Production],

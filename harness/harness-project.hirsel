@@ -35,7 +35,7 @@ pub fn project[G: send, App: inert + send](tx: store.Tx, h: Handles, a: Agent[G,
         let Some(f) = kept(store.fetch(tx, h.frames, s.frame))? else {
             return Error(Malformed("frame"))
         }
-        std.codec.encode_key(std.codec.key_bytes(), string.as_bytes(f.seed), mut messages)
+        std.codec.encode_key(std.codec.key_bytes(), mut messages, string.as_bytes(f.seed))
     }
     let mut p = s.frame
     while p < s.next_pos {
@@ -46,7 +46,7 @@ pub fn project[G: send, App: inert + send](tx: store.Tx, h: Handles, a: Agent[G,
                 let Some(raw) = encoded(entry) else {
                     return Error(Malformed("entry"))
                 }
-                std.codec.encode_key(std.codec.key_bytes(), raw, mut messages)
+                std.codec.encode_key(std.codec.key_bytes(), mut messages, raw)
             },
             None => return Error(Malformed("entry")),
         }

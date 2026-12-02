@@ -32,9 +32,11 @@ pub fn reserved(name: String) -> bool {
 
 pub fn offered_name(server: String, name: String) -> String {
     let mut key: Bytes = list.new()
-    std.codec.encode_key(std.codec.key_string(), server, mut key)
-    std.codec.encode_key(std.codec.key_string(), name, mut key)
-    "mcp__\(std.base64.encode_url(lash.digest(key), false))"
+    std.codec.encode_key(std.codec.key_string(), mut key, server)
+    std.codec.encode_key(std.codec.key_string(), mut key, name)
+    let mut out = string.from("mcp__")
+    std.base64.encode_url(mut out, lash.digest(key), false)
+    take out
 }
 
 pub fn about(remote: Remote) -> View[String] in remote {
@@ -103,7 +105,7 @@ pub fn listing(server: String, pages: List[String]) -> Result[Listing, ()] {
                 string.push(mut description, text)
             }
             let mut fingerprint_bytes: Bytes = list.new()
-            std.codec.encode_key(std.codec.key_string(), server, mut fingerprint_bytes)
+            std.codec.encode_key(std.codec.key_string(), mut fingerprint_bytes, server)
             list.append(mut fingerprint_bytes, string.as_bytes(raw))
             map.insert(mut rows, take key, Remote(server: clone(server), definition: clone(raw),
                 about: take description, input: string.from(mcp.metadata.tool_schema(tool)),

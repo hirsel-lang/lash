@@ -33,7 +33,7 @@ fn http(net: Net, clock: Clock, port: u16, method: String, target: String, take 
 // A browser's headers: its credential.
 fn person(credential: Bytes) -> List[std.http_client.Header] {
     let mut auth = string.from("Bearer ")
-    string.push(mut auth, std.base64.encode_string(credential))
+    std.base64.encode(mut auth, credential)
     let mut out: List[std.http_client.Header] = list.new()
     list.push(mut out, std.http_client.Header(name: "Authorization", value: Public(
         string.into_bytes(take auth))))
@@ -50,9 +50,9 @@ fn law_stream(clock: Clock, n: u64) -> store.StreamId {
 fn posting(credential: Bytes, s: store.StreamId, p: u64) -> List[std.http_client.Header] {
     let mut key = string.from("\"")
     let mut name: Bytes = list.new()
-    std.codec.encode_key(std.codec.key_u64(), s.t, mut name)
-    std.codec.encode_key(std.codec.key_u64(), s.n, mut name)
-    string.push(mut key, std.hex.encode(name))
+    std.codec.encode_key(std.codec.key_u64(), mut name, s.t)
+    std.codec.encode_key(std.codec.key_u64(), mut name, s.n)
+    std.hex.encode(mut key, name)
     string.push(mut key, ".")
     string.push_u64(mut key, p)
     string.push(mut key, "\"")
@@ -64,7 +64,10 @@ fn posting(credential: Bytes, s: store.StreamId, p: u64) -> List[std.http_client
 
 fn json[V: codec](v: V) -> Bytes {
     let format: std.json.Format[V] = result.unwrap(std.json.interop())
-    string.into_bytes(result.unwrap(std.json.to_string(format, v)))
+    let mut text = string.new()
+    let mut scratch: Bytes = list.new()
+    result.unwrap(std.json.push_typed(mut text, format, v, mut scratch))
+    string.into_bytes(take text)
 }
 
 // Reads the stream until a row shows status `until`, folding each event into `rows` by
@@ -181,8 +184,8 @@ fn down_within(door: lash.gateway.Door, id: u64, clock: Clock) -> Option[
 // stop in a quiet second (more than three idle times). With fork, the run is then forked
 // and the fork's history read (fork_history). The answer is the first check that failed,
 // or 0.
-fn tool_stream(parent: Dir, clock: Clock, random: Random, tasks: Tasks, net: Net, enabled: bool,
-    fork: bool) -> u64 waits {
+fn tool_stream(parent: Dir, clock: Clock, random: Random, tasks: Tasks, net: Net,
+    telemetry: Telemetry, enabled: bool, fork: bool) -> u64 waits {
     let mut name = string.with_capacity(32u64)
     let root = result.unwrap(host.mkdtemp(parent, mut name))
     let (asks, inbox): (Client[Client[()]], Inbox[Client[()]]) = result.unwrap(conn.new(4u64,
@@ -207,7 +210,7 @@ fn tool_stream(parent: Dir, clock: Clock, random: Random, tasks: Tasks, net: Net
     } else {
         1u64
     }, idle_ms: IDLE_MS, place_bytes: 67108864u64, units: 1u64, tasks: tasks, clock: clock,
-        random: random, net: net, watch: None, seed: take seed)
+        random: random, net: net, telemetry: telemetry, watch: None, seed: take seed)
     let g = match lash.gateway.gateway(take way, take config) {
         Ok(take made) => take made,
         Error(_) => return 1u64
@@ -438,9 +441,9 @@ fn fork_history(door: lash.gateway.Door, net: Net, clock: Clock, port: u16, me: 
 }
 
 @test
-fn test_front_fork_history(parent: Dir, clock: Clock, random: Random, tasks: Tasks, net: Net) ->
-    Result[(), u64] waits {
-    let bad = tool_stream(parent, clock, random, tasks, net, false, true)
+fn test_front_fork_history(parent: Dir, clock: Clock, random: Random, tasks: Tasks, net: Net,
+    telemetry: Telemetry) -> Result[(), u64] waits {
+    let bad = tool_stream(parent, clock, random, tasks, net, telemetry, false, true)
     if bad == 0u64 {
         Ok(())
     } else {
@@ -449,9 +452,9 @@ fn test_front_fork_history(parent: Dir, clock: Clock, random: Random, tasks: Tas
 }
 
 @test
-fn test_front_shows_tool_progress(parent: Dir, clock: Clock, random: Random, tasks: Tasks,
-    net: Net) -> Result[(), u64] waits {
-    let bad = tool_stream(parent, clock, random, tasks, net, true, false)
+fn test_front_shows_tool_progress(parent: Dir, clock: Clock, random: Random, tasks: Tasks, net: Net,
+    telemetry: Telemetry) -> Result[(), u64] waits {
+    let bad = tool_stream(parent, clock, random, tasks, net, telemetry, true, false)
     if bad == 0u64 {
         Ok(())
     } else {

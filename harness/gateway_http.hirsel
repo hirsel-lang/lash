@@ -64,7 +64,8 @@ const PAGE_LINES_MAX: u64 = 256u64
 // over `lash.window`, and how to reach it. A new session starts as `agent` with
 // `narrow`. Each connection's task spends `conn_bytes`, which must hold a wire client.
 pub type Front: send {
-    bind: StaticFn[fn((), Bytes) -> Result[runner.BoundCaller, runner.BindRefusal] waits],
+    bind: StaticFn[fn((), Bytes) -> Result[runner.BindAnswer[runner.BoundCaller],
+        runner.BindRefusal] waits],
     bind_bytes: u64,
     bind_steps: u64,
     authority: Bytes,
@@ -204,12 +205,13 @@ fn bearer(f: Front, req: Request) -> Result[Identity, runner.BindRefusal] waits 
         7u64)), string.as_bytes("Bearer ")) {
         return Error(Rejected)
     }
-    let Some(take credential) = std.base64.decode(std.http.copy_bytes(list.slice(auth, 7u64,
-        list.len(auth)))) else {
+    let mut credential: Bytes = list.new()
+    if !std.base64.decode(mut credential, std.http.copy_bytes(list.slice(auth, 7u64, list.len(
+        auth)))) {
         return Error(Rejected)
     }
-    let runner.BoundCaller(caller: take caller, ..) = runner.bind_credential(f.tasks, f.clock, (),
-        f.bind, clone(credential), f.bind_bytes, f.bind_steps)?
+    let runner.BoundCaller(caller: take caller, ..) = runner.bind_credential(f.tasks, f.clock,
+        f.random, (), f.bind, clone(credential), f.bind_bytes, f.bind_steps)?
     Ok(Identity(credential: take credential, caller: take caller))
 }
 
@@ -336,7 +338,9 @@ fn event_of[V: codec](s: V, name: Option[String]) -> Option[Bytes] {
     let Ok(format) = (std.json.interop() : Result[std.json.Format[V], std.json.TypedError]) else {
         return None
     }
-    let Ok(take text) = std.json.to_string(format, s) else {
+    let mut text = string.new()
+    let mut scratch: Bytes = list.new()
+    let Ok(()) = std.json.push_typed(mut text, format, s, mut scratch) else {
         return None
     }
     let mut buffer = std.sse.buffer(string.byte_len(text) + 40u64)

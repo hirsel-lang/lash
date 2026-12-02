@@ -159,8 +159,8 @@ fn effect_returned(dir: Dir, clock: Clock, random: Random, tasks: Tasks) -> bool
     returned
 }
 
-fn preview_run(parent: Dir, clock: Clock, random: Random, tasks: Tasks, net: Net, chunks: u64,
-    enabled: bool, revoke: bool) -> Result[(), u64] waits {
+fn preview_run(parent: Dir, clock: Clock, random: Random, tasks: Tasks, net: Net,
+    telemetry: Telemetry, chunks: u64, enabled: bool, revoke: bool) -> Result[(), u64] waits {
     let mut name = string.with_capacity(32u64)
     let root = result.unwrap(host.mkdtemp(parent, mut name))
     let hub = lash.preview.start(tasks, 1048576u64, 4096u64)
@@ -180,8 +180,8 @@ fn preview_run(parent: Dir, clock: Clock, random: Random, tasks: Tasks, net: Net
         chunks: chunks)
     let config = lash.gateway.GatewayConfig(root: root, options: runner.triggers.law_options(),
         factory: session_factory(), max_sessions: 1u64, idle_ms: IDLE_MS, place_bytes: 67108864u64,
-        units: 1u64, tasks: tasks, clock: clock, random: random, net: net, watch: None,
-        seed: take seed)
+        units: 1u64, tasks: tasks, clock: clock, random: random, net: net, telemetry: telemetry,
+        watch: None, seed: take seed)
     let Ok(take g) = lash.gateway.gateway(take way, take config) else {
         return Error(10u64)
     }
@@ -326,7 +326,7 @@ fn preview_run(parent: Dir, clock: Clock, random: Random, tasks: Tasks, net: Net
                 return Error(30u64)
             }
             let d = lash.preview.door(hub)
-            let owner = result.unwrap(lash.gateway.local_caller((), me)).caller
+            let owner = result.unwrap(lash.gateway.local_identity(me))
             let (posted_next, _) = http(net, clock, port, "POST", "/sessions/0/messages", posting(
                 me, s, 1u64), json(lash.Submit(client_key: "p2", text: "preview it")))
             if posted_next != 202u16 {
@@ -413,10 +413,13 @@ fn denied_history(net: Net, clock: Clock, port: u16, who: Bytes) -> bool waits {
 // replays the answered transcript.
 @test
 fn test_preview_journal_and_reconnect(parent: Dir, clock: Clock, random: Random, tasks: Tasks,
-    net: Net) -> Result[(), u64] waits {
-    preview_run(parent, clock, random, tasks, net, 10u64, false, false) ?=> |n| (100u64 + n)
-    preview_run(parent, clock, random, tasks, net, 10u64, true, false) ?=> |n| (200u64 + n)
-    preview_run(parent, clock, random, tasks, net, 10000u64, true, false) ?=> |n| (300u64 + n)
+    net: Net, telemetry: Telemetry) -> Result[(), u64] waits {
+    preview_run(parent, clock, random, tasks, net, telemetry, 10u64, false, false) ?=> |n| (100u64 +
+        n)
+    preview_run(parent, clock, random, tasks, net, telemetry, 10u64, true, false) ?=> |n| (200u64 +
+        n)
+    preview_run(parent, clock, random, tasks, net, telemetry, 10000u64, true,
+        false) ?=> |n| (300u64 + n)
     Ok(())
 }
 

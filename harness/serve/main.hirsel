@@ -19,7 +19,7 @@ fn session(take supplied: platform.local.Supplied, s: notes.main.Services) -> Re
     let seed = notes.main.Services(helper: conn.client(s.helper), clock: s.clock, live: take live,
         stream: notes.main.copy_stream(s.stream, supplied.name))
     Ok(notes.main.wired_settings(runner.memory_backing(), supplied.clock, supplied.random,
-        supplied.tasks, supplied.net, take seed))
+        supplied.tasks, supplied.net, supplied.telemetry, take seed))
 }
 
 type Host {
@@ -30,6 +30,7 @@ type Host {
     random: Random,
     tasks: Tasks,
     net: Net,
+    telemetry: Telemetry,
 }
 
 fn listen(h: Host, hub: lash.preview.Hub, model: String, take live: Option[notes.main.Live]) ->
@@ -41,8 +42,8 @@ fn listen(h: Host, hub: lash.preview.Hub, model: String, take live: Option[notes
     let (ask, asks): (Client[notes.main.HelperAsk], Inbox[notes.main.HelperAsk]) = result.unwrap(
         conn.new(1u64, bytes 0u64))
     let helping = task.spawn(h.tasks, bytes HELPER_BYTES, notes.main.HelperSeed(inbox: take asks,
-        dir: helper_dir, clock: h.clock, random: h.random, tasks: h.tasks, net: h.net),
-        notes.main.helper_service)
+        dir: helper_dir, clock: h.clock, random: h.random, tasks: h.tasks, net: h.net,
+        telemetry: h.telemetry), notes.main.helper_service)
     let way = lash.gateway.doorway(notes.main.seed_schema)
     let d = lash.gateway.door_of(way)
     let stream = Some(notes.main.Stream(door: lash.preview.producer(lash.preview.door(hub)),
@@ -52,7 +53,8 @@ fn listen(h: Host, hub: lash.preview.Hub, model: String, take live: Option[notes
     let config = lash.gateway.GatewayConfig(root: h.data, options: notes.main.options(),
         factory: platform.local.seeded_factory(session, notes.main.copy_services),
         max_sessions: 2u64, idle_ms: notes.main.IDLE_MS, place_bytes: PLACE_POOL, units: 1u64,
-        tasks: h.tasks, clock: h.clock, random: h.random, net: h.net, watch: None, seed: take seed)
+        tasks: h.tasks, clock: h.clock, random: h.random, net: h.net, telemetry: h.telemetry,
+        watch: None, seed: take seed)
     let g = match lash.gateway.gateway(take way, take config) {
         Ok(take started) => take started,
         Error(Full) => return notes.main.quit(h.out,
@@ -102,13 +104,13 @@ fn boot(h: Host, model: String, upstream: Option[(Addr, Secret)]) -> Result[(), 
 }
 
 pub fn scripted(out: Stdout, input: Stdin, data: Dir, clock: Clock, random: Random, tasks: Tasks,
-    network: Net) -> Result[(), Exit] waits {
+    network: Net, telemetry: Telemetry) -> Result[(), Exit] waits {
     boot(Host(out: out, input: input, data: data, clock: clock, random: random, tasks: tasks,
-        net: network), "scripted", None)
+        net: network, telemetry: telemetry), "scripted", None)
 }
 
 pub fn main(out: Stdout, input: Stdin, data: Dir, clock: Clock, random: Random, tasks: Tasks,
-    network: Net, settings: Env, api_key: Secret) -> Result[(), Exit] waits {
+    network: Net, telemetry: Telemetry, settings: Env, api_key: Secret) -> Result[(), Exit] waits {
     let model = match env.get(settings, "OPENROUTER_MODEL") {
         Ok(Some(name)) => string.from(name),
         _ => string.from(notes.main.LIVE_MODEL),
@@ -123,7 +125,8 @@ pub fn main(out: Stdout, input: Stdin, data: Dir, clock: Clock, random: Random, 
         if let V4(_, _, _, _) = ip {
             let address = Addr(ip: ip, port: 443u16)
             return boot(Host(out: out, input: input, data: data, clock: clock, random: random,
-                tasks: tasks, net: network), model, Some((address, secret.share(api_key))))
+                tasks: tasks, net: network, telemetry: telemetry), model, Some((address,
+                secret.share(api_key))))
         }
     }
     notes.main.quit(out,
@@ -164,8 +167,10 @@ fn controls(h: Host, d: lash.gateway.Door) -> std.set.Set[u64] waits {
                     let _ = std.set.remove(mut armed, id)
                     let diff_format: std.json.Format[lash.CacheDiff] = result.unwrap(
                         std.json.interop())
-                    notes.main.emit(h.out, "diff ", result.unwrap(std.json.to_string(diff_format,
-                        diff)))
+                    let mut encoded = string.new()
+                    let mut scratch: Bytes = list.new()
+                    result.unwrap(std.json.push_typed(mut encoded, diff_format, diff, mut scratch))
+                    notes.main.emit(h.out, "diff ", take encoded)
                 },
                 Error(why) => notes.main.emit(h.out, "control-error ", why),
             }
@@ -196,10 +201,11 @@ fn cold_store(h: Host, d: lash.gateway.Door, id: u64) -> Result[store.Db, String
 
 fn pin_submit(h: Host, d: lash.gateway.Door, take message: PinSubmit) -> Result[u64, String] waits {
     let PinSubmit(session: id, bearer: take bearer, text: take text) = take message
-    let Some(take token) = std.base64.decode(string.as_bytes(bearer)) else {
+    let mut token: Bytes = list.new()
+    if !std.base64.decode(mut token, string.as_bytes(bearer)) {
         return Error("The fork credential is invalid.")
     }
-    let identity = lash.gateway.local_caller((), token) ?=> |_| "The fork credential was refused."
+    let caller = lash.gateway.local_identity(token) ?=> |_| "The fork credential was refused."
     let mut db = cold_store(h, d, id)?
     let handles = store.bind_declaration(mut db, Open,
         notes.main.schema) ?=> |_| "Could not read the fork's schema."
@@ -207,7 +213,7 @@ fn pin_submit(h: Host, d: lash.gateway.Door, take message: PinSubmit) -> Result[
         db)) ?=> |_| "Could not capture the fork's base."
     let version = store.version(base)
     let reader = store.reader(db, store.READER_PIN_MIN) ?=> |_| "Could not open the fork reader."
-    let authority = (store.copy_env(handles.harness), store.copy_env(identity.caller))
+    let authority = (store.copy_env(handles.harness), store.copy_env(caller))
     let allowed = store.look(reader, base, Some(runner.DEFAULT_STEPS), authority, fn(tx, env) ->
         Result[bool, Capacity] {
         lash.reader_allowed(tx, env.0, env.1)
@@ -218,8 +224,7 @@ fn pin_submit(h: Host, d: lash.gateway.Door, take message: PinSubmit) -> Result[
     let saved = store.set_pin(mut db, pin_name(id), base) ?=> |_| "Could not pin the fork's base."
     store.durable(mut db, saved) ?=> |_| "Could not make the fork's pin durable."
     let input = lash.Submit(client_key: "pinned-base/\(version:d)", text: take text)
-    let env = (store.copy_env(handles), store.copy_env(identity.caller), store.copy_env(input),
-        version)
+    let env = (store.copy_env(handles), store.copy_env(caller), store.copy_env(input), version)
     let ran = store.run(mut db, Some(runner.DEFAULT_STEPS), env, fn(mut tx, request) -> Result[(),
         lash.Refused] {
         // The assigned commit version is the base version plus one.

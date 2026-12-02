@@ -35,7 +35,11 @@ pub type Answer: codec + send {
     usage: Usage
 }
 
-pub type Outcome: codec + send = Returned(Payload) | Failed(String) | Denied(String) | InDoubt
+pub type Outcome: codec + send =
+    Returned(Payload)
+    | Failed(String)
+    | Denied(String)
+    | InDoubt
     | Gone
 
 // A positional system patch. A baseline replaces every section with its
@@ -69,8 +73,13 @@ pub type Presented: codec + send {
     error: bool
 }
 
-pub type Entry: codec + send = User(String) | Inform(String) | Assistant(Answer) | ToolResult(
-    String, Outcome, Presented) | System(Patch) | Note(String, Bytes)
+pub type Entry: codec + send =
+    User(String)
+    | Inform(String)
+    | Assistant(Answer)
+    | ToolResult(String, Outcome, Presented)
+    | System(Patch)
+    | Note(String, Bytes)
 
 // ---- the harness tables ----
 pub type Narrow: codec + send = All | Only(List[String])
@@ -135,8 +144,12 @@ pub type Received: codec + send {
 
 pub type Finish: codec + send = Answered | OutOfRounds | Stopped(String) | Cancelled
 
-pub type Phase: codec + send = Preparing | AwaitingModel(u64) | AnswerReady(u64, u64)
-    | AwaitingRound(u64, u64) | Finished(Finish)
+pub type Phase: codec + send =
+    Preparing
+    | AwaitingModel(u64)
+    | AnswerReady(u64, u64)
+    | AwaitingRound(u64, u64)
+    | Finished(Finish)
 
 // Known spend is settled usage; reserved is the bound held for calls that may
 // still be charged; unresolved is a reservation whose call is in doubt.
@@ -230,15 +243,25 @@ pub type Repeat: codec + send = Once | Repeatable(u64)
 // Retry delays in ModelFault are seconds. Store and runner clocks use milliseconds.
 pub const MAX_MODEL_BACKOFF_SECONDS: u64 = 60u64
 
-pub type ModelFault: codec + send = Throttled(String, u64) | Transient(String, u64)
-    | ContextExceeded(String) | StreamDropped(String) | Rejected(String)
+pub type ModelFault: codec + send =
+    Throttled(String, u64)
+    | Transient(String, u64)
+    | ContextExceeded(String)
+    | StreamDropped(String)
+    | Rejected(String)
 
 pub type Receipt: codec + send = Model(Answer) | ModelFailed(ModelFault) | Tool(Outcome)
 
 // Held waits for an approval; Parked waits for `resume` after an Inside tool
 // returned Later.
-pub type EffectPhase: codec + send = Pending | Held | Parked(runner.park.ParkId) | Sealed
-    | Dispatched(u64) | Settled(Receipt) | Doubted
+pub type EffectPhase: codec + send =
+    Pending
+    | Held
+    | Parked(runner.park.ParkId)
+    | Sealed
+    | Dispatched(u64)
+    | Settled(Receipt)
+    | Doubted
 
 pub type Effect: codec + send {
     cutoff: Cutoff,
@@ -260,7 +283,10 @@ pub type WaitKey: codec + key + send {
 }
 
 // An open approval holds its key and the wall-clock ms at which it expires.
-pub type Wait: codec + send = Open(Bytes, u64, runner.park.ParkId) | Decided(Bytes, bool) | Expired
+pub type Wait: codec + send =
+    Open(Bytes, u64, runner.park.ParkId)
+    | Decided(Bytes, bool)
+    | Expired
     | Revoked
 
 // The public Cover projection. Key 0 is the status row; key p + 1 is the
@@ -462,10 +488,11 @@ pub type Invoke: codec + send {
 // place's reply), and the call stays parked until then.
 pub type Reply: codec + send = Now(Bytes) | Later
 
-pub type ToolRun[G: send, App: inert + send]: send = Outside(StaticFn[fn(G, take Bytes) -> Result[
-    Bytes, Fault] waits], Repeat, Option[StaticFn[fn(G, EffectKey) -> Result[Option[Bytes],
-    Fault] waits]]) | Inside(StaticFn[fn(mut store.Tx, Handles, App, Invoke) -> Result[Reply,
-    Fault]]) | Mcp(Bytes)
+pub type ToolRun[G: send, App: inert + send]: send =
+    Outside(StaticFn[fn(G, take Bytes) -> Result[Bytes, Fault] waits], Repeat, Option[StaticFn[fn(G,
+        EffectKey) -> Result[Option[Bytes], Fault] waits]])
+    | Inside(StaticFn[fn(mut store.Tx, Handles, App, Invoke) -> Result[Reply, Fault]])
+    | Mcp(Bytes)
 
 // `rev` names the tool's behaviour in approval keys: raise it when the same
 // arguments would now do something else, so earlier approvals stop matching.

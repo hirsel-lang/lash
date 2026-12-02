@@ -161,8 +161,10 @@ fn json_reply[V: codec](mut w: WriteHalf, f: Front, status: u16, v: V) -> () wai
     let Ok(format) = (std.json.interop() : Result[std.json.Format[V], std.json.TypedError]) else {
         return reply(mut w, f, 500u16, list.new())
     }
-    match std.json.to_string(format, v) {
-        Ok(take text) => reply(mut w, f, status, string.into_bytes(take text)),
+    let mut text = string.new()
+    let mut scratch: Bytes = list.new()
+    match std.json.push_typed(mut text, format, v, mut scratch) {
+        Ok(()) => reply(mut w, f, status, string.into_bytes(take text)),
         Error(_) => reply(mut w, f, 500u16, list.new()),
     }
 }
