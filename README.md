@@ -12,9 +12,8 @@ repository root.
 
 ## The Hirsel toolchain
 
-These packages need an installed Hirsel toolchain. `std`, `store`, `runner`, `platform`,
-`search` and `mcp` come from that installation. Each manifest declares its toolchain package
-by name and major. No other checkout is needed.
+These packages use `std`, `store`, `runner`, `platform` and `mcp` from the installed
+Hirsel toolchain. The harness pins Search by Git revision and content root.
 
 Install a release:
 

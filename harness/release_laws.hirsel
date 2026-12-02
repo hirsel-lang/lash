@@ -55,29 +55,11 @@ fn put_file(mut db: store.Db, take path: String, take text: String) -> () waits 
     }
 }
 
-fn settling(mut db: store.Db, a: lash.Agent[Grants, ()], take id: Bytes,
-    take decided: release.State) -> lash.Filed waits {
-    let h = result.unwrap(store.bind_declaration(mut db, Open, lash.declare_tables))
-    let t = view h.source
-    let w = result.unwrap(wired())
-    let ran = store.run(mut db, None, (store.copy_env(a), store.copy_env(decided), store.copy_env(
-        id), store.copy_env(h), store.copy_env(t), store.copy_env(w)), fn(mut tx, call_env) ->
-        Result[lash.Filed, lash.Refused] {
-        release.settle(mut tx, call_env.3, call_env.4, call_env.0, call_env.5, clone(call_env.2),
-            clone(call_env.1))
-    })
-    match take ran {
-        Ok(Committed(store.Done(value: take f, ..))) => take f,
-        _ => fail("settle: transaction failed")
-    }
-}
-
-// Law R1 (fable-design 4.4, steps 1, 2 and 8): `write_source` writes the source row the
-// call names; `propose_release` files the tree as it stands and parks its call; the host
-// reads exactly that source back, and nothing once the tree moves; the host's settlement
-// is the call's tool result, once. Oracle: the hand-written files and settlement text.
-pub fn law_release_proposal_settles(parent: Dir, clock: Clock, random: Random, tasks: Tasks) ->
-    bool waits {
+// A release proposal parks its call and names the source the tool saw. The Places
+// harness gives the Hub a fixed class, whose publish refusal becomes the tool result
+// exactly once. A changed tree is refused before it reaches that class.
+fn law_release_proposal_settles(parent: Dir, clock: Clock, random: Random, tasks: Tasks,
+    class: places.Places, changed: bool) -> bool waits {
     let a = release_agent()
     let mut name = string.with_capacity(32u64)
     let dir = result.unwrap(host.mkdtemp(parent, mut name))
@@ -98,7 +80,7 @@ pub fn law_release_proposal_settles(parent: Dir, clock: Clock, random: Random, t
     let dir2 = result.unwrap(host.mkdtemp(parent, mut name2))
     let mut db2 = answered_with(dir2, clock, random, tasks, lash.Call(id: "c1",
         name: "propose_release", args: inline_text(
-        "{\"summary\":\"swap fetch\",\"grants\":[\"Clock\"],\"package\":\"app\",\"dirs\":[\"data\"]}")))
+        "{\"summary\":\"swap fetch\",\"grants\":[\"Clock\"],\"package\":\"app\"}")))
     put_file(mut db2, "b.hirsel", "B")
     put_file(mut db2, "a.hirsel", "A")
     kick(mut db2, a)
@@ -115,46 +97,50 @@ pub fn law_release_proposal_settles(parent: Dir, clock: Clock, random: Random, t
     let one = list.len(filed) == 1u64
     let (id, p): (Bytes, release.Proposal) = clone(filed[0])
     let summary = p.summary == "swap fetch" && p.build.package == "app" && list.len(
-        p.build.grants) == 1u64 && p.build.grants[0u64] == "Clock" && list.len(p.build.dirs) ==
-        1u64 && p.build.dirs[0u64] == "data"
+        p.build.grants) == 1u64 && p.build.grants[0u64] == "Clock"
     let named = match result.unwrap(release.source(result.unwrap(store.reader(db2, 0u64)),
         store.snapshot(db2), t2, clone(p.tree))) {
-        Some(files) => list.len(files) == 2u64 && files[0].path == "a.hirsel" && files[0].text ==
-            "A" && files[1].path == "b.hirsel" && files[1].text == "B",
+        Some(files) => list.len(files) == 2u64 && files[0].path == "a.hirsel" && files[0].content ==
+            b"A" && files[1].path == "b.hirsel" && files[1].content == b"B",
         None => false,
     }
-    let first = match settling(mut db2, a, clone(id), Published("release 7")) {
-        Recorded => true,
-        _ => false
-    }
-    let again = match settling(mut db2, a, clone(id), Rejected("late")) {
-        Ignored => true,
-        _ => false
+    if changed {
+        put_file(mut db2, "a.hirsel", "A2")
     }
     let h = result.unwrap(store.bind_declaration(mut db2, Open, lash.declare_tables))
+    let w = result.unwrap(wired())
+    let child = release.Child(class: class, key: b"app", required: list.new())
+    let fates = places.Fates(all: None, entries: list.new())
+    let reason = if changed {
+        "the source tree moved after the proposal was filed"
+    } else {
+        "the class is not open"
+    }
+    let first = match release.publish_step(mut db2, h, a, w, id, child, fates) {
+        Ok(Decided(Rejected(why))) => why == reason,
+        _ => false
+    }
+    let again = match release.publish_step(mut db2, h, a, w, id, child, fates) {
+        Ok(Idle) => true,
+        _ => false
+    }
     let shown = match result.unwrap(store.get(result.unwrap(store.reader(db2, 0u64)),
         store.snapshot(db2), h.entries, 2u64)) {
-        Some(ToolResult(c, Returned(Inline(b)), _)) => c == "c1" && b == string.into_bytes(
-            "release 7"),
+        Some(ToolResult(c, Failed(why), _)) => c == "c1" && why == reason,
         _ => false,
     }
     let none_left = list.len(result.unwrap(release.pending(result.unwrap(store.reader(db2, 0u64)),
         store.snapshot(db2), t2))) == 0u64
-    put_file(mut db2, "a.hirsel", "A2")
-    let moved = match result.unwrap(release.source(result.unwrap(store.reader(db2, 0u64)),
-        store.snapshot(db2), t2, clone(p.tree))) {
-        None => true,
-        Some(_) => false
-    }
     result.unwrap(store.close(take db2))
     result.unwrap(std.dir.remove_all(parent, name2))
-    wrote && parked && one && summary && named && first && again && shown && none_left && moved
+    wrote && parked && one && summary && named && first && again && shown && none_left
 }
 
 @test
-fn test_release_proposal_settles(parent: Dir, clock: Clock, random: Random, tasks: Tasks) -> Result[
-    (), ()] waits {
-    if law_release_proposal_settles(parent, clock, random, tasks) {
+fn test_release_proposal_settles(parent: Dir, clock: Clock, random: Random, tasks: Tasks,
+    class: places.Places) -> Result[(), ()] waits {
+    if law_release_proposal_settles(parent, clock, random, tasks, class, false) &&
+        law_release_proposal_settles(parent, clock, random, tasks, class, true) {
         Ok(())
     } else {
         Error(())

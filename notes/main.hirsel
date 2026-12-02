@@ -674,7 +674,7 @@ pub type HelperSeed: send {
 }
 
 fn helper_settings(dir: Dir, clock: Clock, random: Random, tasks: Tasks, net: Net,
-    telemetry: Telemetry) -> runner.PlaceConfig[HelperGrants, lash.Handles, ()] {
+    telemetry: Telemetry) -> runner.PlaceConfig[HelperGrants, lash.Handles, (), ()] {
     let w = result.unwrap(helper_wired())
     let config = runner.TriggerConfig(entries: lash.entries(w), author: store.Caller(issuer: 0u8,
         subject: list.new()))
@@ -769,7 +769,7 @@ pub fn wire() -> runner.WireConfig {
 // Runs a place until it is idle: no run can move without a person or a
 // timer, so `operate` returns.
 fn until_idle[G: send, H: shareable + inert + send, S: send](take config: runner.PlaceConfig[G, H,
-    S]) -> Result[(), String] waits {
+    S, ()]) -> Result[(), String] waits {
     let (stop, stopped): (Sender[()], Receiver[()]) = channel.new(1u64)
     let Ok(status) = runner.status_root() else {
         return Error("place: status")
@@ -797,20 +797,20 @@ fn until_idle[G: send, H: shareable + inert + send, S: send](take config: runner
 }
 
 pub fn settings(take backing: runner.Backing, clock: Clock, random: Random, tasks: Tasks, net: Net,
-    telemetry: Telemetry, take s: Services) -> runner.PlaceConfig[Grants, Handles, Services] {
+    telemetry: Telemetry, take s: Services) -> runner.PlaceConfig[Grants, Handles, Services, ()] {
     place_settings(take backing, clock, random, tasks, net, telemetry, take s, false)
 }
 
 // `settings` with the loopback credential binding and the bind mint it needs.
 pub fn wired_settings(take backing: runner.Backing, clock: Clock, random: Random, tasks: Tasks,
     net: Net, telemetry: Telemetry, take s: Services) -> runner.PlaceConfig[Grants, Handles,
-    Services] {
+    Services, ()] {
     place_settings(take backing, clock, random, tasks, net, telemetry, take s, true)
 }
 
 fn place_settings(take backing: runner.Backing, clock: Clock, random: Random, tasks: Tasks,
     net: Net, telemetry: Telemetry, take s: Services, ingress: bool) -> runner.PlaceConfig[Grants,
-    Handles, Services] {
+    Handles, Services, ()] {
     let w = result.unwrap(wired())
     let mint_bytes = if let Some(_) = view s.live {
         LIVE_GRANT_BYTES

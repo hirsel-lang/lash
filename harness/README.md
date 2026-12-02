@@ -317,6 +317,22 @@ newest bytes and moves its offset.
 Dropping the last observer clears the draft. Preview adds no journal writes,
 and the front and workers can be configured without it.
 
+## Publishing releases from a Hub
+
+The Hub keeps its agent, source rows and proposals in its own store. After
+selecting a filed proposal, it calls `lash.release.publish_step` with its open
+`Places` grant, the child's key, the Runner entries it calls on that child and
+the fates it chooses for held runs. It must include the workspace lockfile in
+the proposed source. The class's approved grants and package roots govern
+admission.
+
+The step checks the published template's entry kinds and keys, including both
+codec fingerprints, before it moves the child. It records a completed move or
+terminal refusal in the Hub's store and resumes the parked tool call. For an
+outstanding move with `Unsettled`, the Hub can choose fates and call again or
+settle the proposal as rejected. Serialize attempts for each child and keep
+the proposed source available until the step settles.
+
 ## Provider wire formats
 
 `provider.hirsel` turns a `lash.Request` into the request body of the

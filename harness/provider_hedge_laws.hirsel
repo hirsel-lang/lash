@@ -233,14 +233,15 @@ fn law_hedge_charge(parent: Dir, clock: Clock, random: Random, tasks: Tasks, net
     session.n_pool = 4194304u64
     let mut sizes = runner.triggers.law_options().settings
     sizes.checkpoint_bytes = Some(4194304u64)
-    let settings: runner.PlaceConfig[HedgeGrants, lash.Handles, HedgeServices] = runner.PlaceConfig(
-        startup: None, backing: runner.disk_backing(dir), sizes: take sizes, selection: Reopen,
-        place: code.describe(hedge_place), n_place: HEDGE_ENTRY_BYTES, schema: code.describe(
-        lash.declare_tables), session: take session, max_sessions: 1u64, proxies: list.new(),
-        publisher_bytes: Some(HEDGE_ENTRY_BYTES), listen: Network(loopback), net: net, tasks: tasks,
-        clock: clock, random: random, telemetry: telemetry, stop: runner.Stop(lag_ms: 0u64,
-        grace_ms: 200u64), wire: None, grants: Some(take config_grants), triggers: Some(
-        take config), idle: Some(300u64), http: None, members: None)
+    let settings: runner.PlaceConfig[HedgeGrants, lash.Handles, HedgeServices, ()] =
+        runner.PlaceConfig(startup: None, backing: runner.disk_backing(dir), sizes: take sizes,
+        selection: Reopen, place: code.describe(hedge_place), n_place: HEDGE_ENTRY_BYTES,
+        schema: code.describe(lash.declare_tables), session: take session, max_sessions: 1u64,
+        proxies: list.new(), publisher_bytes: Some(HEDGE_ENTRY_BYTES), listen: Network(loopback),
+        net: net, tasks: tasks, clock: clock, random: random, telemetry: telemetry,
+        stop: runner.Stop(lag_ms: 0u64, grace_ms: 200u64), wire: None, grants: Some(
+        take config_grants), triggers: Some(take config), idle: Some(300u64), http: None,
+        members: None)
     let (stop, from): (Sender[()], Receiver[()]) = channel.new(1u64)
     let status = result.unwrap(runner.status_root())
     let ended = runner.operate(take settings, take from, latest.handle(status), None)

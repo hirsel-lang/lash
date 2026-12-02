@@ -44,7 +44,7 @@ fn routes_entries(mut r: runner.Registry[Grants, lash.Handles]) -> Result[(),
 }
 
 fn routes_place(take supplied: platform.local.Supplied, s: Services) -> Result[runner.PlaceConfig[
-    Grants, lash.Handles, Services], Capacity] {
+    Grants, lash.Handles, Services, ()], Capacity] {
     let mut config = session_place(take supplied, s)?
     config.place = code.describe(routes_entries)
     Ok(take config)

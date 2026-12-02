@@ -11,7 +11,7 @@ type PinSubmit: codec {
 }
 
 fn session(take supplied: platform.local.Supplied, s: notes.main.Services) -> Result[
-    runner.PlaceConfig[notes.main.Grants, notes.main.Handles, notes.main.Services], Capacity] {
+    runner.PlaceConfig[notes.main.Grants, notes.main.Handles, notes.main.Services, ()], Capacity] {
     let live = match s.live {
         Some(l) => Some(notes.main.copy_live(l, supplied.name)),
         None => None,

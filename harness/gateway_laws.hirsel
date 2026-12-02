@@ -300,7 +300,7 @@ fn wire() -> runner.WireConfig {
 // The host replaces the backing, selection, idle time and wire session count with its own (§14.9). The binding maps
 // one credential to one Caller across connections, as a browser's login would.
 fn session_place(take supplied: platform.local.Supplied, s: Services) -> Result[runner.PlaceConfig[
-    Grants, lash.Handles, Services], Capacity] {
+    Grants, lash.Handles, Services, ()], Capacity] {
     let w = result.unwrap(wired())
     let config = runner.TriggerConfig(entries: lash.entries(w), author: store.Caller(issuer: 0u8,
         subject: list.new()))

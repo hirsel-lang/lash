@@ -12,7 +12,21 @@ edges = ["std@1"]
 id = "hirsel.ai/lash@1"
 version = "1.0.0"
 source = "member:harness"
-edges = ["mcp@1", "platform@1", "runner@1", "search@1", "std@1", "store@1"]
+edges = ["hirsel.ai/search@1", "mcp@1", "platform@1", "runner@1", "std@1", "store@1"]
+
+[[package]]
+id = "hirsel.ai/search@1"
+version = "1.0.0"
+root = "sha256:9a8811434f4fcb923b9c173c7f833536c572cdf7326863f2909bbfd2fd87f619"
+source = "git:https://github.com/hirsel-lang/search#3567260a5886a00bc2d74ae7aa11078865c348fc/search"
+edges = ["hirsel.ai/vector@1", "std@1", "store@1"]
+
+[[package]]
+id = "hirsel.ai/vector@1"
+version = "1.0.0"
+root = "sha256:95091bfbfa0b430d2819997ecb8fcac48aaba94c214141c00874ba4cd3daca50"
+source = "via:hirsel.ai/search@1"
+edges = ["std@1", "store@1"]
 
 [[package]]
 id = "jwtbind@1"
@@ -51,11 +65,6 @@ edges = ["runner@1", "std@1", "store@1"]
 id = "runner@1"
 source = "toolchain"
 edges = ["hirsel.ai/h2@4", "std@1", "store@1"]
-
-[[package]]
-id = "search@1"
-source = "toolchain"
-edges = ["std@1", "store@1"]
 
 [[package]]
 id = "std@1"

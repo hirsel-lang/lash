@@ -1,18 +1,6 @@
-// Module release (package hirsel.ai/lash): an agent that edits its own harness (fable-design 4.4).
-// The agent edits source rows and files a proposal through Inside tools; it holds no deploy
-// authority. The host place, which alone does, reads the filed proposals with `pending` and
-// `source`, publishes the source, previews and decides the deploy (launch.md "Deploy
-// preview"), and then calls the app's settle entry, which calls `settle` here to give the
-// proposal's parked tool call its result.
-//
-// The app lists the tools with `add_tools` from its `agent()`, so every entry reaches them,
-// declares the tables through `lash.declare_tables`, and forwards the query and settle
-// entries after checking the host's Caller. The host uses release_publish.
-pub type File: codec + send {
-    path: String,
-    text: String
-}
-
+// The Hub's Inside tools write source and file release proposals in its store.
+// An authorized Hub worker selects a proposal and calls publish_step with the
+// approved open class, the child key, the required Runner entries and its fate policy.
 // Filed until the host settles it: Published with the host's text naming the release, or
 // Rejected with why (the checker's refusal, a refused grant diff, a moved tree).
 pub type State: codec + send = Filed | Published(String) | Rejected(String)
@@ -21,8 +9,7 @@ pub type State: codec + send = Filed | Published(String) | Rejected(String)
 // and the agent's summary.
 pub type Build: codec + send {
     package: String,
-    grants: List[String],
-    dirs: List[String]
+    grants: List[String]
 }
 
 pub type Proposal: codec + send {
@@ -70,7 +57,7 @@ pub fn add_tools[G: send, App: inert + send](mut a: lash.Agent[G, App]) {
         code.describe(list_source)))
     list.push(mut a.tools, lash.inside("propose_release",
         "Proposes the current source as this harness's next release; the result arrives when the host has decided.",
-        "{\"type\":\"object\",\"properties\":{\"summary\":{\"type\":\"string\"},\"package\":{\"type\":\"string\"},\"grants\":{\"type\":\"array\",\"items\":{\"type\":\"string\"}},\"dirs\":{\"type\":\"array\",\"items\":{\"type\":\"string\"}}},\"required\":[\"summary\"]}",
+        "{\"type\":\"object\",\"properties\":{\"summary\":{\"type\":\"string\"},\"package\":{\"type\":\"string\"},\"grants\":{\"type\":\"array\",\"items\":{\"type\":\"string\"}}},\"required\":[\"summary\"]}",
         code.describe(propose_release)))
 }
 
@@ -99,15 +86,15 @@ fn arg(args: Bytes, key: String) -> Result[String, lash.Fault] {
     text_arg(arguments(args)?, key)
 }
 
-fn strings_arg(fields: mcp.rpc.Fields, key: String) -> Result[List[String], lash.Fault] {
-    let Some(raw) = map.get(fields, key) else {
+fn grants_arg(fields: mcp.rpc.Fields) -> Result[List[String], lash.Fault] {
+    let Some(raw) = map.get(fields, "grants") else {
         return Ok(list.new())
     }
-    let values = mcp.rpc.array(raw) ?=> |_| BadArgs("grants and dirs must be arrays of strings")
+    let values = mcp.rpc.array(raw) ?=> |_| BadArgs("grants must be an array of strings")
     let mut out: List[String] = list.with_capacity(list.len(values))
     for value in values {
         let Some(take text) = mcp.rpc.text(value) else {
-            return Error(BadArgs("grants and dirs must be arrays of strings"))
+            return Error(BadArgs("grants must be an array of strings"))
         }
         list.push(mut out, take text)
     }
@@ -179,12 +166,7 @@ fn tree_of(tx: store.Tx, t: Tables) -> Result[(Bytes, u64), store.Error] {
     let mut rows = store.range(tx, t.files, Unbounded, Unbounded)?
     let mut hash = std.sha256.start()
     let mut n = 0u64
-    let mut size = 4u64
     while let Some((path, text)) = store.next_in(tx, mut rows)? {
-        size += 8u64 + string.byte_len(path) + string.byte_len(text)
-        if size > (platform.DEFAULT_SOURCE_BYTES + platform.DEFAULT_MANIFEST_BYTES) {
-            return Error(Limit(Value))
-        }
         hash_file(mut hash, path, text)
         n += 1u64
     }
@@ -221,18 +203,20 @@ fn propose_release[App: inert + send](mut tx: store.Tx, h: lash.Handles, app: Ap
     inv: lash.Invoke) -> Result[lash.Reply, lash.Fault] {
     let t = view h.source
     let fields = arguments(inv.args)?
+    for (key, _) in fields {
+        if key != "summary" && key != "package" && key != "grants" {
+            return Error(BadArgs("unknown release argument: \(key)"))
+        }
+    }
     let summary = text_arg(fields, "summary")?
     let package = if mcp.rpc.contains(fields, "package") {
         text_arg(fields, "package")?
     } else {
         "."
     }
-    let build = Build(package: take package, grants: strings_arg(fields, "grants")?,
-        dirs: strings_arg(fields, "dirs")?)
+    let build = Build(package: take package, grants: grants_arg(fields)?)
     let (tree, n) = match tree_of(tx, t) {
         Ok(take named) => take named,
-        Error(Limit(Value)) => return Error(Refused(
-            "the source tree exceeds the launcher's byte limit")),
         Error(_) => return Error(Unavailable),
     }
     if n == 0u64 {
@@ -262,31 +246,19 @@ pub fn pending(read_handle: store.Reader, snap: store.Snapshot, t: Tables) -> Re
 // The source a proposal names, in path order, or None when the tree has changed since it
 // was filed: the host never publishes source the proposal did not name.
 pub fn source(read_handle: store.Reader, snap: store.Snapshot, t: Tables, tree: Bytes) -> Result[
-    Option[List[File]], store.Error] waits {
+    Option[List[places.TreeFile]], store.Error] waits {
     let mut rows = store.scan(read_handle, snap, t.files, Unbounded, Unbounded)?
     let mut hash = std.sha256.start()
-    let mut files: List[File] = list.new()
+    let mut files: List[places.TreeFile] = list.new()
     while let Some((take path, take text)) = store.next(read_handle, mut rows)? {
         hash_file(mut hash, path, text)
-        list.push(mut files, File(path: take path, text: take text))
+        list.push(mut files, places.TreeFile(path: take path, content: string.into_bytes(
+            take text)))
     }
     if tree_hash(take hash) != tree {
         return Ok(None)
     }
     Ok(Some(take files))
-}
-
-pub fn names_files(tree: Bytes, files: List[File]) -> bool {
-    let mut hash = std.sha256.start()
-    for file in files {
-        hash_file(mut hash, file.path, file.text)
-    }
-    tree_hash(take hash) == tree
-}
-
-pub type Settlement: codec + send {
-    id: Bytes,
-    state: State
 }
 
 pub type DevDecision: codec + send = Publish | Reject(String)
@@ -333,41 +305,7 @@ pub fn dev_settle[G: send, App: inert + send](mut tx: store.Tx, h: lash.Handles,
     settle(mut tx, h, h.source, a, w, id, take state)
 }
 
-// WIRE query bodies. An app's query_as entries authorize the Caller before forwarding.
-// Each Cover is published against the same transaction snapshot as the scan that chose it.
-pub fn pending_cover(tx: store.Tx, t: Tables) -> Result[runner.Answer[()], Capacity] {
-    let shape = view t.proposals
-    let mut rows = store.range(tx, shape, Unbounded, Unbounded) ?=> |_| read_failed()
-    while let Some((id, proposal)) = store.next_in(tx, mut rows) ?=> |_| read_failed() {
-        if let Filed = proposal.state {
-            return runner.table_answer("proposals", shape, Included(clone(id)), Included(clone(id)))
-        }
-    }
-    runner.table_answer("proposals", shape, Included(list.new()), Excluded(list.new()))
-}
-
-// Publish one source row per WIRE query, so a full tree need not fit in one batch.
-pub fn source_cover(tx: store.Tx, t: Tables, after: Option[String]) -> Result[runner.Answer[()],
-    Capacity] {
-    let shape = view t.files
-    let low: store.Bound[String] = match after {
-        Some(path) => Excluded(string.from(path)),
-        None => Unbounded,
-    }
-    let mut rows = store.range(tx, shape, low, Unbounded) ?=> |_| read_failed()
-    if let Some((path, _)) = store.next_in(tx, mut rows) ?=> |_| read_failed() {
-        return runner.table_answer("files", shape, Included(string.from(path)), Included(
-            string.from(path)))
-    }
-    runner.table_answer("files", shape, Included(""), Excluded(""))
-}
-
-fn read_failed() -> Capacity {
-    Capacity(requested: 1u64, available: 0u64)
-}
-
-// The host's decision on proposal `id`, given to its parked call. The app's settle entry
-// calls this after authorizing its caller as the host. A proposal already settled, or
+// The Hub's decision on proposal `id`, given to its parked call. A proposal already settled, or
 // unknown, is Ignored; the proposal row records the decision even when the call has since
 // timed out.
 pub fn settle[G: send, App: inert + send](mut tx: store.Tx, h: lash.Handles, t: Tables,
@@ -395,4 +333,120 @@ pub fn settle[G: send, App: inert + send](mut tx: store.Tx, h: lash.Handles, t: 
         return Error(Storage)
     }
     lash.resume(mut tx, h, a, w, call, take outcome)
+}
+
+pub type Child: send {
+    class: places.Places,
+    key: Bytes,
+    required: List[platform.launcher.RequiredEntry]
+}
+
+pub type Pending: send = Publishing(places.PublishRefused) | Moving(places.MoveRefused)
+
+pub type Progress: send = Idle | Outstanding(Pending) | Decided(State)
+
+pub type PublishError: send = Store(store.Error) | Settlement(lash.Refused) | NotCommitted
+
+fn entry_contracts(description: runner.Describe, required: List[platform.launcher.RequiredEntry]) ->
+    bool {
+    let mut contracts: Map[Bytes, runner.Kind] = map.new()
+    for entry in description.exported {
+        let key = runner.entry_key(entry.described.identity, entry.args_fp, entry.result_fp,
+            entry.described.recovery)
+        map.insert(mut contracts, take key, entry.described.kind)
+    }
+    for entry in required {
+        let Some(kind) = map.get(contracts, entry.key) else {
+            return false
+        }
+        let actual: runner.Kind = clone(kind)
+        if actual != entry.kind {
+            return false
+        }
+    }
+    true
+}
+
+fn publish_refusal(take why: places.PublishRefused) -> Progress {
+    match take why {
+        Uncompiled(take text) => Decided(Rejected(take text)),
+        Denied(take text) => Decided(Rejected(take text)),
+        Invalid(take text) => Decided(Rejected(take text)),
+        Red(rows) => {
+            let mut text = string.from("publication laws failed\n")
+            std.string.join(mut text, rows, "\n")
+            Decided(Rejected(take text))
+        },
+        Full(SourceBytes(n)) => Decided(Rejected("source exceeds the host limit of \(n) bytes")),
+        Full(ImageBytes(n)) => Decided(Rejected("image exceeds the host limit of \(n) bytes")),
+        Full(Memory(n)) => Decided(Rejected("child exceeds the host limit of \(n) bytes")),
+        Full(BuildMemory(n)) => Decided(Rejected("build exceeds the host limit of \(n) bytes")),
+        Full(Cpu) => Decided(Rejected("publication exceeds the host CPU limit")),
+        Full(Wall) => Decided(Rejected("publication exceeds the host wall time limit")),
+        take other => Outstanding(Publishing(take other)),
+    }
+}
+
+fn publish_tree(build: Build, take files: List[places.TreeFile], child: Child,
+    fates: places.Fates) -> Progress waits {
+    let tree = places.Tree(package: string.from(build.package), grants: clone(build.grants),
+        files: take files)
+    let publication = match places.publish(child.class, tree) {
+        Ok(take published) => take published,
+        Error(take why) => return publish_refusal(take why),
+    }
+    let Ok(description) = runner.decode_description(publication.describe) else {
+        return Decided(Rejected("the published template has an invalid Runner description"))
+    }
+    if !entry_contracts(description, child.required) {
+        return Decided(Rejected("the published template changes a required Runner entry"))
+    }
+    match places.upgrade(places.on(child.class, publication.template), child.key, fates) {
+        Ok(_) => {
+            let mut text = string.from("child on image ")
+            std.hex.encode(mut text, description.digest)
+            Decided(Published(take text))
+        },
+        Error(Failed(take why)) => Decided(Rejected(take why)),
+        Error(Denied) => Decided(Rejected("the child upgrade was denied")),
+        Error(Gone) => Decided(Rejected("the child is gone")),
+        Error(take other) => Outstanding(Moving(take other)),
+    }
+}
+
+// Drive a selected proposal from the Hub's own store. Serialize attempts for
+// each child. On Unsettled the Hub can supply fates on its next call or reject
+// the proposal. Other outstanding calls can repeat the publication and move.
+pub fn publish_step[G: send, App: inert + send](mut db: store.Db, h: lash.Handles, a: lash.Agent[G,
+    App], w: lash.Wiring, id: Bytes, child: Child, fates: places.Fates) -> Result[Progress,
+    PublishError] waits {
+    let progress = {
+        let r = store.reader(db, 0u64) ?=> Store
+        let snap = store.snapshot(db)
+        let Some(take proposal) = store.get(r, snap, h.source.proposals, id) ?=> Store else {
+            return Ok(Idle)
+        }
+        if let Filed = proposal.state {
+            match source(r, snap, h.source, clone(proposal.tree)) ?=> Store {
+                Some(take files) => publish_tree(proposal.build, take files, child, fates),
+                None => Decided(Rejected("the source tree moved after the proposal was filed")),
+            }
+        } else {
+            return Ok(Idle)
+        }
+    }
+    if let Decided(state) = progress {
+        let env = (store.copy_env(h), store.copy_env(a), store.copy_env(w), store.copy_env(id),
+            store.copy_env(state))
+        match store.run(mut db, Some(runner.DEFAULT_STEPS), take env, fn(mut tx, e) -> Result[
+            lash.Filed, lash.Refused] {
+            settle(mut tx, e.0, e.0 .source, e.1, e.2, clone(e.3), clone(e.4))
+        }) ?=> Store {
+            Committed(store.Done(ticket: take ticket, ..)) => store.durable(mut db,
+                take ticket) ?=> Store,
+            Aborted(store.Undone(value: take why, ..)) => return Error(Settlement(take why)),
+            _ => return Error(NotCommitted),
+        }
+    }
+    Ok(take progress)
 }

@@ -1651,7 +1651,7 @@ fn matrix_place(mut r: runner.Registry[Grants, lash.Handles]) -> Result[(), runn
 
 fn matrix_settings(scenario: MatrixScenario, dir: Dir, clock: Clock, random: Random, tasks: Tasks,
     net: Net, telemetry: Telemetry, take s: Services) -> runner.PlaceConfig[Grants, lash.Handles,
-    Services] {
+    Services, ()] {
     if scenario == ToolAndAnswer {
         return settings(dir, clock, random, tasks, net, telemetry, take s, Some(MATRIX_IDLE_MS))
     }
@@ -1842,7 +1842,7 @@ fn blob_place(mut r: runner.Registry[Grants, lash.Handles]) -> Result[(), runner
 
 fn blob_settings(dir: Dir, clock: Clock, random: Random, tasks: Tasks, net: Net,
     telemetry: Telemetry, take services: Services) -> runner.PlaceConfig[Grants, lash.Handles,
-    Services] {
+    Services, ()] {
     settings_of(code.describe(blob_place), lash.entries(result.unwrap(wired())), dir, clock, random,
         tasks, net, telemetry, take services, Some(IDLE_MS))
 }
