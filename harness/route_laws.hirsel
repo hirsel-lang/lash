@@ -54,10 +54,10 @@ fn cold_routes(parent: Dir, clock: Clock, random: Random, tasks: Tasks, net: Net
     telemetry: Telemetry) -> Result[(), u64] waits {
     let mut name = string.with_capacity(32u64)
     let root = result.unwrap(host.mkdtemp(parent, mut name))
-    let (asks, _inbox): (Client[Client[()]], Inbox[Client[()]]) = result.unwrap(conn.new(4u64,
-        bytes 0u64))
-    let (tallies, _held): (Client[Client[()]], Inbox[Client[()]]) = result.unwrap(conn.new(4u64,
-        bytes 0u64))
+    let (asks, _inbox): (Client[Client[()]], Inbox[Client[()]]) = result.unwrap(
+        conn.new(4u64, bytes 0u64))
+    let (tallies, _held): (Client[Client[()]], Inbox[Client[()]]) = result.unwrap(
+        conn.new(4u64, bytes 0u64))
     let way: lash.gateway.Doorway = lash.gateway.doorway(lash.declare_tables)
     let door = lash.gateway.door_of(way)
     let seed = Services(model: take asks, tallies: take tallies, subagents: None, name: "",
@@ -71,17 +71,18 @@ fn cold_routes(parent: Dir, clock: Clock, random: Random, tasks: Tasks, net: Net
     let front = lash.gateway_http.Front(bind: code.describe(lash.gateway.local_caller),
         bind_bytes: 4096u64, bind_steps: 65536u64, authority: string.into_bytes("localhost"),
         submit: runner.client.transact_entry(code.describe(submit_entry)),
-        decide: runner.client.transact_entry(code.describe(decide_entry)), settle: Some(
-        runner.client.transact_entry(code.describe(settle_release_entry))), keys: result.unwrap(
-        runner.client.entry_keys(code.describe(routes_entries))), socket: clone(wire().socket),
-        agent: "scripted", narrow: All, preview: None, tasks: tasks, clock: clock, random: random,
-        net: net, tail_lines: 64u64, within_ms: WITHIN_MS, beat_ms: 50u64, conn_bytes: EFFECT_GRANT,
-        conns_max: 4u64, head_max: 8192u64, body_max: 65536u64)
+        decide: runner.client.transact_entry(code.describe(decide_entry)),
+        settle: Some(runner.client.transact_entry(code.describe(settle_release_entry))),
+        keys: result.unwrap(runner.client.entry_keys(code.describe(routes_entries))),
+        socket: clone(wire().socket), agent: "scripted", narrow: All, preview: None, tasks: tasks,
+        clock: clock, random: random, net: net, tail_lines: 64u64, within_ms: WITHIN_MS,
+        beat_ms: 50u64, conn_bytes: EFFECT_GRANT, conns_max: 4u64, head_max: 8192u64,
+        body_max: 65536u64)
     let served = lash.gateway_http.serve(door, take front, take listener)
     let me = lash.gateway.local_credential(random)
     let s = law_stream(clock, 1u64)
-    let (created, _) = http(net, clock, at.port, "POST", "/sessions", person(me), string.into_bytes(
-        "acl"))
+    let (created, _) = http(net, clock, at.port, "POST", "/sessions", person(me),
+        string.into_bytes("acl"))
     if created != 201u16 {
         return Error(1u64)
     }
@@ -117,18 +118,18 @@ fn cold_routes(parent: Dir, clock: Clock, random: Random, tasks: Tasks, net: Net
     let mut routes: List[(String, String, Bytes)] = list.new()
     list.push(mut routes, ("GET", "/sessions", list.new()))
     list.push(mut routes, ("POST", "/sessions", string.into_bytes("another")))
-    list.push(mut routes, ("POST", "/sessions/0/messages", json(lash.Submit(client_key: "held",
-        text: "bump it"))))
-    list.push(mut routes, ("POST", "/sessions/0/decisions", json(lash.Decision(run: 0u64,
-        round: 0u64, ordinal: 0u64, key: list.new(), allow: true))))
+    list.push(mut routes,
+        ("POST", "/sessions/0/messages", json(lash.Submit(client_key: "held", text: "bump it"))))
+    list.push(mut routes, ("POST", "/sessions/0/decisions", json(
+        lash.Decision(run: 0u64, round: 0u64, ordinal: 0u64, key: list.new(), allow: true))))
     list.push(mut routes, ("GET", "/sessions/0/history?before=2&lines=1", list.new()))
     list.push(mut routes, ("GET", "/sessions/0/events", list.new()))
     list.push(mut routes, ("GET", "/sessions/0/waits", list.new()))
-    list.push(mut routes, ("POST", "/sessions/0/forks", json(lash.gateway_http.ForkAsk(key: "f",
-        cut: 1u64))))
+    list.push(mut routes,
+        ("POST", "/sessions/0/forks", json(lash.gateway_http.ForkAsk(key: "f", cut: 1u64))))
     list.push(mut routes, ("GET", "/sessions/0/releases", list.new()))
-    list.push(mut routes, ("POST", "/sessions/0/releases", json(lash.release.DevSettlement(
-        id: b"proposal", decision: Publish))))
+    list.push(mut routes, ("POST", "/sessions/0/releases", json(
+        lash.release.DevSettlement(id: b"proposal", decision: Publish))))
     list.push(mut routes, ("DELETE", "/sessions/0", list.new()))
     let mut failures = 0u64
     let stranger = lash.gateway.local_credential(random)

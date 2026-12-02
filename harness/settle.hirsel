@@ -51,6 +51,7 @@ fn settle_in[G: send, App: inert + send](mut tx: store.Tx, h: Handles, a: Agent[
                 model_closed(mut tx, h, w, key, reserve, true)?
             } else {
                 e.phase = Settled(Tool(InDoubt))
+                let _ = child_receipt(mut tx, h, a, w, key, e)?
                 kept(store.put(mut tx, h.effects, key, e))?
                 advance(mut tx, h, a, w, Kick)?
             }
@@ -60,6 +61,7 @@ fn settle_in[G: send, App: inert + send](mut tx: store.Tx, h: Handles, a: Agent[
                 return Ok(Ignored)
             }
             let mut run = take found_run
+            meter_model(mut tx, h, answer.usage)?
             run.spend.reserved -= e.reserve
             run.spend.known += answer.usage.input + answer.usage.output
             run.phase = AnswerReady(key.round, now(mut tx))
@@ -75,6 +77,7 @@ fn settle_in[G: send, App: inert + send](mut tx: store.Tx, h: Handles, a: Agent[
         Some(ModelFailed(take fault)) => settle_model_fault(mut tx, h, w, key, take e, take fault)?,
         Some(Tool(take outcome)) => {
             e.phase = Settled(Tool(take outcome))
+            let _ = child_receipt(mut tx, h, a, w, key, e)?
             kept(store.put(mut tx, h.effects, key, e))?
             advance(mut tx, h, a, w, Kick)?
         },
@@ -99,8 +102,8 @@ fn settle_model_fault(mut tx: store.Tx, h: Handles, w: Wiring, key: EffectKey, t
     }
     if let Repeatable(max) = e.repeat {
         if let Some(seconds) = delay {
-            let due = int.saturating_add(now(mut tx), order.min(seconds,
-                MAX_MODEL_BACKOFF_SECONDS) * 1000u64)
+            let due = int.saturating_add(now(mut tx),
+                order.min(seconds, MAX_MODEL_BACKOFF_SECONDS) * 1000u64)
             if e.stream && e.dispatches < max && due < e.deadline {
                 if dropped {
                     kept(resend_reserve(mut tx, h, key.run, e.reserve))?
@@ -111,8 +114,8 @@ fn settle_model_fault(mut tx: store.Tx, h: Handles, w: Wiring, key: EffectKey, t
                 } else {
                     At(due)
                 }
-                let trigger = armed(runner.triggers.write(mut tx, h.triggers, w.entries, w.effect,
-                    key, when))?
+                let trigger = armed(
+                    runner.triggers.write(mut tx, h.triggers, w.entries, w.effect, key, when))?
                 e.phase = Sealed
                 e.trigger = Some(trigger)
                 return kept(store.put(mut tx, h.effects, key, e))

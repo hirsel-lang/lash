@@ -9,20 +9,22 @@ fn answered_with(dir: Dir, clock: Clock, random: Random, tasks: Tasks, take call
         let mut calls: List[lash.Call] = list.new()
         list.push(mut calls, clone(call_env.0))
         let answer = lash.Answer(text: "", calls: take calls, stop: "tool_use", usage: usage())
-        store.put(mut tx, call_env.1 .entries, 0u64, User("go"))?
-        store.put(mut tx, call_env.1 .entries, 1u64, Assistant(clone(answer)))?
-        store.put(mut tx, call_env.1 .session, 0u64, lash.Session(model: "scripted",
-            tools_narrow: All, admitted: list.new(), frame: 0u64, next_pos: 2u64, active_run: Some(
-            0u64), next_run: 1u64, next_seq: 0u64, active_sections_hashes: list.new(),
-            active_tools_hash: list.new(), active_tools_pos: None, warm_left: 0u64, warm: None))?
-        store.put(mut tx, call_env.1 .runs, 0u64, lash.Run(caller: alice(), phase: AnswerReady(0u64,
-            0u64), round: 0u64, rounds_left: 4u64, stalled: 0u64, spend: lash.Spend(known: 15u64,
-            reserved: 0u64, unresolved: 0u64)))?
+        store.put(mut tx, call_env.1.entries, 0u64, User("go"))?
+        store.put(mut tx, call_env.1.entries, 1u64, Assistant(clone(answer)))?
+        store.put(mut tx, call_env.1.session, 0u64, lash.Session(model: "scripted",
+            tools_narrow: All, admitted: list.new(), frame: 0u64, next_pos: 2u64,
+            active_run: Some(0u64), next_run: 1u64, next_seq: 0u64,
+            active_sections_hashes: list.new(), active_tools_hash: list.new(),
+            active_tools_pos: None, warm_left: 0u64, warm: None))?
+        store.put(mut tx, call_env.1.runs, 0u64, lash.Run(caller: alice(),
+            phase: AnswerReady(0u64, 0u64), round: 0u64, rounds_left: 4u64, stalled: 0u64,
+            spend: lash.Spend(known: 15u64, reserved: 0u64, unresolved: 0u64)))?
         let model_key = lash.EffectKey(run: 0u64, round: 0u64, kind: lash.MODEL, ordinal: 0u64)
-        store.put(mut tx, call_env.1 .effects, model_key, lash.Effect(cutoff: lash.Cutoff(
+        store.put(mut tx, call_env.1.effects, model_key, lash.Effect(cutoff: lash.Cutoff(
             frame: 0u64, tail_pos: 0u64, route: "scripted", policy: 0u64, tools_pos: None,
-            omit: list.new()), call: None, repeat: Once, deadline: 0u64, phase: Settled(Model(
-            take answer)), trigger: None, dispatches: 1u64, stream: true, reserve: 0u64))
+            omit: list.new()), call: None, repeat: Once, deadline: 0u64,
+            phase: Settled(Model(take answer)), trigger: None, dispatches: 1u64, stream: true,
+            reserve: 0u64))
     })
     match take filled {
         Ok(Committed(_)) => (),
@@ -44,9 +46,10 @@ fn inline_text(take s: String) -> lash.Payload {
 fn put_file(mut db: store.Db, take path: String, take text: String) -> () waits {
     let opened = result.unwrap(store.bind_declaration(mut db, Open, lash.declare_tables))
     let t = view opened.source
-    let ran = store.run(mut db, None, (store.copy_env(path), store.copy_env(text), store.copy_env(
-        t)), fn(mut tx, call_env) -> Result[(), store.Error] {
-        let _ = store.put(mut tx, call_env.2 .files, clone(call_env.0), clone(call_env.1))?
+    let ran = store.run(mut db, None,
+        (store.copy_env(path), store.copy_env(text), store.copy_env(t)), fn(mut tx, call_env) ->
+        Result[(), store.Error] {
+        let _ = store.put(mut tx, call_env.2.files, clone(call_env.0), clone(call_env.1))?
         Ok(())
     })
     match take ran {
@@ -69,8 +72,8 @@ fn law_release_proposal_settles(parent: Dir, clock: Clock, random: Random, tasks
     kick(mut db, a)
     let opened = result.unwrap(store.bind_declaration(mut db, Open, lash.declare_tables))
     let t = view opened.source
-    let wrote = match result.unwrap(store.get(result.unwrap(store.reader(db, 0u64)), store.snapshot(
-        db), t.files, "tools.hirsel")) {
+    let wrote = match result.unwrap(store.get(result.unwrap(store.reader(db, 0u64)),
+        store.snapshot(db), t.files, "tools.hirsel")) {
         Some(text) => text == "fn fetch() {}",
         None => false
     }
@@ -92,8 +95,8 @@ fn law_release_proposal_settles(parent: Dir, clock: Clock, random: Random, tasks
     }
     let reopened = result.unwrap(store.bind_declaration(mut db2, Open, lash.declare_tables))
     let t2 = view reopened.source
-    let filed = result.unwrap(release.pending(result.unwrap(store.reader(db2, 0u64)),
-        store.snapshot(db2), t2))
+    let filed = result.unwrap(
+        release.pending(result.unwrap(store.reader(db2, 0u64)), store.snapshot(db2), t2))
     let one = list.len(filed) == 1u64
     let (id, p): (Bytes, release.Proposal) = clone(filed[0])
     let summary = p.summary == "swap fetch" && p.build.package == "app" && list.len(
@@ -124,13 +127,13 @@ fn law_release_proposal_settles(parent: Dir, clock: Clock, random: Random, tasks
         Ok(Idle) => true,
         _ => false
     }
-    let shown = match result.unwrap(store.get(result.unwrap(store.reader(db2, 0u64)),
-        store.snapshot(db2), h.entries, 2u64)) {
+    let shown = match result.unwrap(
+        store.get(result.unwrap(store.reader(db2, 0u64)), store.snapshot(db2), h.entries, 2u64)) {
         Some(ToolResult(c, Failed(why), _)) => c == "c1" && why == reason,
         _ => false,
     }
-    let none_left = list.len(result.unwrap(release.pending(result.unwrap(store.reader(db2, 0u64)),
-        store.snapshot(db2), t2))) == 0u64
+    let none_left = list.len(result.unwrap(
+        release.pending(result.unwrap(store.reader(db2, 0u64)), store.snapshot(db2), t2))) == 0u64
     result.unwrap(store.close(take db2))
     result.unwrap(std.dir.remove_all(parent, name2))
     wrote && parked && one && summary && named && first && again && shown && none_left
@@ -210,8 +213,8 @@ pub fn law_project_cache_diff(parent: Dir, clock: Clock, random: Random, tasks: 
     bool waits {
     let mut name = string.with_capacity(32u64)
     let dir = result.unwrap(host.mkdtemp(parent, mut name))
-    let mut db = answered(dir, clock, random, tasks, lash.Call(id: "c1", name: "bump",
-        args: inline_text("{}")))
+    let mut db = answered(dir, clock, random, tasks,
+        lash.Call(id: "c1", name: "bump", args: inline_text("{}")))
     let now_live = projecting(mut db, projected_agent(0u8))
     let same = projecting(mut db, projected_agent(0u8))
     let swapped = projecting(mut db, projected_agent(1u8))
@@ -223,10 +226,10 @@ pub fn law_project_cache_diff(parent: Dir, clock: Clock, random: Random, tasks: 
     list.push(mut s2, "s2")
     let mut s3: List[String] = list.new()
     list.push(mut s3, "s3")
-    diff_is(lash.cache_diff(now_live, same), None, list.new(), false) && diff_is(lash.cache_diff(
-        now_live, swapped), None, list.new(), true) && diff_is(lash.cache_diff(now_live, edited),
-        Some("s2"), take s2, false) && diff_is(lash.cache_diff(now_live, inserted), Some("s3"),
-        take s3, false)
+    diff_is(lash.cache_diff(now_live, same), None, list.new(), false) && diff_is(
+        lash.cache_diff(now_live, swapped), None, list.new(), true) && diff_is(
+        lash.cache_diff(now_live, edited), Some("s2"), take s2, false) && diff_is(
+        lash.cache_diff(now_live, inserted), Some("s3"), take s3, false)
 }
 
 @test
@@ -300,8 +303,8 @@ fn fork_diff_is(got: Result[lash.CacheDiff, lash.ForkDiffError], first: Option[S
 pub fn law_fork_cache_diff(parent: Dir, clock: Clock, random: Random, tasks: Tasks) -> bool waits {
     let mut name = string.with_capacity(32u64)
     let dir = result.unwrap(host.mkdtemp(parent, mut name))
-    let mut db = answered_with(dir, clock, random, tasks, lash.Call(id: "c1", name: "bump",
-        args: inline_text("{}")))
+    let mut db = answered_with(dir, clock, random, tasks,
+        lash.Call(id: "c1", name: "bump", args: inline_text("{}")))
     put_file(mut db, "s2", "older beta")
     pin_and_submit(mut db)
     // Replacing the same pin must select the new base after reopening.
@@ -309,13 +312,13 @@ pub fn law_fork_cache_diff(parent: Dir, clock: Clock, random: Random, tasks: Tas
     pin_and_submit(mut db)
     put_file(mut db, "s2", "beta two")
     result.unwrap(store.close(take db))
-    let mut reopened = result.unwrap(store.open(tasks, dir, clock, random,
-        runner.triggers.law_options()))
+    let mut reopened = result.unwrap(
+        store.open(tasks, dir, clock, random, runner.triggers.law_options()))
     let h = result.unwrap(store.bind_declaration(mut reopened, Open, lash.declare_tables))
-    let unchanged = lash.fork_cache_diff(reopened, FORK_BASE, 1048576u64, 1048576u64, h, fork_agent(
-        0u8), fork_agent(1u8))
-    let edited = lash.fork_cache_diff(reopened, FORK_BASE, 1048576u64, 1048576u64, h, fork_agent(
-        0u8), fork_agent(2u8))
+    let unchanged = lash.fork_cache_diff(reopened, FORK_BASE, 1048576u64, 1048576u64, h,
+        fork_agent(0u8), fork_agent(1u8))
+    let edited = lash.fork_cache_diff(reopened, FORK_BASE, 1048576u64, 1048576u64, h,
+        fork_agent(0u8), fork_agent(2u8))
     result.unwrap(store.close(take reopened))
     result.unwrap(std.dir.remove_all(parent, name))
     let mut s1: List[String] = list.new()
@@ -378,8 +381,8 @@ fn test_fork_cache_diff_depth(parent: Dir, clock: Clock, random: Random, tasks: 
     (u64, u64)] waits {
     let mut root_name = string.with_capacity(32u64)
     let root_dir = result.unwrap(host.mkdtemp(parent, mut root_name))
-    let mut root = answered_with(root_dir, clock, random, tasks, lash.Call(id: "c1", name: "bump",
-        args: inline_text("{}")))
+    let mut root = answered_with(root_dir, clock, random, tasks,
+        lash.Call(id: "c1", name: "bump", args: inline_text("{}")))
     let mut prefix = result.unwrap(exported(mut root, 1u64))
     result.unwrap(store.close(take root))
     result.unwrap(std.dir.remove_all(parent, root_name))
@@ -388,8 +391,8 @@ fn test_fork_cache_diff_depth(parent: Dir, clock: Clock, random: Random, tasks: 
     for depth in 1u64 .. 33u64 {
         let mut name = string.with_capacity(32u64)
         let dir = result.unwrap(host.mkdtemp(parent, mut name))
-        let mut db = result.unwrap(store.open(tasks, dir, clock, random,
-            runner.triggers.law_options()))
+        let mut db = result.unwrap(
+            store.open(tasks, dir, clock, random, runner.triggers.law_options()))
         let h = result.unwrap(store.bind_declaration(mut db, Migrate, lash.declare_tables))
         let adopted = store.run(mut db, None, (store.copy_env(prefix), store.copy_env(h)), fn(
             mut tx, call_env) -> Result[(), lash.Refused] {

@@ -1,0 +1,249 @@
+fn composed_model(g: Grants, take r: lash.Request, mut draft: Option[lash.preview.Source]) ->
+    Result[lash.Answer, lash.ModelFault] waits {
+    let Some(ctx) = view g.context else {
+        return Error(Rejected("no model attempt"))
+    }
+    if let Error(_) = runner.trigger_boundary(ctx) {
+        return Error(Rejected("model attempt was fenced"))
+    }
+    let mut calls: List[lash.Call] = list.new()
+    for entry in r.messages {
+        if let ToolResult("parent", Returned(Inline(payload)), shown) = entry {
+            if payload == b"1" && shown.text == "1" {
+                return Ok(
+                    lash.Answer(text: "composed", calls: take calls, stop: "end", usage: usage()))
+            }
+            return Error(Rejected("the parent did not receive the authorized child reply"))
+        }
+    }
+    list.push(mut calls, lash.Call(id: "parent", name: "compose", args: Inline(b"{}")))
+    Ok(lash.Answer(text: "", calls: take calls, stop: "tool_use", usage: usage()))
+}
+
+fn composed_agent() -> lash.Agent[Grants, ()] {
+    let mut a = lash.agent("children-law", "scripted", code.describe(composed_model), ())
+    list.push(mut a.tools,
+        lash.inside("compose", "calls a sibling", "{}", code.describe(compose_inside)))
+    list.push(mut a.tools, lash.outside("bump", "adds one", "{}", Once, code.describe(bump)))
+    a
+}
+
+fn composing_wiring() -> Result[lash.Wiring, lash.Refused] {
+    let mut w = lash.wiring(code.describe(composed_advance), code.describe(composed_effect))?
+    let driver = runner.triggers.granted(code.describe(composed_drive)) ?=> |_| Storage
+    lash.allow_child_driver(mut w, driver)?
+    Ok(take w)
+}
+
+fn compose_inside(mut tx: store.Tx, h: lash.Handles, app: (), invoke: lash.Invoke) -> Result[
+    lash.Reply, lash.Fault] {
+    let w = composing_wiring() ?=> |_| Unavailable
+    let driver = runner.triggers.granted(code.describe(composed_drive)) ?=> |_| Unavailable
+    lash.park_children(mut tx, h, w, invoke.invocation,
+        lash.ChildPolicy(allow: None, calls: 2u64, running: 1u64), driver) ?=> |_| Unavailable
+    Ok(Later)
+}
+
+fn composed_advance(mut tx: store.Tx, h: lash.Handles, caller: store.Caller,
+    take wake: runner.park.ParkId) -> Result[(), lash.Refused] {
+    lash.advance_park(mut tx, h, composed_agent(), composing_wiring()?, take wake)
+}
+
+fn composed_settle(mut tx: store.Tx, h: lash.Handles, attempt: runner.triggers.Attempt,
+    take settlement: lash.Settle) -> Result[lash.Filed, store.Error] {
+    let w = composing_wiring() ?=> |_| Missing("children law wiring")
+    lash.settle(mut tx, h, composed_agent(), w, attempt, take settlement)
+}
+
+fn composed_effect(g: Grants, caller: store.Caller, take key: lash.EffectKey) -> Result[lash.Worked,
+    Capacity] waits {
+    let Some(ctx) = view g.context else {
+        return Ok(Lost)
+    }
+    lash.effect(ctx, g.handles, g, take key, composed_agent(), code.describe(composed_settle), None)
+}
+
+fn revoked_child() -> lash.Outcome {
+    Failed("revoked test child")
+}
+
+fn composed_step(mut tx: store.Tx, h: lash.Handles, attempt: runner.triggers.Attempt,
+    take key: lash.EffectKey) -> Result[bool, store.Error] {
+    let w = composing_wiring() ?=> |_| Missing("child wiring")
+    let a = composed_agent()
+    let scope = lash.open_children(mut tx, h, key, attempt, code.describe(
+        compose_inside)) ?=> |_| Missing("child scope")
+    let names = lash.child_bindings(mut tx, h, a, scope) ?=> |_| Missing("child bindings")
+    if list.len(names) != 1u64 || names[0u64] != "bump" {
+        return Error(Missing("the parent could see itself"))
+    }
+    let intent = lash.ChildRequest(id: 1u64, name: "bump", args: b"{}")
+    let first = lash.submit_child(mut tx, h, a, w, scope, clone(intent)) ?=> |_| Missing(
+        "first child")
+    let duplicate = lash.submit_child(mut tx, h, a, w, scope, take intent) ?=> |_| Missing(
+        "duplicate child")
+    if first.effect.ordinal != 1u64 || duplicate.effect.ordinal != first.effect.ordinal {
+        return Error(Missing("child ordinal was allocated twice"))
+    }
+    let reply = lash.receive_child(mut tx, h, a, scope, 0u64) ?=> |_| Missing("child received")
+    match reply {
+        Waiting => Ok(false),
+        Ready(delivery) => {
+            if !same_child(delivery, first) {
+                return Error(Missing("wrong delivered child"))
+            }
+            let answer = lash.finish_children(mut tx, h, a, w, scope, delivery.sequence, 17u64,
+                Returned(Inline(string.into_bytes(clone(delivery.text)))),
+                code.describe(revoked_child)) ?=> |_| Missing("finish child")
+            if let Recorded = answer {
+                Ok(true)
+            } else {
+                Error(Missing("parent resume was not recorded"))
+            }
+        },
+    }
+}
+
+fn same_child(d: lash.ChildDelivery, child: lash.ChildId) -> bool {
+    if let Succeeded = d.status {
+        d.text == "1" && d.name == "bump" && d.id.vm == child.vm && d.id.effect.ordinal ==
+            child.effect.ordinal && d.sequence == 1u64
+    } else {
+        false
+    }
+}
+
+fn composed_drive(g: Grants, caller: store.Caller, take key: lash.EffectKey) -> Result[lash.Worked,
+    Capacity] waits {
+    let Some(ctx) = view g.context else {
+        return Ok(Lost)
+    }
+    let raw = bytes_of(key)
+    let arg: std.codec.Codec[lash.EffectKey] = std.codec.of()
+    let Ok(take entry) = runner.attempt_key(code.describe(composed_step), arg,
+        std.codec.of_bool()) else {
+        return Ok(Lost)
+    }
+    if let Ok(Returned(_)) = runner.trigger_call(ctx, take entry, take raw) {
+        Ok(Sent)
+    } else {
+        Ok(Lost)
+    }
+}
+
+fn composed_schema(mut d: store.Declare) -> Result[lash.Handles, store.Error] {
+    let mut handles = lash.declare_tables(mut d)?
+    lash.declare_children(mut d, mut handles)?
+    Ok(take handles)
+}
+
+fn composed_place(mut r: runner.Registry[Grants, lash.Handles]) -> Result[(),
+    runner.RegisterError] {
+    lash.register_standard(mut r, code.describe(composed_advance), code.describe(composed_effect),
+        code.describe(composed_settle), lash.select_handles, BYTES, BYTES)?
+    runner.granted(mut r, code.describe(composed_drive), BYTES, runner.DEFAULT_STEPS)?
+    let entry = code.describe(composed_step)
+    runner.register_attempt(mut r, entry, entry, fn(mut tx: store.Tx, h: lash.Handles,
+        attempt: runner.triggers.Attempt, take arg: lash.EffectKey, body: StaticFn[fn(mut store.Tx,
+        lash.Handles, runner.triggers.Attempt, take lash.EffectKey) -> Result[bool,
+        store.Error]]) -> Result[bool, store.Error] {
+        (code.callable(body))(mut tx, h, attempt, take arg)
+    }, BYTES, runner.DEFAULT_STEPS)
+}
+
+@test
+fn test_child_scope_park_and_replay(parent: Dir, clock: Clock, random: Random, tasks: Tasks,
+    net: Net, telemetry: Telemetry) -> Result[(), String] waits {
+    let mut name = string.with_capacity(32u64)
+    let dir = host.mkdtemp(parent, mut name) ?=> |_| "child scope directory"
+    let mut db = store.open(tasks, dir, clock, random,
+        runner.triggers.law_options()) ?=> |_| "child scope store"
+    let h = store.bind_declaration(mut db, Migrate, composed_schema) ?=> |_| "child scope schema"
+    let seeded = store.run(mut db, None, store.copy_env(h), fn(mut tx, handles) -> Result[(),
+        lash.Refused] {
+        lash.open_session(mut tx, handles, "scripted", All)?
+        let who = alice()
+        lash.set_reader(mut tx, handles, who, true)?
+        let _ = lash.submit(mut tx, handles, composed_agent(), composing_wiring()?, who, NextTurn,
+            lash.Submit(client_key: "child-scope", text: "compose"))?
+        Ok(())
+    }) ?=> |_| "seed child scope"
+    let Committed(saved) = take seeded else {
+        return Error("child scope submit was refused")
+    }
+    store.durable(mut db, saved.ticket) ?=> |_| "durable child scope"
+    store.close(take db) ?=> |_| "close child scope store"
+    let (model, model_in): (Sender[ModelAsk], Receiver[ModelAsk]) = channel.new(4u64)
+    let (tool, tool_in): (Sender[ToolAsk], Receiver[ToolAsk]) = channel.new(4u64)
+    let (seen, _): (Sender[()], Receiver[()]) = channel.new(1u64)
+    let models = task.spawn(tasks, bytes 65536u64, take model_in, model_service)
+    let tools = task.spawn(tasks, bytes 65536u64,
+        ToolSeed(inbox: take tool_in, seen: take seen, hold: 0u64), tool_service)
+    let services = Services(model: take model, tool: take tool, blobs: None)
+    let w = composing_wiring() ?=> |_| "child scope wiring"
+    let mut config = settings_of(code.describe(composed_place), lash.entries(w), dir, clock, random,
+        tasks, net, telemetry, copy_services(services), Some(IDLE_MS))
+    config.schema = code.describe(composed_schema)
+    let (running, stop, _) = launch(tasks, take config)
+    let ended = task.join(take running)
+    let _ = take stop
+    let calls = tool_ran(services)
+    let _ = take services
+    let _ = task.join(take models)
+    let _ = task.join(take tools)
+    match ended {
+        Ok(Ok(Stopped(_))) => (),
+        Ok(Error(problem)) => return Error(runner.start_text(problem)),
+        _ => return Error("child scope Runner did not stop cleanly"),
+    }
+    let mut reopened = store.open(tasks, dir, clock, random,
+        runner.triggers.law_options()) ?=> |_| "reopen child scope"
+    let handles = store.bind_declaration(mut reopened, Open,
+        composed_schema) ?=> |_| "reopen child scope schema"
+    let snap = store.snapshot(reopened)
+    let reader = store.reader(reopened, store.READER_PIN_MIN) ?=> |_| "child scope reader"
+    let last = store.get(reader, snap, handles.entries, 4u64) ?=> |_| "parent result receipt"
+    let run = store.get(reader, snap, handles.runs, 0u64) ?=> |_| "parent run receipt"
+    let local_state = store.get(reader, snap, handles.session, 0u64) ?=> |_| "session receipt"
+    let owner = lash.EffectKey(run: 0u64, round: 0u64, kind: lash.TOOL, ordinal: 0u64)
+    let ordinal = lash.EffectKey(run: 0u64, round: 0u64, kind: lash.TOOL, ordinal: 1u64)
+    let parent_effect = store.get(reader, snap, handles.effects, owner) ?=> |_| "parent effect"
+    let child_effect = store.get(reader, snap, handles.effects, ordinal) ?=> |_| "child effect"
+    let _ = take snap
+    let _ = take reader
+    store.close(take reopened) ?=> |_| "close child scope receipts"
+    std.dir.remove_all(parent, name) ?=> |_| "child scope cleanup"
+    if let (Some(Assistant(answer)), Some(finished)) = (last, run) {
+        if let Finished(Answered) = finished.phase {
+            if answer.text == "composed" && calls == 1u64 {
+                return Ok(())
+            }
+        }
+    }
+    let rows = match local_state {
+        Some(s) => s.next_pos,
+        None => 0u64,
+    }
+    let parent_state = show_effect(parent_effect)
+    let child_state = show_effect(child_effect)
+    Error(
+        "expected one sibling dispatch and one parent result, observed \(calls:d) dispatches, \(rows:d) transcript rows, parent \(parent_state), child \(child_state)")
+}
+
+fn show_effect(value: Option[lash.Effect]) -> String {
+    if let Some(record) = value {
+        match record.phase {
+            Pending => "pending",
+            Held => "held",
+            Parked(_) => "parked",
+            Sealed => "sealed",
+            Dispatched(_) => "dispatched",
+            Settled(Tool(Failed(why))) => "failed: \(why)",
+            Settled(Tool(Gone)) => "gone",
+            Settled(_) => "settled",
+            Doubted => "doubted",
+        }
+    } else {
+        "absent"
+    }
+}

@@ -15,8 +15,8 @@ fn scripted_place(take supplied: platform.local.Supplied, s: notes.main.Services
     runner.PlaceConfig[notes.main.Grants, notes.main.Handles, notes.main.Services, ()], Capacity] {
     let mut config = notes.main.wired_settings(runner.memory_backing(), supplied.clock,
         supplied.random, supplied.tasks, supplied.net, supplied.telemetry, notes.main.Services(
-        helper: conn.client(s.helper), clock: s.clock, live: None, stream: notes.main.copy_stream(
-        s.stream, supplied.name)))
+        helper: conn.client(s.helper), clock: s.clock, live: None,
+        stream: notes.main.copy_stream(s.stream, supplied.name)))
     config.place = code.describe(scripted_entries)
     Ok(take config)
 }
@@ -58,8 +58,8 @@ fn scripted_revoke(d: lash.gateway.Door, credential: Bytes, clock: Clock, random
     }
     let keys = result.unwrap(runner.fixture.entry_keys(code.describe(scripted_entries)))
     let Ok(take opened) = runner.fixture.client_dial(tasks, runner.client.worker_cost(
-        SocketWorkers), dialer, clock, random, keys, clone(notes.main.wire().socket), Some(clone(
-        credential)), None) else {
+        SocketWorkers), dialer, clock, random, keys, clone(notes.main.wire().socket),
+        Some(clone(credential)), None) else {
         return Error("could not connect for revocation")
     }
     let mut client = take opened
@@ -132,17 +132,17 @@ pub fn main(out: Stdout, input: Stdin, data: Dir, clock: Clock, random: Random, 
     let front = lash.gateway_http.Front(bind: code.describe(lash.gateway.local_caller),
         bind_bytes: 4096u64, bind_steps: 65536u64, authority: string.into_bytes("localhost"),
         submit: runner.client.transact_entry(code.describe(notes.main.submit_entry)),
-        decide: runner.client.transact_entry(code.describe(notes.main.decide_entry)), settle: Some(
-        runner.client.transact_entry(code.describe(notes.main.settle_release_entry))),
+        decide: runner.client.transact_entry(code.describe(notes.main.decide_entry)),
+        settle: Some(runner.client.transact_entry(code.describe(notes.main.settle_release_entry))),
         keys: result.unwrap(runner.client.entry_keys(code.describe(scripted_entries))),
-        socket: clone(notes.main.wire().socket), agent: "scripted", narrow: All, preview: Some(
-        lash.preview.door(hub)), tasks: tasks, clock: clock, random: random, net: net,
+        socket: clone(notes.main.wire().socket), agent: "scripted", narrow: All,
+        preview: Some(lash.preview.door(hub)), tasks: tasks, clock: clock, random: random, net: net,
         tail_lines: 4u64, within_ms: notes.main.HTTP_MS, beat_ms: 200u64, conn_bytes: 8388608u64,
         conns_max: 8u64, head_max: 8192u64, body_max: 65536u64)
     let served = lash.gateway_http.serve(d, take front, take listener)
     notes.main.count(out, "port ", int.widen(address.port))
-    let watching = task.spawn(tasks, bytes 65536u64, ScriptedWatch(door: lash.gateway.copy_door(d),
-        out: out, clock: clock), scripted_downs)
+    let watching = task.spawn(tasks, bytes 65536u64,
+        ScriptedWatch(door: lash.gateway.copy_door(d), out: out, clock: clock), scripted_downs)
     scripted_controls(input, out, data, d, clock, random, tasks, net)
     let _ = task.cancel_join(take watching)
     lash.gateway_http.halt(take served)

@@ -308,7 +308,9 @@ pub type Handles: shareable + send {
     fork_cuts: store.Table[u64, u64],
     mcp_catalog: store.Table[String, mcp_tools.Remote],
     triggers: runner.triggers.Tables,
-    source: release.Tables
+    source: release.Tables,
+    meters: MeterTables,
+    children: Option[ChildTables]
 }
 
 fn session_name() -> String {
@@ -366,8 +368,8 @@ fn inbox_schema(mut s: std.codec.Schema) -> Result[(), std.codec.EncodeError] {
 }
 
 fn inbox_key() -> std.codec.Key[InboxKey] {
-    std.codec.key_make(code.describe(put_inbox_key), code.describe(take_inbox_key), code.describe(
-        inbox_schema))
+    std.codec.key_make(code.describe(put_inbox_key), code.describe(take_inbox_key),
+        code.describe(inbox_schema))
 }
 
 fn put_effect_key(k: EffectKey, out: std.key_sink.Sink) {
@@ -395,8 +397,8 @@ fn quad_schema(mut s: std.codec.Schema) -> Result[(), std.codec.EncodeError] {
 }
 
 fn effect_key() -> std.codec.Key[EffectKey] {
-    std.codec.key_make(code.describe(put_effect_key), code.describe(take_effect_key), code.describe(
-        quad_schema))
+    std.codec.key_make(code.describe(put_effect_key), code.describe(take_effect_key),
+        code.describe(quad_schema))
 }
 
 fn put_wait_key(k: WaitKey, out: std.key_sink.Sink) {
@@ -415,8 +417,8 @@ pub fn take_wait_key(raw: Bytes, mut at: u64) -> Result[WaitKey, std.codec.Decod
 }
 
 pub fn wait_key() -> std.codec.Key[WaitKey] {
-    std.codec.key_make(code.describe(put_wait_key), code.describe(take_wait_key), code.describe(
-        quad_schema))
+    std.codec.key_make(code.describe(put_wait_key), code.describe(take_wait_key),
+        code.describe(quad_schema))
 }
 
 // Re-running the migration on a migrated store is a no-op, as for the
@@ -457,6 +459,8 @@ pub fn declare_tables(mut d: store.Declare) -> Result[Handles, store.Error] {
         mcp_catalog: take mcp_catalog,
         triggers: take trigger_tables,
         source: release.declare_tables(mut d)?,
+        meters: declare_meters(mut d)?,
+        children: None,
     ))
 }
 
@@ -478,9 +482,10 @@ pub type Request: codec + send {
 
 // What an Inside tool is given: its call's key, which `resume` takes, and its
 // arguments.
-pub type Invoke: codec + send {
+pub type Invoke: send {
     key: EffectKey,
-    args: Bytes
+    args: Bytes,
+    invocation: Invocation
 }
 
 // An Inside tool answers now, or Later: it has written whatever row will

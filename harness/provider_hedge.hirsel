@@ -176,8 +176,8 @@ fn first_bytes(job: ProbeJob) -> Result[FirstBytes, lash.ModelFault] waits {
     }
     let endpoint = Endpoint(address: job.endpoint.address, authority: clone(job.endpoint.authority),
         prefix: clone(job.endpoint.prefix), security: take security)
-    let provider = Provider(model: clone(job.model), endpoint: take endpoint, key: secret.share(
-        job.key), bounds: job.bounds, deadline_ms: 0u64)
+    let provider = Provider(model: clone(job.model), endpoint: take endpoint,
+        key: secret.share(job.key), bounds: job.bounds, deadline_ms: 0u64)
     let mut response = open_stream(job.net, job.clock, provider, job.body, job.deadline,
         job.history)?
     let mut chunk: Bytes = list.with_capacity(8192u64)
@@ -234,8 +234,8 @@ fn race(w: Worker, n: Net, clock: Clock, p: Provider, text: String, started: u64
     let Some(take main_probe) = probe(w, to, n, clock, p, text, deadline, None) else {
         return None
     }
-    let alarm = ProbeTimer(clock: clock, at: int.saturating_add(started, delay), to: channel.sender(
-        to))
+    let alarm = ProbeTimer(clock: clock, at: int.saturating_add(started, delay),
+        to: channel.sender(to))
     let timer = match task.try_spawn(w.tasks, bytes 4096u64, take alarm, fire_probe_timer) {
         Ok(take child) => take child,
         Error(_) => {
@@ -308,13 +308,13 @@ pub fn ask_hedged(w: Worker, n: Net, clock: Clock, p: Provider, take req: lash.R
                     take packet
                 let mut ready = take response
                 return read_stream(mut ready.connection, p.model.dialect, p.bounds, ready.delay,
-                    mut sink, take chunk, Some(TokenTiming(history: channel.sender(w.history),
-                    clock: clock, start: start)))
+                    mut sink, take chunk, Some(
+                    TokenTiming(history: channel.sender(w.history), clock: clock, start: start)))
             }
         }
     }
     let mut response = open_stream(n, clock, p, text, deadline, Some(channel.sender(w.history)))?
     read_stream(mut response.connection, p.model.dialect, p.bounds, response.delay, mut sink,
-        list.with_capacity(8192u64), Some(TokenTiming(history: channel.sender(w.history),
-        clock: clock, start: started)))
+        list.with_capacity(8192u64),
+        Some(TokenTiming(history: channel.sender(w.history), clock: clock, start: started)))
 }

@@ -516,3 +516,39 @@ history headers. Denied requests leave a cold place asleep.
 | `test_harness_fixes` | Checks cache usage and both Anthropic cache modes, typed model faults and the retry trigger, and the UTF-8 excerpt sent to the provider. | Wire fixtures, the recorded trigger due time and a hand-derived excerpt. |
 
 M1 runs over `std.sim.fs` with a 64 KiB port room. A first life that neither ends nor goes idle within a second of its fault is stopped, and the cut follows; 92 of the 217 cases need that stop (REPORT F10). M1 takes about 150 seconds.
+
+## Class sessions and local usage
+
+A Hub uses `ensure_class_session` with its approved `Places` grant, an
+authenticated tenant key, a session key, and the initial model, tool narrowing
+and reader. `list_class_sessions` narrows the grant to one tenant.
+`remove_class_session` follows the class's retirement policy. The child reads
+its own launcher-issued grant with `class_session` and passes the result to
+`start_class_session` in its initialization transaction. Repeating startup
+keeps the existing session and reader policy.
+
+Register `local_usage_query` with the child's Runner to expose a snapshot of
+the session's counters. It checks the bound caller's reader grant and both
+identity fields. The counters include provider-reported tokens, tool calls
+within the round allowance, started turns and the elapsed milliseconds of
+finished turns. A metered tool can commit its own deterministic step count
+with `record_tool_steps` in the same transaction that finishes the effect.
+The session stores one step receipt per effect. A tenant can total its
+authorized sessions by querying those children.
+
+## Composing tools
+
+A Place that installs composing tools declares their child tables with
+`declare_children` and registers its granted driver in its Runner and
+`allow_child_driver` wiring. Its Inside tool records the application input
+and calls `park_children` using the invocation supplied by Lash before
+returning `Later`. Every driver operation opens an opaque scope with the
+driver's fenced Runner attempt and the original Inside binding.
+
+`submit_children` reserves each batch against the shared round allowance.
+Retried intent IDs must have the same names and arguments. Only direct
+model calls enter the transcript. A parent's driver receives child outcomes
+in settlement order through `receive_child` and completes through
+`finish_children`. Sibling dispatch uses the bound caller, input schema,
+repair, gates and approval or effect receipt. A caller reviewing a held
+child can obtain its parent and repaired arguments through `child_approval`.

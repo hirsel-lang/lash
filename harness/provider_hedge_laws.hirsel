@@ -159,8 +159,8 @@ fn hedge_advance(mut tx: store.Tx, h: lash.Handles, caller: store.Caller,
 
 fn hedge_effect(g: HedgeGrants, caller: store.Caller, take key: lash.EffectKey) -> Result[
     lash.Worked, Capacity] waits {
-    lash.effect(g.context, g.handles, g, take key, hedge_agent(g.service.enabled), code.describe(
-        hedge_settle), None)
+    lash.effect(g.context, g.handles, g, take key, hedge_agent(g.service.enabled),
+        code.describe(hedge_settle), None)
 }
 
 fn hedge_settle(mut tx: store.Tx, h: lash.Handles, attempt: runner.triggers.Attempt,
@@ -219,13 +219,13 @@ fn law_hedge_charge(parent: Dir, clock: Clock, random: Random, tasks: Tasks, net
         clock: virtual_clock, plan: take plan, queue_bytes: 8192u64), serve_link)
     let loopback = std.net.localhost(0u16)
     let (listener, address) = result.unwrap(host.listen(fake, loopback, 2u16))
-    let peer = task.spawn(tasks, bytes 1048576u64, HedgePeer(listener: take listener, clock: clock,
-        hedge: enabled), serve_hedge_peer)
+    let peer = task.spawn(tasks, bytes 1048576u64,
+        HedgePeer(listener: take listener, clock: clock, hedge: enabled), serve_hedge_peer)
     let (worker, history) = provider.worker(tasks, 262144u64)
     let service = HedgeServices(worker: take worker, net: fake, address: address, clock: clock,
         enabled: enabled)
-    let config = runner.TriggerConfig(entries: lash.entries(hedge_wire()), author: store.Caller(
-        issuer: 0u8, subject: b""))
+    let config = runner.TriggerConfig(entries: lash.entries(hedge_wire()),
+        author: store.Caller(issuer: 0u8, subject: b""))
     let config_grants: runner.Grants[HedgeGrants, lash.Handles, HedgeServices] = runner.Grants(
         attempt: Some(runner.Mint(seed: take service, mint: grant_hedge, mint_bytes: 65536u64,
         mint_steps: runner.DEFAULT_STEPS)), call: None, claim: None, bind: None)
@@ -239,9 +239,9 @@ fn law_hedge_charge(parent: Dir, clock: Clock, random: Random, tasks: Tasks, net
         schema: code.describe(lash.declare_tables), session: take session, max_sessions: 1u64,
         proxies: list.new(), publisher_bytes: Some(HEDGE_ENTRY_BYTES), listen: Network(loopback),
         net: net, tasks: tasks, clock: clock, random: random, telemetry: telemetry,
-        stop: runner.Stop(lag_ms: 0u64, grace_ms: 200u64), wire: None, grants: Some(
-        take config_grants), triggers: Some(take config), idle: Some(300u64), http: None,
-        members: None)
+        stop: runner.Stop(lag_ms: 0u64, grace_ms: 200u64), wire: None,
+        grants: Some(take config_grants), triggers: Some(take config), idle: Some(300u64),
+        http: None, members: None)
     let (stop, from): (Sender[()], Receiver[()]) = channel.new(1u64)
     let status = result.unwrap(runner.status_root())
     let ended = runner.operate(take settings, take from, latest.handle(status), None)
@@ -296,8 +296,8 @@ fn law_hedge_charge(parent: Dir, clock: Clock, random: Random, tasks: Tasks, net
         if answer.text != text || e.dispatches != dispatches {
             return Error(23u64)
         }
-        let run = option.unwrap(result.unwrap(store.get(result.unwrap(store.reader(db, 0u64)),
-            store.snapshot(db), h.runs, id)))
+        let run = option.unwrap(result.unwrap(
+            store.get(result.unwrap(store.reader(db, 0u64)), store.snapshot(db), h.runs, id)))
         if run.spend.reserved != 0u64 || run.spend.known != 2u64 || run.spend.unresolved !=
             (dispatches - 1u64) * 2u64 {
             return Error(24u64)

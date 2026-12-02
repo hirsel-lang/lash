@@ -4,15 +4,57 @@ version = 2
 [[package]]
 id = "hirsel.ai/h2@4"
 version = "4.1.0"
-root = "sha256:bbf14fdc411a7a8e23323dfe9fb83a2794f6dda7efd66c0d4e1f439f31a977fc"
+root = "sha256:c1ec9704ffedb1d5e46f990e6f64d2861cd09aeb644a31f83052eec40586cd97"
 source = "via:runner@1"
 edges = ["std@1"]
+
+[[package]]
+id = "hirsel.ai/h3@1"
+version = "1.0.0"
+root = "sha256:58ec4f421318afbed74bac79ecc203c318e3b6614565256cfd2f890a4f1a0389"
+source = "via:runner@1"
+edges = ["hirsel.ai/quic@1", "std@1"]
+
+[[package]]
+id = "hirsel.ai/jsonschema@1"
+version = "1.0.1"
+root = "sha256:bc70c12a41cfec2bbdf03a7b8abbea0c20104d480eada043e47f8d8a3332e055"
+source = "git:https://github.com/hirsel-lang/jsonschema#be42618b60fcb403cdc983cd241555b035753bb1"
+edges = ["hirsel.ai/regex@2", "std@1"]
 
 [[package]]
 id = "hirsel.ai/lash@1"
 version = "1.0.0"
 source = "member:harness"
-edges = ["hirsel.ai/search@1", "mcp@1", "platform@1", "runner@1", "std@1", "store@1"]
+edges = ["hirsel.ai/jsonschema@1", "hirsel.ai/mcp@1", "hirsel.ai/s3@1", "hirsel.ai/search@1", "platform@1", "runner@1", "std@1", "store@1"]
+
+[[package]]
+id = "hirsel.ai/mcp@1"
+version = "1.0.0"
+root = "sha256:9ac8137bf98b9b43697075f4426c66c727f90b211fa4c67c4b74e8a258dac313"
+source = "git:https://github.com/hirsel-lang/mcp#010185d8101bac4fa1e171d64ad4117871fa68b0"
+edges = ["jwtbind@1", "std@1", "store@1"]
+
+[[package]]
+id = "hirsel.ai/quic@1"
+version = "1.0.0"
+root = "sha256:f1b60d02e9a3874f15867df797332a12624b96b4da204a1ce30ee51bddce1939"
+source = "via:hirsel.ai/h3@1"
+edges = ["std@1"]
+
+[[package]]
+id = "hirsel.ai/regex@2"
+version = "2.0.1"
+root = "sha256:1d7ed4deb338d7b408bcecb205b8e67e803a63081634b15dd8aceafd13c2047f"
+source = "via:hirsel.ai/jsonschema@1"
+edges = ["std@1"]
+
+[[package]]
+id = "hirsel.ai/s3@1"
+version = "1.0.0"
+root = "sha256:4d56ab6b0314f041cb9911078f6f592d4abc9fe9dbfa0286ce38fd9a95d44e40"
+source = "git:https://github.com/hirsel-lang/s3#29683731bcc925a28f55e36542bc3dbcfaf2645a"
+edges = ["std@1"]
 
 [[package]]
 id = "hirsel.ai/search@1"
@@ -52,19 +94,14 @@ source = "member:notes"
 edges = ["hirsel.ai/lash@1", "runner@1", "std@1", "store@1"]
 
 [[package]]
-id = "mcp@1"
-source = "toolchain"
-edges = ["jwtbind@1", "std@1", "store@1"]
-
-[[package]]
 id = "platform@1"
 source = "toolchain"
-edges = ["runner@1", "std@1", "store@1"]
+edges = ["hirsel.ai/s3@1", "runner@1", "std@1", "store@1"]
 
 [[package]]
 id = "runner@1"
 source = "toolchain"
-edges = ["hirsel.ai/h2@4", "std@1", "store@1"]
+edges = ["hirsel.ai/h2@4", "hirsel.ai/h3@1", "hirsel.ai/quic@1", "hirsel.ai/s3@1", "std@1", "store@1"]
 
 [[package]]
 id = "std@1"
@@ -74,4 +111,4 @@ edges = []
 [[package]]
 id = "store@1"
 source = "toolchain"
-edges = ["std@1"]
+edges = ["hirsel.ai/s3@1", "std@1"]

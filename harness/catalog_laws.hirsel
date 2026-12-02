@@ -13,7 +13,7 @@ fn update_catalog(mut db: store.Db, input: String) -> () waits {
     let remote = result.unwrap(mcp_tools.listing("fixture", pages))
     let changed = store.run(mut db, None, (store.copy_env(h), store.copy_env(remote)), fn(mut tx,
         call_env) -> Result[(), store.Error] {
-        mcp_tools.replace(mut tx, call_env.0 .mcp_catalog, call_env.1)
+        mcp_tools.replace(mut tx, call_env.0.mcp_catalog, call_env.1)
     })
     match take changed {
         Ok(Committed(_)) => (),
@@ -23,25 +23,26 @@ fn update_catalog(mut db: store.Db, input: String) -> () waits {
 
 fn ready_catalog_call(mut db: store.Db, round: u64, name: String) -> () waits {
     let h = result.unwrap(store.bind_declaration(mut db, Open, lash.declare_tables))
-    let ran = store.run(mut db, None, (store.copy_env(name), store.copy_env(round), store.copy_env(
-        h)), fn(mut tx, call_env) -> Result[(), store.Error] {
+    let ran = store.run(mut db, None,
+        (store.copy_env(name), store.copy_env(round), store.copy_env(h)), fn(mut tx, call_env) ->
+        Result[(), store.Error] {
         let key = lash.EffectKey(run: 0u64, round: call_env.1, kind: lash.MODEL, ordinal: 0u64)
-        let Some(take row) = store.fetch(tx, call_env.2 .effects, key)? else {
+        let Some(take row) = store.fetch(tx, call_env.2.effects, key)? else {
             return Error(Missing("model effect"))
         }
         let mut model_effect = take row
         let mut calls: List[lash.Call] = list.new()
-        list.push(mut calls, lash.Call(id: "echo-call", name: clone(call_env.0), args: Inline(
-            string.into_bytes("{\"text\":\"hello\"}"))))
+        list.push(mut calls, lash.Call(id: "echo-call", name: clone(call_env.0),
+            args: Inline(string.into_bytes("{\"text\":\"hello\"}"))))
         let answer = lash.Answer(text: "", calls: take calls, stop: "tool_use", usage: usage())
         model_effect.phase = Settled(Model(take answer))
-        store.put(mut tx, call_env.2 .effects, key, model_effect)?
-        let Some(take old) = store.fetch(tx, call_env.2 .runs, 0u64)? else {
+        store.put(mut tx, call_env.2.effects, key, model_effect)?
+        let Some(take old) = store.fetch(tx, call_env.2.runs, 0u64)? else {
             return Error(Missing("run"))
         }
         let mut run = take old
         run.phase = AnswerReady(call_env.1, 0u64)
-        store.put(mut tx, call_env.2 .runs, 0u64, run)
+        store.put(mut tx, call_env.2.runs, 0u64, run)
     })
     match take ran {
         Ok(Committed(_)) => (),
@@ -53,8 +54,8 @@ fn ready_catalog_call(mut db: store.Db, round: u64, name: String) -> () waits {
 fn held_key(mut db: store.Db, round: u64) -> Bytes waits {
     let h = result.unwrap(store.bind_declaration(mut db, Open, lash.declare_tables))
     let key = lash.WaitKey(run: 0u64, slot: 0u64, kind: lash.APPROVAL, generation: round)
-    match result.unwrap(store.get(result.unwrap(store.reader(db, 0u64)), store.snapshot(db),
-        h.waits, key)) {
+    match result.unwrap(
+        store.get(result.unwrap(store.reader(db, 0u64)), store.snapshot(db), h.waits, key)) {
         Some(Open(take approval, _, _)) => take approval,
         _ => fail("expected an MCP approval"),
     }

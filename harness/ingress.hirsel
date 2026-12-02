@@ -11,8 +11,8 @@ pub fn submit[G: send, App: inert + send](mut tx: store.Tx, h: Handles, a: Agent
         return Error(TooLarge)
     }
     let Submit(client_key: take client_key, text: take text) = take m
-    lodge(mut tx, h, a, w, InboxKey(caller: clone(caller), client_key: take client_key), Input(when,
-        take text))
+    lodge(mut tx, h, a, w, InboxKey(caller: clone(caller), client_key: take client_key),
+        Input(when, take text))
 }
 
 // Admits a session command. It applies at the next turn boundary, ahead of
@@ -20,8 +20,8 @@ pub fn submit[G: send, App: inert + send](mut tx: store.Tx, h: Handles, a: Agent
 pub fn command[G: send, App: inert + send](mut tx: store.Tx, h: Handles, a: Agent[G, App],
     w: Wiring, caller: store.Caller, take client_key: String, take c: Command) -> Result[
     Disposition, Refused] {
-    lodge(mut tx, h, a, w, InboxKey(caller: clone(caller), client_key: take client_key), Command(
-        take c))
+    lodge(mut tx, h, a, w, InboxKey(caller: clone(caller), client_key: take client_key),
+        Command(take c))
 }
 
 fn lodge[G: send, App: inert + send](mut tx: store.Tx, h: Handles, a: Agent[G, App], w: Wiring,
@@ -110,9 +110,10 @@ fn boundary[G: send, App: inert + send](mut tx: store.Tx, h: Handles, a: Agent[G
             s.next_run = id + 1u64
             s.active_run = Some(id)
             disposed(mut tx, h, row.key, Placed(id))?
+            meter_start(mut tx, h)?
             let run = Run(caller: clone(row.key.caller), phase: Preparing, round: 0u64,
-                rounds_left: a.limits.rounds, stalled: 0u64, spend: Spend(known: 0u64,
-                reserved: 0u64, unresolved: 0u64))
+                rounds_left: a.limits.rounds, stalled: 0u64,
+                spend: Spend(known: 0u64, reserved: 0u64, unresolved: 0u64))
             kept(store.put(mut tx, h.runs, id, clone(run)))?
             kept(store.put(mut tx, h.session, 0u64, clone(s)))?
             return prepare(mut tx, h, a, w, mut s, id, clone(run))
@@ -128,8 +129,8 @@ fn apply(mut tx: store.Tx, h: Handles, mut s: Session, c: Command) -> Result[(),
         },
         Compact(seed) => {
             let base = s.next_pos
-            let _ = open_frame(mut tx, h, mut s, FrameOpen(base: base, reason: "compact",
-                seed: clone(seed)))?
+            let _ = open_frame(mut tx, h, mut s,
+                FrameOpen(base: base, reason: "compact", seed: clone(seed)))?
         },
     }
     Ok(())

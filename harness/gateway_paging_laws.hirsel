@@ -65,8 +65,8 @@ fn tail_and_history(net: Net, clock: Clock, port: u16, me: Bytes, again: bool) -
     if !same_rows(rows, tool_finished_rows(again)) {
         return 9u64
     }
-    let (refused, _) = http(net, clock, port, "GET", "/sessions/0/history?before=4&lines=0", person(
-        me), list.new())
+    let (refused, _) = http(net, clock, port, "GET", "/sessions/0/history?before=4&lines=0",
+        person(me), list.new())
     if refused != 400u16 {
         return 10u64
     }

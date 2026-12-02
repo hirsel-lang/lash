@@ -252,8 +252,8 @@ pub fn source(read_handle: store.Reader, snap: store.Snapshot, t: Tables, tree: 
     let mut files: List[places.TreeFile] = list.new()
     while let Some((take path, take text)) = store.next(read_handle, mut rows)? {
         hash_file(mut hash, path, text)
-        list.push(mut files, places.TreeFile(path: take path, content: string.into_bytes(
-            take text)))
+        list.push(mut files,
+            places.TreeFile(path: take path, content: string.into_bytes(take text)))
     }
     if tree_hash(take hash) != tree {
         return Ok(None)
@@ -440,7 +440,7 @@ pub fn publish_step[G: send, App: inert + send](mut db: store.Db, h: lash.Handle
             store.copy_env(state))
         match store.run(mut db, Some(runner.DEFAULT_STEPS), take env, fn(mut tx, e) -> Result[
             lash.Filed, lash.Refused] {
-            settle(mut tx, e.0, e.0 .source, e.1, e.2, clone(e.3), clone(e.4))
+            settle(mut tx, e.0, e.0.source, e.1, e.2, clone(e.3), clone(e.4))
         }) ?=> Store {
             Committed(store.Done(ticket: take ticket, ..)) => store.durable(mut db,
                 take ticket) ?=> Store,

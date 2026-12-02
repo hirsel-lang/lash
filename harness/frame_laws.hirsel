@@ -26,9 +26,9 @@ fn at_round(mut db: store.Db, round: u64) -> () waits {
     let h = result.unwrap(store.bind_declaration(mut db, Open, lash.declare_tables))
     let set = store.run(mut db, None, (store.copy_env(round), store.copy_env(h)), fn(mut tx,
         call_env) -> Result[(), store.Error] {
-        store.put(mut tx, call_env.1 .runs, 0u64, lash.Run(caller: alice(), phase: Preparing,
-            round: call_env.0, rounds_left: 8u64, stalled: 0u64, spend: lash.Spend(known: 0u64,
-            reserved: 0u64, unresolved: 0u64)))
+        store.put(mut tx, call_env.1.runs, 0u64, lash.Run(caller: alice(), phase: Preparing,
+            round: call_env.0, rounds_left: 8u64, stalled: 0u64,
+            spend: lash.Spend(known: 0u64, reserved: 0u64, unresolved: 0u64)))
     })
     match take set {
         Ok(Committed(_)) => (),
@@ -39,10 +39,10 @@ fn at_round(mut db: store.Db, round: u64) -> () waits {
 fn frame_rows(mut db: store.Db) -> List[(u64, lash.Frame)] waits {
     let h = result.unwrap(store.bind_declaration(mut db, Open, lash.declare_tables))
     let mut out: List[(u64, lash.Frame)] = list.new()
-    let mut rows = result.unwrap(store.scan(result.unwrap(store.reader(db, 0u64)), store.snapshot(
-        db), h.frames, Unbounded, Unbounded))
-    while let Some((base, f)) = result.unwrap(store.next(result.unwrap(store.reader(db, 0u64)),
-        mut rows)) {
+    let mut rows = result.unwrap(store.scan(result.unwrap(store.reader(db, 0u64)),
+        store.snapshot(db), h.frames, Unbounded, Unbounded))
+    while let Some((base, f)) = result.unwrap(
+        store.next(result.unwrap(store.reader(db, 0u64)), mut rows)) {
         list.push(mut out, (base, clone(f)))
     }
     take out
@@ -50,8 +50,8 @@ fn frame_rows(mut db: store.Db) -> List[(u64, lash.Frame)] waits {
 
 fn entry_at(mut db: store.Db, p: u64) -> Option[lash.Entry] waits {
     let h = result.unwrap(store.bind_declaration(mut db, Open, lash.declare_tables))
-    result.unwrap(store.get(result.unwrap(store.reader(db, 0u64)), store.snapshot(db), h.entries,
-        p))
+    result.unwrap(
+        store.get(result.unwrap(store.reader(db, 0u64)), store.snapshot(db), h.entries, p))
 }
 
 // The four hand-placed entries: 0 "first", 1 the baseline, 2 "a", 3 "u2".
@@ -95,16 +95,16 @@ pub fn law_frames_open_once(parent: Dir, clock: Clock, random: Random, tasks: Ta
     let opened = store.run(mut db, None, (store.copy_env(h), store.copy_env(w)), fn(mut tx,
         call_env) -> Result[lash.Disposition, lash.Refused] {
         lash.open_session(mut tx, call_env.0, "scripted", All)?
-        lash.submit(mut tx, call_env.0, crash_agent(), call_env.1, alice(), NextTurn, lash.Submit(
-            client_key: "k", text: "first"))
+        lash.submit(mut tx, call_env.0, crash_agent(), call_env.1, alice(), NextTurn,
+            lash.Submit(client_key: "k", text: "first"))
     })
     match take opened {
         Ok(Committed(_)) => (),
         _ => fail("frames: submit did not commit")
     }
     let grown = store.run(mut db, None, h, fn(mut tx, call_env) -> Result[(), store.Error] {
-        store.put(mut tx, call_env.entries, 2u64, Assistant(lash.Answer(text: "a",
-            calls: list.new(), stop: "end", usage: usage())))?
+        store.put(mut tx, call_env.entries, 2u64,
+            Assistant(lash.Answer(text: "a", calls: list.new(), stop: "end", usage: usage())))?
         store.put(mut tx, call_env.entries, 3u64, User("u2"))?
         let Some(take found) = store.fetch(tx, call_env.session, 0u64)? else {
             return Error(Missing("session"))
@@ -139,8 +139,8 @@ pub fn law_frames_open_once(parent: Dir, clock: Clock, random: Random, tasks: Ta
     at_round(mut db, 2u64)
     kick(mut db, framing())
     let rows = frame_rows(mut db)
-    if bad == 0u64 && !(list.len(rows) == 1u64 && rows[0].0 == 2u64 && rows[0].1 .parent == 0u64 &&
-        rows[0].1 .seed == "S") {
+    if bad == 0u64 && !(list.len(rows) == 1u64 && rows[0].0 == 2u64 && rows[0].1.parent == 0u64 &&
+        rows[0].1.seed == "S") {
         bad = 2u64
     }
     let r2 = asked_at(mut db, 0u64, 2u64)

@@ -46,8 +46,8 @@ fn listen(h: Host, hub: lash.preview.Hub, model: String, take live: Option[notes
         telemetry: h.telemetry), notes.main.helper_service)
     let way = lash.gateway.doorway(notes.main.seed_schema)
     let d = lash.gateway.door_of(way)
-    let stream = Some(notes.main.Stream(door: lash.preview.producer(lash.preview.door(hub)),
-        group: ""))
+    let stream = Some(
+        notes.main.Stream(door: lash.preview.producer(lash.preview.door(hub)), group: ""))
     let seed = notes.main.Services(helper: conn.client(ask), clock: h.clock, live: take live,
         stream: take stream)
     let config = lash.gateway.GatewayConfig(root: h.data, options: notes.main.options(),
@@ -68,8 +68,8 @@ fn listen(h: Host, hub: lash.preview.Hub, model: String, take live: Option[notes
     let front = lash.gateway_http.Front(bind: code.describe(lash.gateway.local_caller),
         bind_bytes: 4096u64, bind_steps: 65536u64, authority: string.into_bytes("localhost"),
         submit: runner.client.transact_entry(code.describe(notes.main.submit_entry)),
-        decide: runner.client.transact_entry(code.describe(notes.main.decide_entry)), settle: Some(
-        runner.client.transact_entry(code.describe(notes.main.settle_release_entry))),
+        decide: runner.client.transact_entry(code.describe(notes.main.decide_entry)),
+        settle: Some(runner.client.transact_entry(code.describe(notes.main.settle_release_entry))),
         keys: result.unwrap(runner.client.entry_keys(code.describe(notes.main.place))),
         socket: clone(notes.main.wire().socket), agent: string.from(model), narrow: All,
         preview: Some(lash.preview.door(hub)), tasks: h.tasks, clock: h.clock, random: h.random,
@@ -94,8 +94,9 @@ fn boot(h: Host, model: String, upstream: Option[(Addr, Secret)]) -> Result[(), 
     let hub = lash.preview.start(h.tasks, 1048576u64, 4096u64)
     let live = match upstream {
         Some((address, key)) => Some(notes.main.Live(net: h.net, address: address,
-            key: secret.share(key), out: h.out, preview: lash.preview.producer(lash.preview.door(
-            hub)), group: "", model: string.from(model))),
+            key: secret.share(key), out: h.out,
+            preview: lash.preview.producer(lash.preview.door(hub)), group: "",
+            model: string.from(model))),
         None => None,
     }
     let ran = listen(h, hub, model, take live)
@@ -235,7 +236,7 @@ fn pin_submit(h: Host, d: lash.gateway.Door, take message: PinSubmit) -> Result[
         if let Applied = result {
             return Error(Conflict)
         }
-        store.put(mut tx, request.0 .tables.stats, PINNED_SUBMIT_BASE, request.3) ?=> |_| Storage
+        store.put(mut tx, request.0.tables.stats, PINNED_SUBMIT_BASE, request.3) ?=> |_| Storage
         Ok(())
     }) ?=> |_| "Could not submit on the pinned fork base."
     let Committed(done) = ran else {
@@ -272,8 +273,8 @@ fn diff_pinned(mut db: store.Db, name: String) -> Result[lash.CacheDiff, String]
     }
     let live = notes.main.notes_agent(handles.tables)
     let mut candidate = notes.main.notes_agent(handles.tables)
-    list.push(mut candidate.sections, lash.Section(key: "release-preview", render: code.describe(
-        candidate_section)))
+    list.push(mut candidate.sections,
+        lash.Section(key: "release-preview", render: code.describe(candidate_section)))
     Ok(lash.fork_cache_diff(db, name, 1048576u64, 1048576u64, handles.harness, live,
         candidate) ?=> |_| "Could not project the pinned fork base.")
 }

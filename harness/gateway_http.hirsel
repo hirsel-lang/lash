@@ -96,13 +96,13 @@ pub opaque type Served {
 }
 
 fn copy_front(f: Front) -> Front {
-    Front(bind: f.bind, bind_bytes: f.bind_bytes, bind_steps: f.bind_steps, authority: clone(
-        f.authority), submit: clone(f.submit), decide: clone(f.decide), settle: clone(f.settle),
-        keys: clone(f.keys), socket: clone(f.socket), agent: string.from(f.agent), narrow: clone(
-        f.narrow), preview: copy_preview(f.preview), tasks: f.tasks, clock: f.clock,
-        random: f.random, net: f.net, tail_lines: f.tail_lines, within_ms: f.within_ms,
-        beat_ms: f.beat_ms, conn_bytes: f.conn_bytes, conns_max: f.conns_max, head_max: f.head_max,
-        body_max: f.body_max)
+    Front(bind: f.bind, bind_bytes: f.bind_bytes, bind_steps: f.bind_steps,
+        authority: clone(f.authority), submit: clone(f.submit), decide: clone(f.decide),
+        settle: clone(f.settle), keys: clone(f.keys), socket: clone(f.socket),
+        agent: string.from(f.agent), narrow: clone(f.narrow), preview: copy_preview(f.preview),
+        tasks: f.tasks, clock: f.clock, random: f.random, net: f.net, tail_lines: f.tail_lines,
+        within_ms: f.within_ms, beat_ms: f.beat_ms, conn_bytes: f.conn_bytes,
+        conns_max: f.conns_max, head_max: f.head_max, body_max: f.body_max)
 }
 
 fn window_entry() -> runner.client.ViewEntry[lash.Window, ()] {
@@ -462,8 +462,8 @@ fn send_preview(mut w: WriteHalf, f: Front, mut client: runner.client.Client, se
     }
     let encoded = match start {
         Some(held) => {
-            let more = PreviewDelta(seq: draft.seq, at: held, text: string.from(string.slice(
-                draft.text, held - draft.offset, end - draft.offset)))
+            let more = PreviewDelta(seq: draft.seq, at: held, text: string.from(
+                string.slice(draft.text, held - draft.offset, end - draft.offset)))
             event_of(more, Some("preview-delta"))
         },
         None => event_of(draft, Some("preview"))
@@ -608,8 +608,9 @@ fn place_stream(d: lash.gateway.Door, f: Front, id: u64, mut w: WriteHalf, quit:
                 active = busy(status) || (status != "waiting" && list.len(queued.rows) != 0u64)
                 if active && !watching(watch) {
                     if let Some(p) = view f.preview {
-                        watch.observer = preview.observe_with(p, group, runner.client.bound_caller(
-                            place.client), Some(runner.client.signal(place.signal)))
+                        watch.observer = preview.observe_with(p, group,
+                            runner.client.bound_caller(place.client),
+                            Some(runner.client.signal(place.signal)))
                         draft_changed = true
                     }
                 }
@@ -703,8 +704,8 @@ fn serve_one(d: lash.gateway.Door, f: Front, mut read: ReadHalf, mut write: Writ
             }
         }
         if method == b"POST" {
-            return match lash.gateway.create_visible(d, clone(body(req)), Fresh(string.from(
-                f.agent), clone(f.narrow)), clone(identity.caller)) {
+            return match lash.gateway.create_visible(d, clone(body(req)),
+                Fresh(string.from(f.agent), clone(f.narrow)), clone(identity.caller)) {
                 Ok(n) => json_reply(mut write, f, 201u16, n),
                 Error(why) => reply(mut write, f, turned(why), list.new()),
             }
@@ -766,8 +767,8 @@ fn serve_one(d: lash.gateway.Door, f: Front, mut read: ReadHalf, mut write: Writ
             return reply(mut write, f, code, list.new())
         }
         let ForkAsk(key: take key, cut: cut) = take ask
-        return match lash.gateway.fork(d, id, cut, string.into_bytes(take key), clone(
-            identity.caller)) {
+        return match lash.gateway.fork(d, id, cut, string.into_bytes(take key),
+            clone(identity.caller)) {
             Ok(n) => json_reply(mut write, f, 201u16, n),
             Error(Place(Failed(_))) => reply(mut write, f, 422u16, list.new()),
             Error(why) => reply(mut write, f, turned(why), list.new()),

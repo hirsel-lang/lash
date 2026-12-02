@@ -12,7 +12,7 @@ pub opaque type Remote: codec + send {
 pub type Peer {
     net: Net,
     clock: Clock,
-    endpoint: mcp.client.Endpoint,
+    endpoint: mcp.streamable_http.Endpoint,
     identity: mcp.rpc.Identity,
 }
 
@@ -164,15 +164,16 @@ pub fn server_id(remote: Remote) -> View[String] in remote {
 // The effect's grant also bounds the allocations used to parse it.
 pub const REPLY_LIMIT: u64 = 1048576u64
 
-fn notice(_event: mcp.client.Notice) -> bool {
+fn notice(_event: mcp.streamable_http.Notice) -> bool {
     true
 }
 
-fn with_session[T](peer: Peer, limit: u64, deadline: u64, request: scoped fn(mcp.client.Session) ->
-    Result[T, mcp.client.Error] waits) -> Result[T, mcp.client.Error] waits {
+fn with_session[T](peer: Peer, limit: u64, deadline: u64, request: scoped fn(
+    mcp.streamable_http.Session) -> Result[T, mcp.streamable_http.Error] waits) -> Result[T,
+    mcp.streamable_http.Error] waits {
     let mut retried = false
     loop {
-        let response = match mcp.client.connect(peer.net, peer.clock, peer.endpoint, None,
+        let response = match mcp.streamable_http.connect(peer.net, peer.clock, peer.endpoint, None,
             peer.identity, limit, limit, deadline) {
             Ok(session) => request(session),
             Error(take issue) => Error(take issue),
@@ -186,17 +187,17 @@ fn with_session[T](peer: Peer, limit: u64, deadline: u64, request: scoped fn(mcp
     }
 }
 
-fn discover_pages(peer: Peer, session: mcp.client.Session, limit: u64, deadline: u64) -> Result[
-    List[String], mcp.client.Error] waits {
+fn discover_pages(peer: Peer, session: mcp.streamable_http.Session, limit: u64, deadline: u64) ->
+    Result[List[String], mcp.streamable_http.Error] waits {
     let mut pages: List[String] = list.new()
     let mut cursors: Map[String, bool] = map.new()
     let mut params: mcp.rpc.Fields = map.new()
     loop {
         let mut id = string.new()
         string.push_u64(mut id, list.len(pages))
-        let reply = mcp.client.call(peer.net, peer.clock, peer.endpoint, session, None, IntegerId(
-            take id), "tools/list", take params, limit, limit, deadline, notice)?
-        let mcp.client.Reply(body: take body, ..) = take reply
+        let reply = mcp.streamable_http.call(peer.net, peer.clock, peer.endpoint, session, None,
+            IntegerId(take id), "tools/list", take params, limit, limit, deadline, notice)?
+        let mcp.streamable_http.Reply(body: take body, ..) = take reply
         let Ok(fields) = mcp.rpc.object(body) else {
             return Error(InvalidMessage)
         }
@@ -221,8 +222,9 @@ pub fn discover(peer: Peer, server: String, limit: u64, deadline: u64) -> Result
     lash.Fault] waits {
     // Cursors belong to the session that issued them. Restart at page one
     // after expiration and publish only the listing from the new session.
-    let pages = match with_session(peer, limit, deadline, scoped fn(session: mcp.client.Session) ->
-        Result[List[String], mcp.client.Error] waits {
+    let pages = match with_session(peer, limit, deadline, scoped fn(
+        session: mcp.streamable_http.Session) -> Result[List[String],
+        mcp.streamable_http.Error] waits {
         discover_pages(peer, session, limit, deadline)
     }) {
         Ok(take pages) => take pages,
@@ -235,7 +237,7 @@ pub fn discover(peer: Peer, server: String, limit: u64, deadline: u64) -> Result
     }
 }
 
-fn wire_fault(issue: mcp.client.Error) -> lash.Fault {
+fn wire_fault(issue: mcp.streamable_http.Error) -> lash.Fault {
     match issue {
         InvalidRequest => BadArgs("invalid MCP arguments"),
         Transport(TooLarge) => TooLarge,
@@ -297,9 +299,10 @@ pub fn call(peer: Peer, remote: Remote, take args: Bytes, limit: u64, deadline: 
         return Error(BadArgs("invalid MCP arguments"))
     }
     let reply = std.result.map_err(with_session(peer, limit, deadline, scoped fn(
-        session: mcp.client.Session) -> Result[mcp.client.Reply, mcp.client.Error] waits {
-        mcp.client.call_tool(peer.net, peer.clock, peer.endpoint, session, None, TextId("call"),
-            tool, string.from(arguments), None, limit, limit, deadline, notice)
+        session: mcp.streamable_http.Session) -> Result[mcp.streamable_http.Reply,
+        mcp.streamable_http.Error] waits {
+        mcp.streamable_http.call_tool(peer.net, peer.clock, peer.endpoint, session, None,
+            TextId("call"), tool, string.from(arguments), None, limit, limit, deadline, notice)
     }), fn(take issue) -> lash.Fault {
         wire_fault(take issue)
     })?

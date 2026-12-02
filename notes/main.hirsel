@@ -59,8 +59,8 @@ pub fn schema(mut d: store.Declare) -> Result[Handles, store.Error] {
     let notes_table = store.finish(mut d, take notes)?
     let stats = store.declare_table(mut d, stats_name(), std.codec.key_u64(), std.codec.of_u64())?
     let stats_table = store.finish(mut d, take stats)?
-    Ok(Handles(harness: take handles, tables: Tables(notes: take notes_table,
-        stats: take stats_table)))
+    Ok(Handles(harness: take handles,
+        tables: Tables(notes: take notes_table, stats: take stats_table)))
 }
 
 fn harness_handles(h: Handles) -> lash.Handles {
@@ -345,15 +345,15 @@ fn scripted_model(g: Grants, take r: lash.Request) -> Result[lash.Answer, lash.M
         if let Some(text) = result {
             words = string.from(text)
         } else if written {
-            list.push(mut calls, call("release", "propose_release",
-                "{\"summary\":\"Update the example source\"}"))
+            list.push(mut calls,
+                call("release", "propose_release", "{\"summary\":\"Update the example source\"}"))
         } else {
             list.push(mut calls, call("write", "write_source",
                 "{\"path\":\"main.hirsel\",\"text\":\"pub fn main() {}\"}"))
         }
     } else if results == 0u64 {
-        list.push(mut calls, call("c1", "note_add",
-            "{\"text\":\"The team meeting moved to Thursday.\"}"))
+        list.push(mut calls,
+            call("c1", "note_add", "{\"text\":\"The team meeting moved to Thursday.\"}"))
         list.push(mut calls, call("c2", "clock", "{}"))
     } else if results == 2u64 {
         list.push(mut calls, call("c3", "summarize",
@@ -371,8 +371,8 @@ fn scripted_model(g: Grants, take r: lash.Request) -> Result[lash.Answer, lash.M
     // The agent's model must be a waiting function and a waiting function
     // must wait (LANG-8), so the scripted answer is handed over a channel.
     let (reply, replied): (Sender[lash.Answer], Receiver[lash.Answer]) = channel.new(1u64)
-    let _ = channel.send(reply, lash.Answer(text: take words, calls: take calls, stop: stop,
-        usage: usage()))
+    let _ = channel.send(reply,
+        lash.Answer(text: take words, calls: take calls, stop: stop, usage: usage()))
     match channel.receive(replied) {
         Ok(take a) => Ok(take a),
         Error(_) => Error(Rejected("scripted model unavailable"))
@@ -460,8 +460,8 @@ fn live_model(g: Grants, live: Live, take request: lash.Request, mut draft: Opti
         cache_control: Off)
     let endpoint = lash.provider.Endpoint(address: live.address, authority: OPENROUTER,
         prefix: "/api", security: Https(OPENROUTER, System))
-    let p = lash.provider.Provider(model: take m, endpoint: take endpoint, key: secret.share(
-        live.key), bounds: lash.provider.bounds(), deadline_ms: 45000u64)
+    let p = lash.provider.Provider(model: take m, endpoint: take endpoint,
+        key: secret.share(live.key), bounds: lash.provider.bounds(), deadline_ms: 45000u64)
     emit(live.out, "OpenRouter request attempted", "")
     let response = lash.provider.ask_with_preview(live.net, g.clock, take p, take request,
         mut draft)
@@ -536,8 +536,8 @@ fn effect(g: Grants, caller: store.Caller, take key: lash.EffectKey) -> Result[l
     let Some(ctx) = view g.context else {
         fail("only an attempt's G reaches an effect; a bind's G has no trigger context")
     }
-    lash.effect(ctx, g.handles.harness, g, take key, notes_agent(g.handles.tables), code.describe(
-        settle), take target)
+    lash.effect(ctx, g.handles.harness, g, take key, notes_agent(g.handles.tables),
+        code.describe(settle), take target)
 }
 
 fn settle(mut tx: store.Tx, h: Handles, a: runner.triggers.Attempt, take m: lash.Settle) -> Result[
@@ -566,8 +566,8 @@ pub fn settle_release_entry(mut tx: store.Tx, h: Handles, caller: store.Caller,
 }
 
 pub fn place(mut r: runner.Registry[Grants, Handles]) -> Result[(), runner.RegisterError] {
-    lash.register_standard(mut r, code.describe(advance), code.describe(effect), code.describe(
-        settle), harness_handles, BYTES, BYTES)?
+    lash.register_standard(mut r, code.describe(advance), code.describe(effect),
+        code.describe(settle), harness_handles, BYTES, BYTES)?
     runner.transact_recovered(mut r, code.describe(submit_entry), BYTES, runner.DEFAULT_STEPS)?
     runner.transact_recovered(mut r, code.describe(decide_entry), BYTES, runner.DEFAULT_STEPS)?
     runner.transact_recovered(mut r, code.describe(settle_release_entry), BYTES,
@@ -676,19 +676,19 @@ pub type HelperSeed: send {
 fn helper_settings(dir: Dir, clock: Clock, random: Random, tasks: Tasks, net: Net,
     telemetry: Telemetry) -> runner.PlaceConfig[HelperGrants, lash.Handles, (), ()] {
     let w = result.unwrap(helper_wired())
-    let config = runner.TriggerConfig(entries: lash.entries(w), author: store.Caller(issuer: 0u8,
-        subject: list.new()))
+    let config = runner.TriggerConfig(entries: lash.entries(w),
+        author: store.Caller(issuer: 0u8, subject: list.new()))
     let config_grants: runner.Grants[HelperGrants, lash.Handles, ()] = runner.Grants(attempt: Some(
         runner.Mint(seed: (), mint: helper_grants, mint_bytes: 65536u64,
         mint_steps: runner.DEFAULT_STEPS)), call: None, claim: None, bind: None)
     runner.PlaceConfig(startup: None, backing: runner.disk_backing(dir), sizes: sizes(),
         selection: Reopen, place: code.describe(helper_place), n_place: PLACE_BYTES,
         schema: code.describe(lash.declare_tables), session: wire(), max_sessions: 1u64,
-        proxies: list.new(), publisher_bytes: Some(PLACE_BYTES), listen: Network(std.net.localhost(
-        0u16)), net: net, tasks: tasks, clock: clock, random: random, telemetry: telemetry,
-        stop: runner.Stop(lag_ms: 0u64, grace_ms: 200u64), wire: None, grants: Some(
-        take config_grants), triggers: Some(take config), idle: Some(IDLE_MS), http: None,
-        members: None)
+        proxies: list.new(), publisher_bytes: Some(PLACE_BYTES),
+        listen: Network(std.net.localhost(0u16)), net: net, tasks: tasks, clock: clock,
+        random: random, telemetry: telemetry, stop: runner.Stop(lag_ms: 0u64, grace_ms: 200u64),
+        wire: None, grants: Some(take config_grants), triggers: Some(take config),
+        idle: Some(IDLE_MS), http: None, members: None)
 }
 
 fn helper_ask(seed: HelperSeed, n: u64, take line: String) -> Result[String, String] waits {
@@ -710,8 +710,8 @@ fn helper_ask(seed: HelperSeed, n: u64, take line: String) -> Result[String, Str
         if call_env.1 == 0u64 {
             lash.open_session(mut tx, call_env.2, "scripted", All)?
         }
-        lash.submit(mut tx, call_env.2, helper_agent(), call_env.3, you(), NextTurn, lash.Submit(
-            client_key: clone(call_env.4), text: clone(call_env.0)))
+        lash.submit(mut tx, call_env.2, helper_agent(), call_env.3, you(), NextTurn,
+            lash.Submit(client_key: clone(call_env.4), text: clone(call_env.0)))
     })
     let Ok(Committed(done)) = take ran else {
         return Error("helper: submit did not commit")
@@ -722,8 +722,8 @@ fn helper_ask(seed: HelperSeed, n: u64, take line: String) -> Result[String, Str
     let Ok(()) = store.close(take db) else {
         return Error("helper: close")
     }
-    until_idle(helper_settings(seed.dir, seed.clock, seed.random, seed.tasks, seed.net,
-        seed.telemetry))?
+    until_idle(
+        helper_settings(seed.dir, seed.clock, seed.random, seed.tasks, seed.net, seed.telemetry))?
     let Ok(db2) = store.open(seed.tasks, seed.dir, seed.clock, seed.random, options()) else {
         return Error("helper: reopen")
     }
@@ -793,6 +793,8 @@ fn until_idle[G: send, H: shareable + inert + send, S: send](take config: runner
         Error(ServerReserve(_)) => Error("place: its HTTP server reserve is short"),
         Error(Route(_)) => Error("place: a route did not bind"),
         Error(StopLost) => Error("place: its stop was lost"),
+        Error(Seated) => Error("place: a Fleet seat cannot start a standalone Place"),
+        Error(NoSeat) => Error("place: the configured Fleet seat is absent"),
     }
 }
 
@@ -817,8 +819,8 @@ fn place_settings(take backing: runner.Backing, clock: Clock, random: Random, ta
     } else {
         65536u64
     }
-    let config = runner.TriggerConfig(entries: lash.entries(w), author: store.Caller(issuer: 0u8,
-        subject: list.new()))
+    let config = runner.TriggerConfig(entries: lash.entries(w),
+        author: store.Caller(issuer: 0u8, subject: list.new()))
     let (binding, bind_mint) = if ingress {
         (Some(runner.wire(code.describe(bound_caller), 4096u64, 65536u64)), Some(runner.Mint(
             seed: Services(helper: conn.client(s.helper), clock: s.clock, live: None, stream: None),
@@ -833,9 +835,10 @@ fn place_settings(take backing: runner.Backing, clock: Clock, random: Random, ta
         place: code.describe(place), n_place: PLACE_BYTES, schema: code.describe(schema),
         session: wire(), max_sessions: 1u64, proxies: list.new(), publisher_bytes: Some(
         PLACE_BYTES), listen: Network(std.net.localhost(0u16)), net: net, tasks: tasks,
-        clock: clock, random: random, telemetry: telemetry, stop: runner.Stop(lag_ms: 0u64,
-        grace_ms: 200u64), wire: take binding, grants: Some(take config_grants), triggers: Some(
-        take config), idle: Some(IDLE_MS), http: None, members: None)
+        clock: clock, random: random, telemetry: telemetry,
+        stop: runner.Stop(lag_ms: 0u64, grace_ms: 200u64), wire: take binding,
+        grants: Some(take config_grants), triggers: Some(take config), idle: Some(IDLE_MS),
+        http: None, members: None)
 }
 
 // ---- printing ----
@@ -927,16 +930,16 @@ fn seed_place(dir: Dir, clock: Clock, random: Random, tasks: Tasks, prompt: Stri
     }
     let ran = store.run(mut db, None, (store.copy_env(prompt), store.copy_env(h), store.copy_env(
         w)), fn(mut tx, call_env) -> Result[lash.Disposition, lash.Refused] {
-        lash.open_session(mut tx, call_env.1 .harness, "scripted", All)?
-        lash.set_reader(mut tx, call_env.1 .harness, you(), true)?
-        let t = view call_env.1 .tables
+        lash.open_session(mut tx, call_env.1.harness, "scripted", All)?
+        lash.set_reader(mut tx, call_env.1.harness, you(), true)?
+        let t = view call_env.1.tables
         let Ok(()) = store.put(mut tx, t.notes, 0u64, "Team meeting on Tuesday.") else {
             return Error(Storage)
         }
         let Ok(()) = store.put(mut tx, t.stats, NEXT_ID, 1u64) else {
             return Error(Storage)
         }
-        lash.submit(mut tx, call_env.1 .harness, notes_agent(call_env.1 .tables), call_env.2, you(),
+        lash.submit(mut tx, call_env.1.harness, notes_agent(call_env.1.tables), call_env.2, you(),
             NextTurn, lash.Submit(client_key: "k1", text: string.from(call_env.0)))
     })
     let Ok(Committed(done)) = take ran else {
@@ -985,11 +988,11 @@ fn approve(out: Stdout, dir: Dir, clock: Clock, random: Random, tasks: Tasks) ->
     let Ok(w) = wired() else {
         return Error("wiring")
     }
-    let d = lash.Decision(run: wait.run, round: wait.round, ordinal: wait.ordinal, key: clone(
-        wait.key), allow: true)
+    let d = lash.Decision(run: wait.run, round: wait.round, ordinal: wait.ordinal,
+        key: clone(wait.key), allow: true)
     let ran = store.run(mut db, None, (store.copy_env(h), store.copy_env(w), store.copy_env(d)), fn(
         mut tx, call_env) -> Result[lash.Ruling, lash.Refused] {
-        lash.decide(mut tx, call_env.0 .harness, notes_agent(call_env.0 .tables), call_env.1, you(),
+        lash.decide(mut tx, call_env.0.harness, notes_agent(call_env.0.tables), call_env.1, you(),
             clone(call_env.2))
     })
     let Ok(Committed(done)) = take ran else {
@@ -1075,13 +1078,13 @@ pub fn main(out: Stdout, data: Dir, clock: Clock, random: Random, tasks: Tasks, 
         return quit(out, why)
     }
     emit(out, "you: ", prompt)
-    let (ask, asks): (Client[HelperAsk], Inbox[HelperAsk]) = result.unwrap(conn.new(1u64,
-        bytes 0u64))
+    let (ask, asks): (Client[HelperAsk], Inbox[HelperAsk]) = result.unwrap(
+        conn.new(1u64, bytes 0u64))
     let config = helper_settings(helper, clock, random, tasks, net, telemetry)
     let writer = store.writer_bytes(result.unwrap(store.writer_plan(Directory, options())))
     // Runner's 1 MiB keep and 8 MiB for the helper's submit and read work.
-    let allowance = result.unwrap(runner.operate_bytes(config)) + result.unwrap(runner.front_bytes(
-        config)) + 9 * 1048576u64 + writer
+    let allowance = result.unwrap(runner.operate_bytes(config)) + result.unwrap(
+        runner.front_bytes(config)) + 9 * 1048576u64 + writer
     let helping = task.spawn(tasks, bytes allowance, HelperSeed(inbox: take asks, dir: helper,
         clock: clock, random: random, tasks: tasks, net: net, telemetry: telemetry), helper_service)
     let first = until_idle(settings(runner.disk_backing(parent), clock, random, tasks, net,

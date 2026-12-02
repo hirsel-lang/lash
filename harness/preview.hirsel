@@ -355,8 +355,8 @@ fn forward_production(take job: (Inbox[Production], Sender[Input])) -> () waits 
                     Inbox[()]), Capacity]) else {
                     continue
                 }
-                if let Error(_) = channel.send(to, Start(take group, take caller, key, produced,
-                    take live)) {
+                if let Error(_) = channel.send(to,
+                    Start(take group, take caller, key, produced, take live)) {
                     return
                 }
                 let _ = conn.send(reply, take lease)
@@ -381,13 +381,14 @@ pub fn start(tasks: Tasks, bytes_budget: u64, text_bytes: u64) -> Hub {
     } else {
         16384u64
     }
-    let (produce, requests): (Client[Production], Inbox[Production]) = result.unwrap(conn.new(64u64,
-        bytes 64u64 * (limit + 4096u64)))
+    let (produce, requests): (Client[Production], Inbox[Production]) = result.unwrap(
+        conn.new(64u64, bytes 64u64 * (limit + 4096u64)))
     let relay = task.spawn(tasks, bytes 65536u64, (take requests, channel.sender(to)),
         forward_production)
     let port = Door(to: take to, producer: Producer(to: take produce, text_bytes: limit))
-    Hub(door: take port, actor: task.spawn(tasks, bytes bytes_budget, (take inbox, limit),
-        receive_all), relay: take relay)
+    Hub(door: take port,
+        actor: task.spawn(tasks, bytes bytes_budget, (take inbox, limit), receive_all),
+        relay: take relay)
 }
 
 pub fn door(h: Hub) -> Door {
@@ -437,8 +438,8 @@ pub fn source(t: Target, caller: store.Caller, key: Key) -> Option[Source] waits
         Inbox[Client[()]]), Capacity]) else {
         return None
     }
-    if let Error(_) = conn.try_send(p.to, Begin(string.from(t.group), clone(caller), key,
-        host.mono_ns(t.clock), take reply)) {
+    if let Error(_) = conn.try_send(p.to,
+        Begin(string.from(t.group), clone(caller), key, host.mono_ns(t.clock), take reply)) {
         return None
     }
     let Ok(take lease) = conn.receive(answer) else {
@@ -475,8 +476,8 @@ pub fn delta(mut p: Source, text: String) {
     p.offset += n
     let _ = bound bytes p.producer.text_bytes + 4096u64 {
         let shown = string.from(string.slice(text, from, n))
-        let _ = conn.try_send(p.producer.to, Update(string.from(p.group), p.key, p.seq,
-            host.mono_ns(p.clock), at, take shown))
+        let _ = conn.try_send(p.producer.to,
+            Update(string.from(p.group), p.key, p.seq, host.mono_ns(p.clock), at, take shown))
     }
 }
 
@@ -488,8 +489,8 @@ pub fn observe_with(d: Door, group: String, caller: store.Caller, take signal: O
     runner.client.Signal]) -> Option[Observer] waits {
     let (lease, live): (Sender[()], Receiver[()]) = channel.new(1u64)
     let (reply, from): (Sender[u64], Receiver[u64]) = channel.new(1u64)
-    if let Error(_) = channel.send(d.to, Attach(string.from(group), clone(caller), take live,
-        take signal, take reply)) {
+    if let Error(_) = channel.send(d.to,
+        Attach(string.from(group), clone(caller), take live, take signal, take reply)) {
         return None
     }
     let Ok(id) = channel.receive(from) else {

@@ -7,8 +7,8 @@ fn append[G: send, App: inert + send](mut tx: store.Tx, h: Handles, a: Agent[G, 
     let at = put_entry(mut tx, h, mut s, e)?
     for r in a.reactions {
         if !reacted(mut tx, h, a.app, r, at, e, a.limits) {
-            let _ = put_entry(mut tx, h, mut s, Note("reaction failed", string.into_bytes(clone(
-                r.name))))?
+            let _ = put_entry(mut tx, h, mut s,
+                Note("reaction failed", string.into_bytes(clone(r.name))))?
         }
     }
     Ok(at)
@@ -62,6 +62,7 @@ fn finish(mut tx: store.Tx, h: Handles, w: Wiring, mut s: Session, id: u64, take
         Cancelled => "cancelled"
     }
     let round = run.round
+    meter_finish(mut tx, h)?
     run.phase = Finished(take why)
     kept(store.put(mut tx, h.runs, id, run))?
     s.active_run = None
@@ -100,8 +101,9 @@ pub fn cancel(mut tx: store.Tx, h: Handles, w: Wiring, caller: store.Caller, id:
                 mut run.spend)?
         },
         AwaitingRound(round, n) => for i in 0u64 .. n {
-            cancel_effect(mut tx, h, EffectKey(run: id, round: round, kind: TOOL, ordinal: i),
-                mut run.spend)?
+            let key = EffectKey(run: id, round: round, kind: TOOL, ordinal: i)
+            close_children(mut tx, h, key)?
+            cancel_effect(mut tx, h, key, mut run.spend)?
         },
         _ => (),
     }
@@ -229,9 +231,9 @@ fn resolve_tool[G: send, App: inert + send](tx: store.Tx, h: Handles, a: Agent[G
     let Some(row) = current_remote(tx, h, cutoff, name)? else {
         return Ok(None)
     }
-    Ok(Some(Tool(name: clone(name), about: string.from(mcp_tools.about(row)), input: string.from(
-        mcp_tools.input(row)), rev: 0u64, repair: None, run: Mcp(clone(mcp_tools.fingerprint(
-        row))))))
+    Ok(Some(Tool(name: clone(name), about: string.from(mcp_tools.about(row)),
+        input: string.from(mcp_tools.input(row)), rev: 0u64, repair: None,
+        run: Mcp(clone(mcp_tools.fingerprint(row))))))
 }
 
 // Runs the tool's repair on the call's arguments, bounded like a gate.
@@ -260,6 +262,39 @@ fn repaired[G: send, App: inert + send](t: Tool[G, App], l: Limits, mut call: Ca
         },
         Ok(Ok(Error(take fault))) => Error(fault_text(take fault)),
         _ => Error("argument repair exceeded its bounds"),
+    }
+}
+
+fn checked_arguments[G: send, App: inert + send](t: Tool[G, App], l: Limits, args: Payload) ->
+    Result[(), String] {
+    let Inline(raw) = view args else {
+        return Error("tool arguments must be JSON")
+    }
+    let checked = bound bytes l.gate_bytes {
+        bound steps l.gate_steps {
+            schema_arguments(t.input, raw)
+        }
+    }
+    match take checked {
+        Ok(Ok(take accepted)) => take accepted,
+        _ => Error("tool argument validation exceeded its bounds"),
+    }
+}
+
+fn schema_arguments(schema: String, raw: Bytes) -> Result[(), String] {
+    let Some(text) = string.view_utf8(raw) else {
+        return Error("tool arguments must be UTF-8")
+    }
+    region r {
+        let doc = std.json.parse(r, schema) ?=> |_| "invalid tool input schema"
+        let check = jsonschema.compile(doc,
+            jsonschema.defaults()) ?=> |_| "invalid tool input schema"
+        let args = std.json.parse(r, text) ?=> |_| "tool arguments must be JSON"
+        match jsonschema.check(check, args, None) {
+            Ok(()) => Ok(()),
+            Error(Violation(..)) => Error("tool arguments do not match the input schema"),
+            Error(Exceeded(_)) => Error("tool argument validation exceeded its bounds"),
+        }
     }
 }
 
@@ -379,6 +414,9 @@ pub fn decide[G: send, App: inert + send](mut tx: store.Tx, h: Handles, a: Agent
             }
         }
     }
+    if !child_grant(mut tx, h, a, member_key, member, true)? {
+        return Error(NotAllowed)
+    }
     let (take held, expires, id) = match take found {
         Open(take k, x, id) => (take k, x, id),
         Decided(take k, allow) => return if k == d.key && allow == d.allow {
@@ -407,6 +445,7 @@ pub fn decide[G: send, App: inert + send](mut tx: store.Tx, h: Handles, a: Agent
     } else {
         Settled(Tool(Denied("not approved")))
     }
+    let _ = child_receipt(mut tx, h, a, w, member_key, member)?
     kept(store.put(mut tx, h.effects, member_key, member))?
     kept(store.put(mut tx, h.waits, wait, Decided(clone(d.key), d.allow)))?
     advance(mut tx, h, a, w, Kick)?
@@ -437,8 +476,8 @@ fn expire(mut tx: store.Tx, h: Handles, wait: WaitKey) -> Result[(), Refused] {
     if now(mut tx) < expires {
         return Ok(())
     }
-    lapse(mut tx, h, wait, EffectKey(run: wait.run, round: wait.generation, kind: TOOL,
-        ordinal: wait.slot), id)
+    lapse(mut tx, h, wait,
+        EffectKey(run: wait.run, round: wait.generation, kind: TOOL, ordinal: wait.slot), id)
 }
 
 // Settles a parked Inside call. The app's own entry calls it from whatever
@@ -446,6 +485,16 @@ fn expire(mut tx: store.Tx, h: Handles, wait: WaitKey) -> Result[(), Refused] {
 // parked call in the active run counts.
 pub fn resume[G: send, App: inert + send](mut tx: store.Tx, h: Handles, a: Agent[G, App], w: Wiring,
     key: EffectKey, take outcome: Outcome) -> Result[Filed, Refused] {
+    if let Some(tables) = h.children {
+        if let Some(_) = kept(store.fetch(tx, tables.roots, key))? {
+            return Error(NotAllowed)
+        }
+    }
+    resume_tool(mut tx, h, a, w, key, take outcome)
+}
+
+fn resume_tool[G: send, App: inert + send](mut tx: store.Tx, h: Handles, a: Agent[G, App],
+    w: Wiring, key: EffectKey, take outcome: Outcome) -> Result[Filed, Refused] {
     let Some(take found) = kept(store.fetch(tx, h.effects, key))? else {
         return Ok(Ignored)
     }
@@ -461,6 +510,7 @@ pub fn resume[G: send, App: inert + send](mut tx: store.Tx, h: Handles, a: Agent
         advance(mut tx, h, a, w, EffectDue(key))?
         return Ok(Ignored)
     }
+    close_children(mut tx, h, key)?
     cancel_wake(mut tx, h, id)?
     let shown = match take outcome {
         Returned(Inline(take b)) => if list.len(b) > INLINE_LIMIT {
@@ -471,6 +521,7 @@ pub fn resume[G: send, App: inert + send](mut tx: store.Tx, h: Handles, a: Agent
         take other => take other,
     }
     e.phase = Settled(Tool(take shown))
+    let _ = child_receipt(mut tx, h, a, w, key, e)?
     kept(store.put(mut tx, h.effects, key, e))?
     advance(mut tx, h, a, w, Kick)?
     Ok(Recorded)
@@ -541,7 +592,7 @@ pub fn advance[G: send, App: inert + send](mut tx: store.Tx, h: Handles, a: Agen
     }
     match wake {
         EffectDue(key) => if key.run == id {
-            inspect(mut tx, h, w, key)?
+            inspect(mut tx, h, a, w, key)?
         },
         ApprovalDue(wait) => if wait.run == id {
             expire(mut tx, h, wait)?
@@ -614,48 +665,97 @@ fn derive[G: send, App: inert + send](mut tx: store.Tx, h: Handles, a: Agent[G, 
     let mut ordinal = 0u64
     for given in answer.calls {
         let key = EffectKey(run: id, round: round, kind: TOOL, ordinal: ordinal)
-        let mut call: Call = clone(given)
-        let phase: EffectPhase = if ordinal >= a.limits.calls {
-            Settled(Tool(Failed("too many calls in one answer")))
-        } else if !narrowed(s, call.name) {
-            Settled(Tool(Gone))
+        let tool = if ordinal < a.limits.calls && narrowed(s, given.name) {
+            resolve_tool(tx, h, a, e.cutoff, given.name)?
         } else {
-            match resolve_tool(tx, h, a, e.cutoff, call.name)? {
-                None => Settled(Tool(Gone)),
-                Some(t) => match repaired(t, a.limits, mut call) {
-                    Error(take why) => Settled(Tool(Failed(take why))),
-                    Ok(()) => match verdict(tx, h, a, Ask(caller: clone(run.caller), call: clone(
-                        call))) {
-                        Pass => Pending,
-                        Deny(take why) => Settled(Tool(Denied(take why))),
-                        Hold(_) => {
-                            let wait = WaitKey(run: id, slot: ordinal, kind: APPROVAL,
-                                generation: round)
-                            let expires = now(mut tx) + a.limits.hold_ms
-                            let approval = match t.run {
-                                Mcp(fp) => remote_approval(t.name, fp, call.args),
-                                _ => approval_key(t.name, t.rev, call.args),
-                            }
-                            let park = arm_wake(mut tx, h, w, ApprovalDue(wait), expires)?
-                            kept(store.put(mut tx, h.waits, wait, Open(take approval, expires,
-                                park)))?
-                            Held
-                        },
-                    },
-                },
-            }
+            None
         }
-        let member = Effect(cutoff: clone(e.cutoff), call: Some(take call), repeat: Once,
-            deadline: 0u64, phase: take phase, trigger: None, dispatches: 0u64, stream: true,
-            reserve: 0u64)
+        let mut member = admit_member(mut tx, h, a, w, key, e.cutoff, run.caller, clone(given),
+            take tool, None)?
+        if ordinal >= a.limits.calls {
+            member.phase = Settled(Tool(Failed("too many calls in one answer")))
+        }
         kept(store.put(mut tx, h.effects, key, member))?
         ordinal += 1u64
     }
+    meter_tools(mut tx, h, order.min(ordinal, a.limits.calls))?
     run.phase = AwaitingRound(round, ordinal)
     kept(store.put(mut tx, h.runs, id, run))?
     status(mut tx, h, "calling tools")?
     let _ = arm_kick(mut tx, h, w)?
     Ok(())
+}
+
+fn approval_for[G: send, App: inert + send](tool: Tool[G, App], args: Payload) -> Bytes {
+    match tool.run {
+        Mcp(fp) => remote_approval(tool.name, fp, args),
+        _ => approval_key(tool.name, tool.rev, args),
+    }
+}
+
+fn member_approval[G: send, App: inert + send](tool: Tool[G, App], args: Payload, key: EffectKey,
+    child: bool) -> Bytes {
+    let approval = approval_for(tool, args)
+    if !child {
+        return approval
+    }
+    let mut intent = option.unwrap(encoded(key))
+    list.append(mut intent, approval)
+    digest(intent)
+}
+
+fn admit_member[G: send, App: inert + send](mut tx: store.Tx, h: Handles, a: Agent[G, App],
+    w: Wiring, key: EffectKey, cutoff: Cutoff, caller: store.Caller, take given: Call,
+    take candidate: Option[Tool[G, App]], deadline: Option[u64]) -> Result[Effect, Refused] {
+    let mut call = take given
+    let phase: EffectPhase = match take candidate {
+        None => Settled(Tool(Gone)),
+        Some(t) => match admitted_arguments(h, t, a.limits, mut call) {
+            Error(take why) => Settled(Tool(Failed(take why))),
+            Ok(()) => match verdict(tx, h, a, Ask(caller: clone(caller), call: clone(call))) {
+                Pass => Pending,
+                Deny(take why) => Settled(Tool(Denied(take why))),
+                Hold(_) => {
+                    let wait = WaitKey(run: key.run, slot: key.ordinal, kind: APPROVAL,
+                        generation: key.round)
+                    let expires = member_deadline(now(mut tx), a.limits.hold_ms, deadline)
+                    let approval = member_approval(t, call.args, key, deadline != None)
+                    let park = arm_wake(mut tx, h, w, ApprovalDue(wait), expires)?
+                    kept(store.put(mut tx, h.waits, wait, Open(take approval, expires, park)))?
+                    Held
+                },
+            },
+        },
+    }
+    Ok(Effect(cutoff: clone(cutoff), call: Some(take call), repeat: Once, deadline: match deadline {
+        Some(at) => at,
+        None => 0u64,
+    }, phase: take phase, trigger: None, dispatches: 0u64, stream: true, reserve: 0u64))
+}
+
+fn admitted_arguments[G: send, App: inert + send](h: Handles, t: Tool[G, App], l: Limits,
+    mut call: Call) -> Result[(), String] {
+    repaired(t, l, mut call)?
+    if let Some(_) = h.children {
+        checked_arguments(t, l, call.args)?
+    }
+    Ok(())
+}
+
+fn member_deadline(now_ms: u64, wait_ms: u64, parent: Option[u64]) -> u64 {
+    let own = int.saturating_add(now_ms, wait_ms)
+    match parent {
+        Some(at) => order.min(own, at),
+        None => own,
+    }
+}
+
+fn tool_deadline(now_ms: u64, wait_ms: u64, ceiling: u64) -> u64 {
+    member_deadline(now_ms, wait_ms, if ceiling == 0u64 {
+        None
+    } else {
+        Some(ceiling)
+    })
 }
 
 fn step_round[G: send, App: inert + send](mut tx: store.Tx, h: Handles, a: Agent[G, App], w: Wiring,
@@ -665,12 +765,42 @@ fn step_round[G: send, App: inert + send](mut tx: store.Tx, h: Handles, a: Agent
     // open members are all Held or Parked shows "waiting".
     let mut working = false
     let mut ran_inside = false
-    for i in 0u64 .. n {
+    let end = next_ordinal(tx, h, id, round, n)?
+    for i in 0u64 .. end {
         let key = EffectKey(run: id, round: round, kind: TOOL, ordinal: i)
+        if i >= n {
+            let Some(take owner) = owning_child(tx, h, key)? else {
+                return Error(Storage)
+            }
+            if !admit_queued_child(mut tx, h, a, w, key, take owner)? {
+                continue
+            }
+        }
         let Some(take found) = kept(store.fetch(tx, h.effects, key))? else {
             return Error(Malformed("member"))
         }
         let mut e = take found
+        if i >= n {
+            if child_receipt(mut tx, h, a, w, key, e)? {
+                if let Settled(_) = e.phase {
+                    continue
+                }
+            }
+            let hold = match e.phase {
+                Held => true,
+                _ => false,
+            }
+            if !child_grant(mut tx, h, a, key, e, hold)? {
+                let mut unused = Spend(known: 0u64, reserved: 0u64, unresolved: 0u64)
+                close_children(mut tx, h, key)?
+                cancel_effect(mut tx, h, key, mut unused)?
+                let Some(cancelled) = kept(store.fetch(tx, h.effects, key))? else {
+                    return Error(Storage)
+                }
+                let _ = child_receipt(mut tx, h, a, w, key, cancelled)?
+                continue
+            }
+        }
         let pending = match e.phase {
             Pending => true,
             Settled(_) => false,
@@ -702,7 +832,7 @@ fn step_round[G: send, App: inert + send](mut tx: store.Tx, h: Handles, a: Agent
                 open = true
                 working = true
                 e.repeat = Once
-                e.deadline = now(mut tx) + a.limits.tool_ms
+                e.deadline = tool_deadline(now(mut tx), a.limits.tool_ms, e.deadline)
                 seal(mut tx, h, w, key, take e)?
             } else {
                 e.phase = Settled(Tool(Gone))
@@ -724,7 +854,7 @@ fn step_round[G: send, App: inert + send](mut tx: store.Tx, h: Handles, a: Agent
                     Gave(take outcome) => Settled(Tool(take outcome)),
                     Parks => {
                         open = true
-                        e.deadline = now(mut tx) + a.limits.tool_ms
+                        e.deadline = tool_deadline(now(mut tx), a.limits.tool_ms, e.deadline)
                         let park = arm_wake(mut tx, h, w, EffectDue(key), e.deadline)?
                         Parked(park)
                     },
@@ -733,13 +863,17 @@ fn step_round[G: send, App: inert + send](mut tx: store.Tx, h: Handles, a: Agent
                     let Session(admitted: take admitted, ..) = session_of(tx, h)?
                     s.admitted = take admitted
                 }
+                if let Settled(_) = e.phase {
+                    close_children(mut tx, h, key)?
+                    let _ = child_receipt(mut tx, h, a, w, key, e)?
+                }
                 kept(store.put(mut tx, h.effects, key, e))?
             },
             Outside(_, repeat, _) => {
                 open = true
                 working = true
                 e.repeat = clone(repeat)
-                e.deadline = now(mut tx) + a.limits.tool_ms
+                e.deadline = tool_deadline(now(mut tx), a.limits.tool_ms, e.deadline)
                 seal(mut tx, h, w, key, take e)?
             },
             Mcp(_) => return Error(Malformed("member tool")),
@@ -766,7 +900,9 @@ fn run_inside[App: inert + send](mut tx: store.Tx, h: Handles, app: App, f: Stat
         return Gave(Failed("blob arguments are not supported yet"))
     }
     let go = code.callable(f)
-    let given = Invoke(key: key, args: clone(raw))
+    let invocation = Invocation(parent: key, store: store.info(mut tx).id.store,
+        descriptor: clone(code.identity(f)))
+    let given = Invoke(key: key, args: clone(raw), invocation: take invocation)
     let ran = store.rollback_writes_on_overrun(mut tx, l.inside_steps, scoped fn(mut t: store.Tx) ->
         Result[Reply, Fault] {
         let bounded = bound bytes l.inside_bytes {
@@ -843,7 +979,8 @@ fn present[G: send, App: inert + send](mut tx: store.Tx, h: Handles, a: Agent[G,
 // A deadline fired for one effect. A settled effect is left alone. Otherwise
 // the effect's run is asked to cancel and the effect is recorded as in doubt
 // if it was dispatched: a deadline is not a clean timeout.
-fn inspect(mut tx: store.Tx, h: Handles, w: Wiring, key: EffectKey) -> Result[(), Refused] {
+fn inspect[G: send, App: inert + send](mut tx: store.Tx, h: Handles, a: Agent[G, App], w: Wiring,
+    key: EffectKey) -> Result[(), Refused] {
     let Some(take found) = kept(store.fetch(tx, h.effects, key))? else {
         return Ok(())
     }
@@ -873,6 +1010,10 @@ fn inspect(mut tx: store.Tx, h: Handles, w: Wiring, key: EffectKey) -> Result[()
         } else {
             Failed("tool deadline")
         }))
+    }
+    if key.kind == TOOL {
+        close_children(mut tx, h, key)?
+        let _ = child_receipt(mut tx, h, a, w, key, e)?
     }
     let reserve = e.reserve
     kept(store.put(mut tx, h.effects, key, e))?

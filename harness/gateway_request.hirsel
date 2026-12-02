@@ -153,8 +153,8 @@ fn reply_with_retry(mut w: WriteHalf, f: Front, status: u16, take payload: Bytes
         string.push(mut head, "\r\nRetry-After: 5")
     }
     string.push(mut head, "\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n")
-    let _ = std.http.write_wire(mut w, string.into_bytes(take head), payload, f.clock, deadline_ms(
-        f.clock, f.within_ms))
+    let _ = std.http.write_wire(mut w, string.into_bytes(take head), payload, f.clock,
+        deadline_ms(f.clock, f.within_ms))
 }
 
 fn json_reply[V: codec](mut w: WriteHalf, f: Front, status: u16, v: V) -> () waits {

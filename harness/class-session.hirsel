@@ -1,0 +1,77 @@
+pub type SessionIdentity: codec + send {
+    tenant: Bytes,
+    session: Bytes
+}
+
+pub type ClassSessionSeed: codec + send {
+    model: String,
+    narrow: Narrow,
+    reader: store.Caller
+}
+
+pub opaque type ClassSession: send {
+    identity: SessionIdentity,
+    seed: ClassSessionSeed
+}
+
+fn tenant_prefix(tenant: Bytes) -> Bytes {
+    let mut key: Bytes = list.new()
+    std.codec.encode_key(std.codec.key_bytes(), mut key, tenant)
+    take key
+}
+
+fn class_key(id: SessionIdentity) -> Bytes {
+    let mut key = tenant_prefix(id.tenant)
+    list.append(mut key, id.session)
+    take key
+}
+
+// The Hub supplies its authenticated tenant and the session's initial reader.
+pub fn ensure_class_session(class: places.Places, id: SessionIdentity, seed: ClassSessionSeed) ->
+    Result[places.Ensured, places.Refused] waits {
+    let Some(raw) = encoded(seed) else {
+        return Error(Denied)
+    }
+    places.ensure(class, class_key(id), raw)
+}
+
+pub fn remove_class_session(class: places.Places, id: SessionIdentity) -> Result[(),
+    places.Refused] waits {
+    places.remove(class, class_key(id))
+}
+
+pub fn list_class_sessions(class: places.Places, tenant: Bytes, after: Option[places.PlaceKey],
+    limit: u32) -> Result[List[places.Child], places.Refused] waits {
+    places.list(places.within(class, tenant_prefix(tenant)), after, limit)
+}
+
+// The child reads its own immutable application key and seed from the launch grant.
+pub fn class_session(seed: places.Seed) -> Result[ClassSession, Refused] {
+    let raw = places.seed_bytes(seed)
+    let codec: std.codec.Codec[ClassSessionSeed] = std.codec.of()
+    let config = std.codec.decode(codec, raw) ?=> |_| Malformed("class session seed")
+    let key = places.seed_key(seed)
+    let mut at = 0u64
+    let tenant = std.codec.take_key_bytes(key, mut at) ?=> |_| Malformed("class session key")
+    let session: Bytes = clone(list.slice(key, at, list.len(key)))
+    Ok(ClassSession(identity: SessionIdentity(tenant: take tenant, session: take session),
+        seed: take config))
+}
+
+// Call from the child's initialization transaction. Only genesis grants the initial reader.
+pub fn start_class_session(mut tx: store.Tx, h: Handles, child: ClassSession) -> Result[(),
+    Refused] {
+    if let Some(row) = kept(store.fetch(tx, h.meters.session, 0u64))? {
+        if row.identity.tenant == child.identity.tenant && row.identity.session ==
+            child.identity.session {
+            return Ok(())
+        }
+        return Error(Conflict)
+    }
+    if let Some(_) = kept(store.fetch(tx, h.session, 0u64))? {
+        return Error(Conflict)
+    }
+    open_session(mut tx, h, clone(child.seed.model), clone(child.seed.narrow))?
+    set_reader(mut tx, h, child.seed.reader, true)?
+    kept(store.put(mut tx, h.meters.session, 0u64, fresh_meter(child.identity)))
+}

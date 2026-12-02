@@ -657,8 +657,8 @@ pub fn answer(take st: Stream) -> Result[lash.Answer, lash.ModelFault] {
         if let Error(_) = std.json.size(args) {
             return Error(Rejected("tool arguments are not JSON for \(p.name)"))
         }
-        list.push(mut calls, lash.Call(id: clone(p.id), name: clone(p.name), args: Inline(
-            string.into_bytes(take args))))
+        list.push(mut calls, lash.Call(id: clone(p.id), name: clone(p.name),
+            args: Inline(string.into_bytes(take args))))
     }
     Ok(lash.Answer(text: take text, calls: take calls, stop: take stop, usage: take usage))
 }
@@ -704,8 +704,8 @@ fn path(p: Provider) -> String {
 }
 
 fn public(name: String, value: String) -> std.http_client.Header {
-    std.http_client.Header(name: string.from(name), value: Public(string.into_bytes(string.from(
-        value))))
+    std.http_client.Header(name: string.from(name),
+        value: Public(string.into_bytes(string.from(value))))
 }
 
 fn headers(p: Provider, streaming: bool) -> List[std.http_client.Header] {
@@ -719,11 +719,11 @@ fn headers(p: Provider, streaming: bool) -> List[std.http_client.Header] {
     match p.model.dialect {
         Anthropic => {
             list.push(mut out, public("anthropic-version", "2023-06-01"))
-            list.push(mut out, std.http_client.Header(name: "x-api-key", value: Protected(
-                list.new(), secret.share(p.key))))
+            list.push(mut out, std.http_client.Header(name: "x-api-key",
+                value: Protected(list.new(), secret.share(p.key))))
         },
-        OpenAi => list.push(mut out, std.http_client.Header(name: "Authorization", value: Protected(
-            b"Bearer ", secret.share(p.key)))),
+        OpenAi => list.push(mut out, std.http_client.Header(name: "Authorization",
+            value: Protected(b"Bearer ", secret.share(p.key)))),
     }
     take out
 }
@@ -797,8 +797,8 @@ fn open_response(n: Net, clock: Clock, p: Provider, text: String, streaming: boo
         Ok(take ready) => take ready,
         Error(_) => return Error(Rejected("could not connect to the provider")),
     }
-    let request = std.http_client.Request(method: "POST", target: path(p), headers: headers(p,
-        streaming), body: Fixed(string.byte_len(text)))
+    let request = std.http_client.Request(method: "POST", target: path(p),
+        headers: headers(p, streaming), body: Fixed(string.byte_len(text)))
     if let Error(_) = std.http_client.start(mut c, request, deadline) {
         return Error(send_failure(c, "could not start the request"))
     }
@@ -832,8 +832,8 @@ fn read_body(mut c: std.http_client.Connection, max: u64) -> Result[Bytes, lash.
                 return Error(Rejected("response body exceeds its bound"))
             },
             Error(TooLarge) => return Error(Rejected("response body exceeds its bound")),
-            Error(_) => return Error(StreamDropped(
-                "provider did not send a complete response body")),
+            Error(_) => return Error(
+                StreamDropped("provider did not send a complete response body")),
         }
     }
 }

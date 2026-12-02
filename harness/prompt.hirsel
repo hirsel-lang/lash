@@ -90,15 +90,20 @@ fn local_definition[G: send, App: inert + send](t: Tool[G, App]) -> ToolDef {
 }
 
 fn remote_definition(take name: String, r: mcp_tools.Remote) -> ToolDef {
-    ToolDef(name: take name, about: string.from(mcp_tools.about(r)), input: string.from(
-        mcp_tools.input(r)), rev: 0u64, catalog: Some(clone(mcp_tools.fingerprint(r))))
+    ToolDef(name: take name, about: string.from(mcp_tools.about(r)),
+        input: string.from(mcp_tools.input(r)), rev: 0u64,
+        catalog: Some(clone(mcp_tools.fingerprint(r))))
 }
 
 fn offered[G: send, App: inert + send](tx: store.Tx, h: Handles, a: Agent[G, App], s: Session) ->
     Result[List[ToolDef], Refused] {
     let mut defs: List[ToolDef] = list.new()
     let has_catalog = tool_search_enabled(a)
+    let mut names: std.set.Set[String] = std.set.new()
     for t in a.tools {
+        if !std.set.insert(mut names, clone(t.name)) {
+            return Error(Malformed("duplicate tool name"))
+        }
         if mcp_tools.reserved(t.name) || (has_catalog && t.name == TOOL_SEARCH) {
             return Error(Malformed("reserved MCP tool name"))
         }

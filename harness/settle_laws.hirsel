@@ -25,8 +25,8 @@ fn law_blob_results(parent: Dir, clock: Clock, random: Random, tasks: Tasks, net
     let allowance = life_bytes(config)
     let status = result.unwrap(runner.status_root())
     let life = Life(config: take config, stop: take stop_in, status: take status)
-    let first = task.spawn(tasks, bytes allowance, FirstBlobLife(life: take life,
-        checkpoint: take checkpoint), first_blob_life)
+    let first = task.spawn(tasks, bytes allowance,
+        FirstBlobLife(life: take life, checkpoint: take checkpoint), first_blob_life)
     if let PlaceEnded = result.unwrap(channel.receive(checkpoints)) {
         fail("blob: place ended before the PUT acknowledgement")
     }
@@ -47,8 +47,8 @@ fn law_blob_results(parent: Dir, clock: Clock, random: Random, tasks: Tasks, net
     })
     std.sim.fs.crash(mut crashed, mut plan)
     let (reopened, replay) = mount(tasks, clock, take crashed, std.sim.world.plan(0u64))
-    let (second, _stop_second, _) = launch(tasks, blob_settings(reopened, clock, random, tasks, net,
-        telemetry, copy_services(services)))
+    let (second, _stop_second, _) = launch(tasks,
+        blob_settings(reopened, clock, random, tasks, net, telemetry, copy_services(services)))
     let _ = result.unwrap(result.unwrap(task.join(take second)))
     let _ = stored_blob(reopened, clock, random, tasks, true)
     let _ = unmount(take reopened, take replay)
@@ -63,12 +63,12 @@ fn law_blob_results(parent: Dir, clock: Clock, random: Random, tasks: Tasks, net
     // place is idle and while its journal is reopened for readback.
     let (world, _) = std.sim.world.new(2u64, 0u64, 0u64)
     let (done, finishing): (Sender[()], Receiver[()]) = channel.new(1u64)
-    let keeper = task.spawn(tasks, bytes 65536u64, KeepServer(world: take world, real: clock,
-        stop: take finishing), keep_blob_server)
+    let keeper = task.spawn(tasks, bytes 65536u64,
+        KeepServer(world: take world, real: clock, stop: take finishing), keep_blob_server)
     let mut clean_services = copy_services(services)
     clean_services.blobs = Some(copy_blob_fixture(fixture))
-    let (third, _stop_third, _) = launch(tasks, blob_settings(clean, clock, random, tasks, net,
-        telemetry, take clean_services))
+    let (third, _stop_third, _) = launch(tasks,
+        blob_settings(clean, clock, random, tasks, net, telemetry, take clean_services))
     let _ = result.unwrap(result.unwrap(task.join(take third)))
     let reference = option.unwrap(stored_blob(clean, clock, random, tasks, false))
     let checked = check_blob(fixture, reference) && model_asked(services) == 4u64 && tool_ran(
@@ -224,8 +224,8 @@ fn matrix_case(clock: Clock, random: Random, tasks: Tasks, net: Net, telemetry: 
     std.sim.world.script(mut faults, site, Eio)
     let (model, model_in): (Sender[ModelAsk], Receiver[ModelAsk]) = channel.new(4u64)
     let (tool, tool_in): (Sender[ToolAsk], Receiver[ToolAsk]) = channel.new(4u64)
-    let models = task.spawn(tasks, bytes 65536u64, MatrixModel(inbox: take model_in,
-        scenario: scenario), matrix_model)
+    let models = task.spawn(tasks, bytes 65536u64,
+        MatrixModel(inbox: take model_in, scenario: scenario), matrix_model)
     let tools = task.spawn(tasks, bytes 65536u64, take tool_in, answering_tools)
     let services = Services(model: take model, tool: take tool, blobs: None)
     let (first_dir, first_server) = mount(tasks, clock, take seeded, take faults)
@@ -263,16 +263,16 @@ fn matrix_case(clock: Clock, random: Random, tasks: Tasks, net: Net, telemetry: 
     let asked = model_asked(services)
     let ran = tool_ran(services)
     let (finished_image, _) = unmount(take second_dir, take second_server)
-    let (check_dir, check_server) = mount(tasks, clock, take finished_image, std.sim.world.plan(
-        0u64))
-    let mut db = result.unwrap(store.open(tasks, check_dir, clock, random,
-        runner.triggers.law_options()))
+    let (check_dir, check_server) = mount(tasks, clock, take finished_image,
+        std.sim.world.plan(0u64))
+    let mut db = result.unwrap(
+        store.open(tasks, check_dir, clock, random, runner.triggers.law_options()))
     let snap = store.snapshot(db)
     let h = result.unwrap(store.bind_declaration(mut db, Open, lash.declare_tables))
-    let session = option.unwrap(result.unwrap(store.get(result.unwrap(store.reader(db, 0u64)), snap,
-        h.session, 0u64)))
-    let run = option.unwrap(result.unwrap(store.get(result.unwrap(store.reader(db, 0u64)), snap,
-        h.runs, 0u64)))
+    let session = option.unwrap(
+        result.unwrap(store.get(result.unwrap(store.reader(db, 0u64)), snap, h.session, 0u64)))
+    let run = option.unwrap(
+        result.unwrap(store.get(result.unwrap(store.reader(db, 0u64)), snap, h.runs, 0u64)))
     let t = tally(result.unwrap(store.reader(db, 0u64)), snap, h, session.next_pos)
     let extra = scenario == ApprovalAndPark
     let approvals = !extra || approval_rows(result.unwrap(store.reader(db, 0u64)), snap, h,
@@ -355,8 +355,8 @@ fn check_matrix(clock: Clock, random: Random, tasks: Tasks, net: Net, telemetry:
     let mut poisoned = 0u64
     loop {
         let job = MatrixJob(clock, random, tasks, net, telemetry, scenario, site)
-        let cut = result.unwrap(task.join(task.spawn(tasks, bytes MATRIX_CASE_BYTES, take job,
-            matrix_job)))
+        let cut = result.unwrap(
+            task.join(task.spawn(tasks, bytes MATRIX_CASE_BYTES, take job, matrix_job)))
         match cut {
             Beyond => break,
             Reached(true, saw_poison) => if saw_poison {
@@ -545,10 +545,10 @@ fn race_case(parent: Dir, clock: Clock, random: Random, tasks: Tasks, net: Net,
         SlowTool => SLOW_TOOL_MS,
         LateModel => 0u64
     }
-    let models = task.spawn(tasks, bytes 65536u64, LateModelSeed(inbox: take model_in, clock: clock,
-        hold_ms: model_hold), late_model_service)
-    let tools = task.spawn(tasks, bytes 65536u64, LateToolSeed(inbox: take tool_in, clock: clock,
-        hold_ms: tool_hold), late_tool_service)
+    let models = task.spawn(tasks, bytes 65536u64,
+        LateModelSeed(inbox: take model_in, clock: clock, hold_ms: model_hold), late_model_service)
+    let tools = task.spawn(tasks, bytes 65536u64,
+        LateToolSeed(inbox: take tool_in, clock: clock, hold_ms: tool_hold), late_tool_service)
     let services = Services(model: take model, tool: take tool, blobs: None)
     let config = settings_of(code.describe(race_place), lash.entries(result.unwrap(race_wired())),
         dir, clock, random, tasks, net, telemetry, copy_services(services), Some(IDLE_MS))
@@ -562,10 +562,10 @@ fn race_case(parent: Dir, clock: Clock, random: Random, tasks: Tasks, net: Net,
     let mut db = result.unwrap(store.open(tasks, dir, clock, random, runner.triggers.law_options()))
     let snap = store.snapshot(db)
     let h = result.unwrap(store.bind_declaration(mut db, Open, lash.declare_tables))
-    let session = option.unwrap(result.unwrap(store.get(result.unwrap(store.reader(db, 0u64)), snap,
-        h.session, 0u64)))
-    let run = option.unwrap(result.unwrap(store.get(result.unwrap(store.reader(db, 0u64)), snap,
-        h.runs, 0u64)))
+    let session = option.unwrap(
+        result.unwrap(store.get(result.unwrap(store.reader(db, 0u64)), snap, h.session, 0u64)))
+    let run = option.unwrap(
+        result.unwrap(store.get(result.unwrap(store.reader(db, 0u64)), snap, h.runs, 0u64)))
     let ending: Option[lash.Finish] = match run.phase {
         Finished(f) => Some(clone(f)),
         _ => None
@@ -627,8 +627,8 @@ fn cancel_approval_race(parent: Dir, clock: Clock, random: Random, tasks: Tasks,
     let mut db = answered(dir, clock, random, tasks, bump_call("{}"))
     kick(mut db, a)
     let h = result.unwrap(store.bind_declaration(mut db, Open, lash.declare_tables))
-    let refused = match cancelling(mut db, h, store.Caller(issuer: 2u8, subject: string.into_bytes(
-        "alice"))) {
+    let refused = match cancelling(mut db, h,
+        store.Caller(issuer: 2u8, subject: string.into_bytes("alice"))) {
         Error(NotAllowed) => true,
         _ => false
     }
@@ -639,8 +639,8 @@ fn cancel_approval_race(parent: Dir, clock: Clock, random: Random, tasks: Tasks,
     }
     let ended = cancelling(mut db, h, alice())
     let repeated = deciding(mut db, a, alice(), take d)
-    let got = result.unwrap(store.get(result.unwrap(store.reader(db, 0u64)), store.snapshot(db),
-        h.waits, wait_zero()))
+    let got = result.unwrap(
+        store.get(result.unwrap(store.reader(db, 0u64)), store.snapshot(db), h.waits, wait_zero()))
     let race_won = if decide_first {
         was_approved && match (take repeated, take got) {
             (Ok(Approved), Some(Decided(_, true))) => true,
@@ -671,8 +671,8 @@ fn cancel_park_race(parent: Dir, clock: Clock, random: Random, tasks: Tasks, ord
         a.limits.tool_ms = 0u64
     }
     list.push(mut a.tools, lash.inside("park", "waits for a wake", "{}", code.describe(park)))
-    let mut db = answered(dir, clock, random, tasks, lash.Call(id: "c1", name: "park", args: Inline(
-        string.into_bytes("{}"))))
+    let mut db = answered(dir, clock, random, tasks,
+        lash.Call(id: "c1", name: "park", args: Inline(string.into_bytes("{}"))))
     kick(mut db, a)
     kick(mut db, a)
     let h = result.unwrap(store.bind_declaration(mut db, Open, lash.declare_tables))
@@ -712,21 +712,22 @@ fn cancel_model_race(parent: Dir, clock: Clock, random: Random, tasks: Tasks, ca
     let h = result.unwrap(store.bind_declaration(mut db, Open, lash.declare_tables))
     let who = store.Caller(issuer: 1u8, subject: list.new())
     let id = lash.EffectKey(run: 0u64, round: 0u64, kind: lash.MODEL, ordinal: 0u64)
-    let pending = option.unwrap(result.unwrap(runner.triggers.next_pending(result.unwrap(
-        store.reader(db, 0u64)), store.snapshot(db), h.triggers, fn(
+    let pending = option.unwrap(result.unwrap(runner.triggers.next_pending(
+        result.unwrap(store.reader(db, 0u64)), store.snapshot(db), h.triggers, fn(
         candidate: runner.triggers.Id) -> bool {
         false
     })))
-    let marked = store.run(mut db, None, (store.copy_env(h), store.copy_env(id), store.copy_env(
-        pending)), fn(mut tx, call_env) -> Result[runner.triggers.Attempt, runner.triggers.Error] {
-        let Body(attempt) = runner.triggers.start(mut tx, call_env.0 .triggers, call_env.2,
+    let marked = store.run(mut db, None,
+        (store.copy_env(h), store.copy_env(id), store.copy_env(pending)), fn(mut tx, call_env) ->
+        Result[runner.triggers.Attempt, runner.triggers.Error] {
+        let Body(attempt) = runner.triggers.start(mut tx, call_env.0.triggers, call_env.2,
             list.new())? else {
             fail("cancel race: no granted attempt")
         }
-        let mut e = option.unwrap(store.fetch(tx, call_env.0 .effects, call_env.1) ?=> Store)
+        let mut e = option.unwrap(store.fetch(tx, call_env.0.effects, call_env.1) ?=> Store)
         e.phase = Dispatched(runner.triggers.number(attempt))
         e.dispatches = 1u64
-        store.put(mut tx, call_env.0 .effects, call_env.1, e) ?=> Store
+        store.put(mut tx, call_env.0.effects, call_env.1, e) ?=> Store
         Ok(attempt)
     })
     let Ok(Committed(dispatched)) = take marked else {
@@ -743,8 +744,8 @@ fn cancel_model_race(parent: Dir, clock: Clock, random: Random, tasks: Tasks, ca
     let r: std.codec.Codec[lash.Filed] = std.codec.of()
     let key = result.unwrap(runner.attempt_key(code.describe(settle), c, r))
     let mut raw: Bytes = list.new()
-    result.unwrap(std.codec.encode(c, mut raw, lash.Settle(key: id, receipt: Some(Model(
-        scripted_answer(true))))))
+    result.unwrap(std.codec.encode(c, mut raw,
+        lash.Settle(key: id, receipt: Some(Model(scripted_answer(true))))))
     let reply = runner.apply_attempt(mut db, reg, h, h.triggers, who, dispatched.value, key, raw)
     let fenced = match take reply {
         Ok(Committed(done)) if !cancel_first => {
@@ -757,10 +758,10 @@ fn cancel_model_race(parent: Dir, clock: Clock, random: Random, tasks: Tasks, ca
     }
     let terminal = cancelling(mut db, h, who)
     let snap = store.snapshot(db)
-    let stored_run = option.unwrap(result.unwrap(store.get(result.unwrap(store.reader(db, 0u64)),
-        snap, h.runs, 0u64)))
-    let session = option.unwrap(result.unwrap(store.get(result.unwrap(store.reader(db, 0u64)), snap,
-        h.session, 0u64)))
+    let stored_run = option.unwrap(
+        result.unwrap(store.get(result.unwrap(store.reader(db, 0u64)), snap, h.runs, 0u64)))
+    let session = option.unwrap(
+        result.unwrap(store.get(result.unwrap(store.reader(db, 0u64)), snap, h.session, 0u64)))
     let phase_won = match stored_run.phase {
         Finished(Cancelled) => cancel_first,
         Finished(Answered) => !cancel_first,

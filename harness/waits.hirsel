@@ -83,8 +83,8 @@ pub fn pending_approvals(read_handle: store.Reader, snap: store.Snapshot, h: Han
     if r.caller.issuer != caller.issuer || r.caller.subject != caller.subject {
         return Ok(take pending)
     }
-    let mut rows = kept(store.scan(read_handle, snap, h.waits, Included(first_wait(id)), Included(
-        last_wait(id))))?
+    let mut rows = kept(
+        store.scan(read_handle, snap, h.waits, Included(first_wait(id)), Included(last_wait(id))))?
     while let Some((k, take w)) = kept(store.next(read_handle, mut rows))? {
         if let Some(take row) = open_wait(k, take w) {
             list.push(mut pending, take row)

@@ -138,8 +138,9 @@ fn tally(g: Grants, take args: Bytes) -> Result[Bytes, lash.Fault] waits {
 fn child_spec(tasks: Tasks, clock: Clock, random: Random, net: Net) -> lash.gateway.Child {
     let views: std.codec.Codec[lash.View] = std.codec.of()
     lash.gateway.Child(submit: runner.client.transact_entry(code.describe(submit_entry)),
-        shown: runner.client.query_as_entry(code.describe(lash.window), result.unwrap(
-        lash.window_slots())), keys: result.unwrap(runner.client.entry_keys(code.describe(place))),
+        shown: runner.client.query_as_entry(code.describe(lash.window),
+        result.unwrap(lash.window_slots())),
+        keys: result.unwrap(runner.client.entry_keys(code.describe(place))),
         socket: clone(wire().socket), authority: string.into_bytes("localhost"), tasks: tasks,
         clock: clock, random: random, net: net, within_ms: WITHIN_MS)
 }
@@ -196,8 +197,8 @@ fn gated_agent() -> lash.Agent[Grants, ()] {
     let mut a = lash.agent("gated", "scripted", code.describe(scripted_model), ())
     list.push(mut a.tools, lash.outside("bump", "adds one", "{}", Once, code.describe(bump)))
     list.push(mut a.tools, lash.outside("tally", "counts one", "{}", Once, code.describe(tally)))
-    list.push(mut a.tools, lash.outside("delegate", "asks a subagent", "{}", Once, code.describe(
-        delegate)))
+    list.push(mut a.tools,
+        lash.outside("delegate", "asks a subagent", "{}", Once, code.describe(delegate)))
     list.push(mut a.gates, lash.Gate(name: "hold", check: code.describe(hold_bump)))
     a
 }
@@ -250,8 +251,8 @@ fn revoke_reader(mut tx: store.Tx, h: lash.Handles, caller: store.Caller, take u
 }
 
 fn place(mut r: runner.Registry[Grants, lash.Handles]) -> Result[(), runner.RegisterError] {
-    lash.register_standard(mut r, code.describe(advance), code.describe(effect), code.describe(
-        settle), lash.select_handles, BYTES, EFFECT_BYTES)?
+    lash.register_standard(mut r, code.describe(advance), code.describe(effect),
+        code.describe(settle), lash.select_handles, BYTES, EFFECT_BYTES)?
     runner.transact_recovered(mut r, code.describe(submit_entry), BYTES, runner.DEFAULT_STEPS)?
     runner.transact_recovered(mut r, code.describe(decide_entry), BYTES, runner.DEFAULT_STEPS)?
     runner.transact_recovered(mut r, code.describe(revoke_reader), BYTES, runner.DEFAULT_STEPS)?
@@ -277,8 +278,8 @@ fn services_of(s: Services, take name: String) -> Services {
 
 fn make_grants(s: Services, h: lash.Handles, ctx: runner.TriggerContext) -> Result[Grants,
     Capacity] {
-    Ok(Grants(handles: clone(h), context: Some(runner.share_trigger_context(ctx)), s: services_of(s,
-        string.from(s.name))))
+    Ok(Grants(handles: clone(h), context: Some(runner.share_trigger_context(ctx)),
+        s: services_of(s, string.from(s.name))))
 }
 
 fn bind_grants(s: Services, h: lash.Handles, _bind: ()) -> Result[Grants, Capacity] {
@@ -302,8 +303,8 @@ fn wire() -> runner.WireConfig {
 fn session_place(take supplied: platform.local.Supplied, s: Services) -> Result[runner.PlaceConfig[
     Grants, lash.Handles, Services, ()], Capacity] {
     let w = result.unwrap(wired())
-    let config = runner.TriggerConfig(entries: lash.entries(w), author: store.Caller(issuer: 0u8,
-        subject: list.new()))
+    let config = runner.TriggerConfig(entries: lash.entries(w),
+        author: store.Caller(issuer: 0u8, subject: list.new()))
     let config_grants: runner.Grants[Grants, lash.Handles, Services] = runner.Grants(attempt: Some(
         runner.Mint(seed: services_of(s, string.from(supplied.name)), mint: make_grants,
         mint_bytes: EFFECT_GRANT, mint_steps: runner.DEFAULT_STEPS)), call: None, claim: None,
@@ -315,9 +316,10 @@ fn session_place(take supplied: platform.local.Supplied, s: Services) -> Result[
         max_sessions: 1u64, proxies: list.new(), publisher_bytes: Some(PLACE_BYTES),
         listen: Network(std.net.localhost(0u16)), net: supplied.net, tasks: supplied.tasks,
         clock: supplied.clock, random: supplied.random, telemetry: supplied.telemetry,
-        stop: runner.Stop(lag_ms: 0u64, grace_ms: 200u64), wire: Some(runner.wire(code.describe(
-        bound_caller), 4096u64, 65536u64)), grants: Some(take config_grants), triggers: Some(
-        take config), idle: Some(IDLE_MS), http: None, members: None))
+        stop: runner.Stop(lag_ms: 0u64, grace_ms: 200u64),
+        wire: Some(runner.wire(code.describe(bound_caller), 4096u64, 65536u64)),
+        grants: Some(take config_grants), triggers: Some(take config), idle: Some(IDLE_MS),
+        http: None, members: None))
 }
 
 fn copy_services(s: Services) -> Services {
@@ -408,18 +410,18 @@ fn expected_log() -> List[Bytes] {
 
 fn log_of(take tool: String, take outcome: lash.Outcome) -> List[Bytes] {
     let mut defs: List[lash.ToolDef] = list.new()
-    list.push(mut defs, lash.ToolDef(name: "bump", about: "adds one", input: "{}", rev: 1u64,
-        catalog: None))
-    list.push(mut defs, lash.ToolDef(name: "tally", about: "counts one", input: "{}", rev: 1u64,
-        catalog: None))
+    list.push(mut defs,
+        lash.ToolDef(name: "bump", about: "adds one", input: "{}", rev: 1u64, catalog: None))
+    list.push(mut defs,
+        lash.ToolDef(name: "tally", about: "counts one", input: "{}", rev: 1u64, catalog: None))
     list.push(mut defs, lash.ToolDef(name: "delegate", about: "asks a subagent", input: "{}",
         rev: 1u64, catalog: None))
     let mut said = string.from(tool)
     string.push(mut said, " it")
     let mut entries_want: List[lash.Entry] = list.new()
     list.push(mut entries_want, User(take said))
-    list.push(mut entries_want, System(lash.Patch(baseline: true, changes: list.new(), tools: Some(
-        take defs))))
+    list.push(mut entries_want,
+        System(lash.Patch(baseline: true, changes: list.new(), tools: Some(take defs))))
     list.push(mut entries_want, Assistant(asking(take tool)))
     list.push(mut entries_want, ToolResult("c1", clone(outcome), lash.worded(outcome)))
     list.push(mut entries_want, Assistant(finished()))
@@ -439,11 +441,11 @@ pub fn law_wake_resumes_transcript(parent: Dir, clock: Clock, random: Random, ta
     net: Net, telemetry: Telemetry) -> u64 waits {
     let mut name = string.with_capacity(32u64)
     let root = result.unwrap(host.mkdtemp(parent, mut name))
-    let (asks, inbox): (Client[Client[()]], Inbox[Client[()]]) = result.unwrap(conn.new(4u64,
-        bytes 0u64))
+    let (asks, inbox): (Client[Client[()]], Inbox[Client[()]]) = result.unwrap(
+        conn.new(4u64, bytes 0u64))
     let modelling = task.spawn(tasks, bytes 1048576u64, take inbox, model_service)
-    let (tallies, _held): (Client[Client[()]], Inbox[Client[()]]) = result.unwrap(conn.new(4u64,
-        bytes 0u64))
+    let (tallies, _held): (Client[Client[()]], Inbox[Client[()]]) = result.unwrap(
+        conn.new(4u64, bytes 0u64))
     let (watch, changes): (Sender[platform.local.Change], Receiver[platform.local.Change]) =
         channel.new(64u64)
     let way: lash.gateway.Doorway = lash.gateway.doorway(lash.declare_tables)
@@ -465,8 +467,8 @@ pub fn law_wake_resumes_transcript(parent: Dir, clock: Clock, random: Random, ta
     let submit = runner.fixture.transact_entry(code.describe(submit_entry))
     let credential = lash.gateway.local_credential(random)
     // The decision continues the submission's stream on a new connection after the unload.
-    let resume = match call_routed(door, id, credential, None, submit, lash.Submit(client_key: "k1",
-        text: "bump it"), tasks, clock, random, net) {
+    let resume = match call_routed(door, id, credential, None, submit,
+        lash.Submit(client_key: "k1", text: "bump it"), tasks, clock, random, net) {
         Ok((Ok(Placed(_)), take next)) => take next,
         Error(n) => return n,
         _ => return 3u64,
@@ -574,17 +576,17 @@ pub fn law_subagent_once(parent: Dir, clock: Clock, random: Random, tasks: Tasks
     telemetry: Telemetry, crash_child: bool) -> u64 waits {
     let mut name = string.with_capacity(32u64)
     let root = result.unwrap(host.mkdtemp(parent, mut name))
-    let (asks, inbox): (Client[Client[()]], Inbox[Client[()]]) = result.unwrap(conn.new(4u64,
-        bytes 0u64))
+    let (asks, inbox): (Client[Client[()]], Inbox[Client[()]]) = result.unwrap(
+        conn.new(4u64, bytes 0u64))
     let modelling = task.spawn(tasks, bytes 1048576u64, take inbox, model_service)
-    let (tallies, held): (Client[Client[()]], Inbox[Client[()]]) = result.unwrap(conn.new(4u64,
-        bytes 0u64))
+    let (tallies, held): (Client[Client[()]], Inbox[Client[()]]) = result.unwrap(
+        conn.new(4u64, bytes 0u64))
     let (watch, changes): (Sender[platform.local.Change], Receiver[platform.local.Change]) =
         channel.new(256u64)
     let way: lash.gateway.Doorway = lash.gateway.doorway(lash.declare_tables)
     let door = lash.gateway.door_of(way)
-    let (subagents, child_calls): (Client[ChildAsk], Inbox[ChildAsk]) = result.unwrap(conn.new(4u64,
-        bytes 16384u64))
+    let (subagents, child_calls): (Client[ChildAsk], Inbox[ChildAsk]) = result.unwrap(
+        conn.new(4u64, bytes 16384u64))
     let relay = task.spawn(tasks, bytes 8388608u64, ChildRelay(inbox: take child_calls,
         door: lash.gateway.copy_door(door), child: child_spec(tasks, clock, random, net)),
         relay_child)
@@ -604,8 +606,8 @@ pub fn law_subagent_once(parent: Dir, clock: Clock, random: Random, tasks: Tasks
     }
     let submit = runner.fixture.transact_entry(code.describe(submit_entry))
     let credential = lash.gateway.local_credential(random)
-    match call_routed(door, id, credential, None, submit, lash.Submit(client_key: "k1",
-        text: "delegate it"), tasks, clock, random, net) {
+    match call_routed(door, id, credential, None, submit,
+        lash.Submit(client_key: "k1", text: "delegate it"), tasks, clock, random, net) {
         Ok((Ok(Placed(_)), _)) => (),
         Error(n) => return n,
         _ => return 3u64,
@@ -640,9 +642,9 @@ pub fn law_subagent_once(parent: Dir, clock: Clock, random: Random, tasks: Tasks
     let Ok(keys) = runner.fixture.entry_keys(code.describe(place)) else {
         return 16u64
     }
-    let Ok(take lingering) = runner.fixture.client_dial(tasks, runner.client.worker_cost(
-        SocketWorkers), dialer, clock, random, keys, clone(wire().socket), Some(
-        lash.gateway.local_credential(random)), None) else {
+    let Ok(take lingering) = runner.fixture.client_dial(tasks,
+        runner.client.worker_cost(SocketWorkers), dialer, clock, random, keys, clone(wire().socket),
+        Some(lash.gateway.local_credential(random)), None) else {
         return 17u64
     }
     let _ = take lease

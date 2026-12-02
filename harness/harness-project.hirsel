@@ -18,8 +18,8 @@ pub fn project[G: send, App: inert + send](tx: store.Tx, h: Handles, a: Agent[G,
     let mut sections: List[SectionHash] = list.new()
     for sec in a.sections {
         match render(tx, h, a.app, sec, a.limits) {
-            Text(take text) => list.push(mut sections, SectionHash(key: clone(sec.key),
-                hash: digest(string.as_bytes(text)))),
+            Text(take text) => list.push(mut sections,
+                SectionHash(key: clone(sec.key), hash: digest(string.as_bytes(text)))),
             Absent => (),
             Kept => if let Some(take hash) = hash_of(s.active_sections_hashes, sec.key) {
                 list.push(mut sections, SectionHash(key: clone(sec.key), hash: take hash))

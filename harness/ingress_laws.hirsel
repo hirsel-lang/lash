@@ -21,8 +21,8 @@ fn lodging(mut db: store.Db, take item: lash.Item, take key: String) -> lash.Dis
 fn disposition(mut db: store.Db, take key: String) -> Option[lash.Disposition] waits {
     let h = result.unwrap(store.bind_declaration(mut db, Open, lash.declare_tables))
     let k = lash.InboxKey(caller: alice(), client_key: take key)
-    match result.unwrap(store.get(result.unwrap(store.reader(db, 0u64)), store.snapshot(db),
-        h.inbox, k)) {
+    match result.unwrap(
+        store.get(result.unwrap(store.reader(db, 0u64)), store.snapshot(db), h.inbox, k)) {
         Some(r) => Some(clone(r.disposition)),
         None => None
     }
@@ -32,8 +32,8 @@ fn asked_at(mut db: store.Db, run: u64, round: u64) -> lash.Request waits {
     let h = result.unwrap(store.bind_declaration(mut db, Open, lash.declare_tables))
     let snap = store.snapshot(db)
     let key = lash.EffectKey(run: run, round: round, kind: lash.MODEL, ordinal: 0u64)
-    let Some(e) = result.unwrap(store.get(result.unwrap(store.reader(db, 0u64)), snap, h.effects,
-        key)) else {
+    let Some(e) = result.unwrap(
+        store.get(result.unwrap(store.reader(db, 0u64)), snap, h.effects, key)) else {
         fail("asked_at: no model effect")
     }
     result.unwrap(lash.request(result.unwrap(store.reader(db, 0u64)), snap, h, key, e))
@@ -92,8 +92,8 @@ pub fn law_ingress_orders_at_boundaries(parent: Dir, clock: Clock, random: Rando
     // 3. Run 0's next round: the Early input joins it; the command has not applied.
     let set = store.run(mut db, None, h, fn(mut tx, call_env) -> Result[(), store.Error] {
         store.put(mut tx, call_env.runs, 0u64, lash.Run(caller: alice(), phase: Preparing,
-            round: 1u64, rounds_left: 8u64, stalled: 0u64, spend: lash.Spend(known: 0u64,
-            reserved: 0u64, unresolved: 0u64)))
+            round: 1u64, rounds_left: 8u64, stalled: 0u64,
+            spend: lash.Spend(known: 0u64, reserved: 0u64, unresolved: 0u64)))
     })
     match take set {
         Ok(Committed(_)) => (),

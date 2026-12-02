@@ -75,7 +75,8 @@ fn settle_warm[G: send, App: inert + send](mut tx: store.Tx, h: Handles, a: Agen
     let _ = kept(store.delete(mut tx, h.effects, key))?
     let mut s = session_of(tx, h)?
     s.warm = None
-    if let Some(Model(_)) = receipt {
+    if let Some(Model(answer)) = receipt {
+        meter_model(mut tx, h, answer.usage)?
         if let Some(config) = a.keep_warm {
             let answered_ms = now(mut tx)
             let model = EffectKey(run: key.run, round: key.round, kind: MODEL, ordinal: 0u64)

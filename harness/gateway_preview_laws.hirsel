@@ -164,10 +164,10 @@ fn preview_run(parent: Dir, clock: Clock, random: Random, tasks: Tasks, net: Net
     let mut name = string.with_capacity(32u64)
     let root = result.unwrap(host.mkdtemp(parent, mut name))
     let hub = lash.preview.start(tasks, 1048576u64, 4096u64)
-    let (asks, inbox): (Client[Client[()]], Inbox[Client[()]]) = result.unwrap(conn.new(4u64,
-        bytes 0u64))
-    let (tallies, _held): (Client[Client[()]], Inbox[Client[()]]) = result.unwrap(conn.new(4u64,
-        bytes 0u64))
+    let (asks, inbox): (Client[Client[()]], Inbox[Client[()]]) = result.unwrap(
+        conn.new(4u64, bytes 0u64))
+    let (tallies, _held): (Client[Client[()]], Inbox[Client[()]]) = result.unwrap(
+        conn.new(4u64, bytes 0u64))
     let way: lash.gateway.Doorway = lash.gateway.doorway(lash.declare_tables)
     let door = lash.gateway.door_of(way)
     let worker_port = if enabled {
@@ -196,17 +196,17 @@ fn preview_run(parent: Dir, clock: Clock, random: Random, tasks: Tasks, net: Net
         bind_bytes: 4096u64, bind_steps: 65536u64, authority: string.into_bytes("localhost"),
         submit: runner.client.transact_entry(code.describe(submit_entry)),
         decide: runner.client.transact_entry(code.describe(decide_entry)), settle: None,
-        keys: result.unwrap(runner.client.entry_keys(code.describe(place))), socket: clone(
-        wire().socket), agent: "scripted", narrow: All, preview: take front_port, tasks: tasks,
-        clock: clock, random: random, net: net, tail_lines: 64u64, within_ms: WITHIN_MS,
-        beat_ms: 50u64, conn_bytes: EFFECT_GRANT, conns_max: 4u64, head_max: 8192u64,
-        body_max: 65536u64)
+        keys: result.unwrap(runner.client.entry_keys(code.describe(place))),
+        socket: clone(wire().socket), agent: "scripted", narrow: All, preview: take front_port,
+        tasks: tasks, clock: clock, random: random, net: net, tail_lines: 64u64,
+        within_ms: WITHIN_MS, beat_ms: 50u64, conn_bytes: EFFECT_GRANT, conns_max: 4u64,
+        head_max: 8192u64, body_max: 65536u64)
     let served = lash.gateway_http.serve(door, take front, take listener)
     let port = at.port
     let me = lash.gateway.local_credential(random)
     let s = law_stream(clock, 1u64)
-    let (created, _) = http(net, clock, port, "POST", "/sessions", person(me), string.into_bytes(
-        "preview"))
+    let (created, _) = http(net, clock, port, "POST", "/sessions", person(me),
+        string.into_bytes("preview"))
     if created != 201u16 {
         return Error(11u64)
     }
@@ -252,8 +252,8 @@ fn preview_run(parent: Dir, clock: Clock, random: Random, tasks: Tasks, net: Net
             return Error(41u64)
         }
         if status != 200u16 || page.from != 1u64 || list.len(page.rows) != 1u64 ||
-            page.rows[0u64].at != 1u64 || bytes_of(page.rows[0u64].line) != bytes_of((Line("user",
-            "preview it") : lash.View)) {
+            page.rows[0u64].at != 1u64 || bytes_of(page.rows[0u64].line) != bytes_of(
+            (Line("user", "preview it") : lash.View)) {
             return Error(41u64)
         }
         let mut other = idle_preview_tab(net, clock, port, me, reads)?
@@ -327,8 +327,8 @@ fn preview_run(parent: Dir, clock: Clock, random: Random, tasks: Tasks, net: Net
             }
             let d = lash.preview.door(hub)
             let owner = result.unwrap(lash.gateway.local_identity(me))
-            let (posted_next, _) = http(net, clock, port, "POST", "/sessions/0/messages", posting(
-                me, s, 1u64), json(lash.Submit(client_key: "p2", text: "preview it")))
+            let (posted_next, _) = http(net, clock, port, "POST", "/sessions/0/messages",
+                posting(me, s, 1u64), json(lash.Submit(client_key: "p2", text: "preview it")))
             if posted_next != 202u16 {
                 return Error(2200u64 + int.widen(posted_next))
             }

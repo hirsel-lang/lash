@@ -1,11 +1,14 @@
 pkg_v1.Package(
     name: "hirsel.ai/lash",
     version: "1.0.0",
-    min_hirsel: "0.4.4",
+    min_hirsel: "0.4.5",
     description: Some("Durable agent sessions, tools, approvals, and model execution."),
     charge: ChargeV1,
     sources: [
         ("harness.hirsel", "lash"),
+        ("children.hirsel", "lash"),
+        ("class-session.hirsel", "lash"),
+        ("meter.hirsel", "lash"),
         ("harness-wake.hirsel", "lash"),
         ("turn.hirsel", "lash"),
         ("prompt.hirsel", "lash"),
@@ -31,8 +34,23 @@ pkg_v1.Package(
         ("release.hirsel", "release"),
     ],
     dependencies: [
+        ("jsonschema", Published(
+            package: "hirsel.ai/jsonschema",
+            major: 1,
+            root: "sha256:bc70c12a41cfec2bbdf03a7b8abbea0c20104d480eada043e47f8d8a3332e055",
+            locator: Git(url: "https://github.com/hirsel-lang/jsonschema",
+                rev: "be42618b60fcb403cdc983cd241555b035753bb1", reference: None, dir: None),
+            authority: [],
+        )),
         ("std", Toolchain(package: "std", major: 1, authority: [])),
-        ("mcp", Toolchain(package: "mcp", major: 1, authority: [])),
+        ("mcp", Published(
+            package: "hirsel.ai/mcp",
+            major: 1,
+            root: "sha256:9ac8137bf98b9b43697075f4426c66c727f90b211fa4c67c4b74e8a258dac313",
+            locator: Git(url: "https://github.com/hirsel-lang/mcp",
+                rev: "010185d8101bac4fa1e171d64ad4117871fa68b0", reference: None, dir: None),
+            authority: [Dir, Net, Tasks, Clock, Random, Stdout, Stdin, Stderr, Args, Secret],
+        )),
         ("search", Published(
             package: "hirsel.ai/search",
             major: 1,
@@ -45,6 +63,11 @@ pkg_v1.Package(
             ),
             authority: [Dir, Clock, Random],
         )),
+        ("s3", Published(package: "hirsel.ai/s3", major: 1,
+            root: "sha256:4d56ab6b0314f041cb9911078f6f592d4abc9fe9dbfa0286ce38fd9a95d44e40",
+            locator: Git(url: "https://github.com/hirsel-lang/s3",
+            rev: "29683731bcc925a28f55e36542bc3dbcfaf2645a", reference: None, dir: None),
+            authority: [Net, Clock, Random, Tasks, Secret, Cred])),
         ("store", Toolchain(package: "store", major: 1, authority: [])),
         ("runner", Toolchain(package: "runner", major: 1, authority: [])),
         ("platform", Toolchain(package: "platform", major: 1, authority: [])),
@@ -52,6 +75,8 @@ pkg_v1.Package(
     tests: Some(Tests(
         sources: [
             ("laws.hirsel", "laws"),
+            ("class-laws.hirsel", "laws"),
+            ("children_laws.hirsel", "laws"),
             ("laws_place.hirsel", "laws"),
             ("settle_laws.hirsel", "laws"),
             ("life_fixture.hirsel", "laws"),
@@ -71,9 +96,12 @@ pkg_v1.Package(
             ("preview_test.hirsel", "preview"),
         ],
         root_limit: Some(268435456),
-        grants: [Clock, Random, Telemetry, Tasks, Env(["HIRSEL_TEST_SIM_SEED"]), Dir("."),
-            Net(Listen(cidr: "127.0.0.0/8", first_port: 0, last_port: 65535)),
-            Net(Connect(cidr: "127.0.0.0/8", first_port: 0, last_port: 65535))],
-        runs: [],
+        grants: [Clock, Random, Telemetry, Tasks, Env(["HIRSEL_TEST_SIM_SEED"]), Dir("."), Net(
+            Listen(cidr: "127.0.0.0/8", first_port: 0, last_port: 65535)), Net(
+            Connect(cidr: "127.0.0.0/8", first_port: 0, last_port: 65535))],
+        runs: [("hirsel.ai/lash@1/laws/test_class_session_meter", TestRun(
+            place_seed: Some(PlaceSeed(key: b"tenant\x00\x00session",
+                body: b"\x08\x00\x00\x00scripted\x00\x00\x00\x00\x01\x00\x00\x00\x00")),
+        ))],
     )),
 )

@@ -83,8 +83,8 @@ fn seeder(schema: Schema, take seeding: Seeding, take reader: Option[store.Calle
         let ran = store.run(mut db, None, (store.copy_env(reader), store.copy_env(seeding),
             store.copy_env(h)), fn(mut tx, call_env) -> Result[(), lash.Refused] {
             match call_env.1 {
-                Fresh(model, narrow) => lash.open_session(mut tx, call_env.2, clone(model), clone(
-                    narrow)),
+                Fresh(model, narrow) => lash.open_session(mut tx, call_env.2, clone(model),
+                    clone(narrow)),
                 Adopt(prefix) => lash.adopt(mut tx, call_env.2, clone(prefix)),
             }?
             if let Some(caller) = call_env.0 {
@@ -129,8 +129,8 @@ pub fn gateway[T: cross](take way: Doorway, take config: GatewayConfig[T]) -> Re
     }
     let settings = platform.local.Settings(shards: None, backing: Some(DiskBacking),
         place_bytes: Some(place_bytes), front_bytes: Some(front_bytes), units: Some(units),
-        sessions: Some(PLACE_SESSIONS), journal: Some(Standalone), host: platform.settings(Some(
-        max_sessions), Some(idle_ms)))
+        sessions: Some(PLACE_SESSIONS), journal: Some(Standalone),
+        host: platform.settings(Some(max_sessions), Some(idle_ms)))
     let lconfig = platform.local.Config(root: root, options: take options, factory: take making,
         seed: take seed, tasks: tasks, clock: clock, random: random, net: net, telemetry: telemetry,
         watch: take watch)
@@ -198,8 +198,8 @@ pub fn fork(d: Door, source: u64, cut: u64, key: Bytes, take caller: store.Calle
     if let Error(_) = std.codec.encode(c_cut, mut arg, cut) {
         return Error(Place(Failed(string.from("fork cut"))))
     }
-    let raw = mapped(platform.local.read_cold(d.host, source, platform.local.ColdRead(arg: take arg,
-        read: code.describe(export_cold))))?
+    let raw = mapped(platform.local.read_cold(d.host, source,
+        platform.local.ColdRead(arg: take arg, read: code.describe(export_cold))))?
     let c_prefix: std.codec.Codec[lash.Prefix] = std.codec.of()
     let Ok(prefix) = std.codec.decode(c_prefix, raw) else {
         return Error(Place(Failed(string.from("fork prefix"))))
@@ -226,8 +226,8 @@ pub fn route(d: Door, id: u64) -> Result[platform.local.Lease, Refused] waits {
 // the live query under the credential bound to its wire connection.
 pub fn access(d: Door, id: u64, caller: store.Caller, wake: bool) -> Result[Option[
     platform.local.Lease], Refused] waits {
-    let check = platform.local.ColdCheck(caller: clone(caller), check: code.describe(
-        lash.cold_reader_allowed))
+    let check = platform.local.ColdCheck(caller: clone(caller),
+        check: code.describe(lash.cold_reader_allowed))
     mapped(platform.local.access(d.host, id, take check, wake))
 }
 
