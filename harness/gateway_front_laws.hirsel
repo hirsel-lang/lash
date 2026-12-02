@@ -174,17 +174,13 @@ fn down_within(door: lash.gateway.Door, id: u64, clock: Clock) -> Option[
     None
 }
 
-// Law H1 (the front holds the stream, not the place): a browser's event stream on a
-// session shows the run up to its approval wait, the place then stops by itself under
-// the open stream and stays stopped while nobody acts, and the approval posted through
-// the front wakes it and the same stream shows the run's end. Oracle: the hand-derived
-// rows, and no start or stop in a quiet second (more than three idle times). The answer
-// is the first check that failed, or 0.
-pub fn law_front_holds_stream(parent: Dir, clock: Clock, random: Random, tasks: Tasks, net: Net) ->
-    u64 waits {
-    tool_stream(parent, clock, random, tasks, net, false, false)
-}
-
+// The front holds the stream, not the place: a browser's event stream on a session shows
+// the run up to its approval wait, the place then stops by itself under the open stream
+// and stays stopped while nobody acts, and the approval posted through the front wakes it
+// and the same stream shows the run's end. Oracle: the hand-derived rows, and no start or
+// stop in a quiet second (more than three idle times). With fork, the run is then forked
+// and the fork's history read (fork_history). The answer is the first check that failed,
+// or 0.
 fn tool_stream(parent: Dir, clock: Clock, random: Random, tasks: Tasks, net: Net, enabled: bool,
     fork: bool) -> u64 waits {
     let mut name = string.with_capacity(32u64)
@@ -445,17 +441,6 @@ fn fork_history(door: lash.gateway.Door, net: Net, clock: Clock, port: u16, me: 
 fn test_front_fork_history(parent: Dir, clock: Clock, random: Random, tasks: Tasks, net: Net) ->
     Result[(), u64] waits {
     let bad = tool_stream(parent, clock, random, tasks, net, false, true)
-    if bad == 0u64 {
-        Ok(())
-    } else {
-        Error(bad)
-    }
-}
-
-@test
-fn test_front_holds_stream(parent: Dir, clock: Clock, random: Random, tasks: Tasks, net: Net) ->
-    Result[(), u64] waits {
-    let bad = law_front_holds_stream(parent, clock, random, tasks, net)
     if bad == 0u64 {
         Ok(())
     } else {
