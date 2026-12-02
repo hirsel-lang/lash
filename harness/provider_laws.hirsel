@@ -307,6 +307,8 @@ fn test_request_bodies_follow_wire_format() -> Result[(), u64] {
 const PEER: String = "api.provider.test"
 
 type Link: send {
+    tasks: Tasks,
+    net: Net,
     port: Served[NetOp],
     clock: Clock,
     plan: std.sim.world.Plan,
@@ -319,15 +321,15 @@ fn drive_clock(take input: std.sim.world.World) waits {
 }
 
 fn serve_link(take input: Link) waits {
-    let Link(port: take port, clock: clock, plan: take initial, queue_bytes: queue_bytes) =
-        take input
+    let Link(tasks, net, port: take port, clock: clock, plan: take initial,
+        queue_bytes: queue_bytes) = take input
     let mut plan = take initial
     let mut cfg = std.sim.net.defaults()
     cfg.queue_bytes = queue_bytes
     let mut link = std.sim.net.new(cfg)
     std.sim.net.handshake_as(mut link, string.from(PEER), Ok(Handshake(protocol: Some(0), peer: (0,
         0, 0, 0))))
-    let _ = std.sim.net.serve(link, mut plan, clock, take port)
+    let _ = std.sim.net.serve(tasks, net, link, mut plan, clock, take port)
 }
 
 // What the scripted provider does after it has read the request body: send
@@ -429,8 +431,8 @@ fn exchange_preview(tasks: Tasks, seed: u64, d: provider.Dialect, take reply: Op
     let plan = std.sim.world.detach(mut world)
     let timer = task.spawn(tasks, bytes 65536u64, take world, drive_clock)
     let (n, port) = provide.net(bytes 4096u64)
-    let link = task.spawn(tasks, bytes 4194304u64, Link(port: take port, clock: clock,
-        plan: take plan, queue_bytes: 8u64), serve_link)
+    let link = task.spawn(tasks, bytes 4194304u64, Link(tasks, net: n, port: take port,
+        clock: clock, plan: take plan, queue_bytes: 8u64), serve_link)
     let (listener, at) = result.unwrap(host.listen(n, std.net.localhost(0u16), 1u16))
     let mut p = route(d, at)
     p.bounds = caps

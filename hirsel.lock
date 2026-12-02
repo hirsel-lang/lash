@@ -3,8 +3,8 @@ version = 2
 
 [[package]]
 id = "hirsel.ai/h2@4"
-version = "4.0.1"
-root = "sha256:772f72fa2fb9c80e6dea2acdb59f9bed5e5765fd1efa31883c6e480c307a82f2"
+version = "4.1.0"
+root = "sha256:bbf14fdc411a7a8e23323dfe9fb83a2794f6dda7efd66c0d4e1f439f31a977fc"
 source = "via:runner@1"
 edges = ["std@1"]
 

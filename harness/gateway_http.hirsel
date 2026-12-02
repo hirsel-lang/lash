@@ -201,13 +201,11 @@ fn bearer(f: Front, req: Request) -> Result[Identity, runner.BindRefusal] waits 
     let Some(auth) = field(req, "authorization") else {
         return Error(Rejected)
     }
-    if list.len(auth) <= 7u64 || !std.http1.equal_ascii(std.http.copy_bytes(list.slice(auth, 0u64,
-        7u64)), string.as_bytes("Bearer ")) {
+    if list.len(auth) <= 7u64 || !std.http1.equal_ascii(list.slice(auth, 0u64, 7u64), b"Bearer ") {
         return Error(Rejected)
     }
     let mut credential: Bytes = list.new()
-    if !std.base64.decode(mut credential, std.http.copy_bytes(list.slice(auth, 7u64, list.len(
-        auth)))) {
+    if !std.base64.decode(mut credential, list.slice(auth, 7u64, list.len(auth))) {
         return Error(Rejected)
     }
     let runner.BoundCaller(caller: take caller, ..) = runner.bind_credential(f.tasks, f.clock,
@@ -398,11 +396,7 @@ fn position(r: runner.Row) -> Option[u64] {
     if width < 8u64 {
         return None
     }
-    let mut at = 0u64
-    for i in width - 8u64 .. width {
-        at = at * 256u64 + int.widen(r.key[i])
-    }
-    Some(at)
+    Some(list.word_be(r.key, width - 8u64))
 }
 
 type PreviewWatch {
@@ -709,8 +703,8 @@ fn serve_one(d: lash.gateway.Door, f: Front, mut read: ReadHalf, mut write: Writ
             }
         }
         if method == b"POST" {
-            return match lash.gateway.create_visible(d, body(req), Fresh(string.from(f.agent),
-                clone(f.narrow)), clone(identity.caller)) {
+            return match lash.gateway.create_visible(d, clone(body(req)), Fresh(string.from(
+                f.agent), clone(f.narrow)), clone(identity.caller)) {
                 Ok(n) => json_reply(mut write, f, 201u16, n),
                 Error(why) => reply(mut write, f, turned(why), list.new()),
             }

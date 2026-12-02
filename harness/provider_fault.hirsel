@@ -6,7 +6,7 @@ fn retry_after(head: std.http_client.ResponseHead, now_ms: u64) -> u64 {
             continue
         }
         if std.http1.equal_ascii(name, b"retry-after") {
-            if let Ok(text) = string.from_utf8(std.http.copy_bytes(value)) {
+            if let Some(text) = string.view_utf8(value) {
                 let trimmed = string.trim_ascii(text)
                 if let Some(seconds) = retry_seconds(trimmed, now_ms) {
                     return seconds
@@ -19,123 +19,18 @@ fn retry_after(head: std.http_client.ResponseHead, now_ms: u64) -> u64 {
 
 fn retry_seconds(value: String, now_ms: u64) -> Option[u64] {
     let raw = string.as_bytes(value)
-    if list.len(raw) == 0u64 {
-        return None
-    }
-    if raw[0u64] >= b'0' && raw[0u64] <= b'9' {
-        let mut seconds = 0u64
-        for b in raw {
-            if b < b'0' || b > b'9' {
-                return None
+    let delay = match std.http_date.retry_after_ms(raw, now_ms) {
+        Ok(ms) => ms,
+        Error(Range) => {
+            if list.len(raw) != 0 && list.all(raw, int.is_ascii_digit) {
+                return Some(lash.MAX_MODEL_BACKOFF_SECONDS)
             }
-            if seconds < lash.MAX_MODEL_BACKOFF_SECONDS {
-                seconds = seconds * 10u64 + int.widen(b - b'0')
-            }
-        }
-        return Some(if seconds > lash.MAX_MODEL_BACKOFF_SECONDS {
-            lash.MAX_MODEL_BACKOFF_SECONDS
-        } else {
-            seconds
-        })
-    }
-    let at = http_date(value, now_ms)?
-    if at <= 0 {
-        return Some(0u64)
-    }
-    let deadline: u64 = int.narrow(at)
-    if now_ms >= deadline {
-        return Some(0u64)
-    }
-    let remaining = deadline - now_ms
-    let seconds = (remaining + 999u64) / 1000u64
-    Some(if seconds > lash.MAX_MODEL_BACKOFF_SECONDS {
-        lash.MAX_MODEL_BACKOFF_SECONDS
-    } else {
-        seconds
-    })
-}
-
-fn month_number(month: String) -> Option[u8] {
-    let names =["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
-    for i in 0u64 .. 12u64 {
-        if month == names[i] {
-            return Some(int.narrow(i + 1u64))
-        }
-    }
-    None
-}
-
-// HTTP-date accepts IMF-fixdate and the two obsolete HTTP date forms.
-fn http_date(value: String, now_ms: u64) -> Option[i64] {
-    let n = string.byte_len(value)
-    let b = string.as_bytes(value)
-    let (day_at, month_at, year_at, year_len, time_at) = if n == 29u64 && b[3u64] == b',' &&
-        b[4u64] == b' ' && string.ends_with(value, " GMT") {
-        if b[7u64] != b' ' || b[11u64] != b' ' || b[16u64] != b' ' {
             return None
-        }
-        (5u64, 8u64, 12u64, 4u64, 17u64)
-    } else if let Some(comma) = string.find(value, 0u64, ", ") {
-        let start = comma + 2u64
-        if n != start + 22u64 || !string.ends_with(value, " GMT") {
-            return None
-        }
-        if b[start + 2u64] != b'-' || b[start + 6u64] != b'-' || b[start + 9u64] != b' ' {
-            return None
-        }
-        (start, start + 3u64, start + 7u64, 2u64, start + 10u64)
-    } else if n == 24u64 {
-        if b[3u64] != b' ' || b[7u64] != b' ' || b[10u64] != b' ' || b[19u64] != b' ' {
-            return None
-        }
-        (8u64, 4u64, 20u64, 4u64, 11u64)
-    } else {
-        return None
+        },
+        Error(Invalid(_)) => return None,
     }
-    // Check month bytes before taking a UTF-8 string slice at fixed offsets.
-    for i in month_at .. month_at + 3u64 {
-        if b[i] < b'A' || b[i] > b'z' {
-            return None
-        }
-    }
-    let month = month_number(string.slice(value, month_at, month_at + 3u64))?
-    let from = if b[day_at] == b' ' {
-        day_at + 1u64
-    } else {
-        day_at
-    }
-    let Ok(day) = int.parse_decimal_span(b, from, day_at + 2u64, 31u64) else {
-        return None
-    }
-    let Ok(parsed) = int.parse_decimal_span(b, year_at, year_at + year_len, 9999u64) else {
-        return None
-    }
-    let mut year = parsed
-    if year_len == 2u64 {
-        let today = std.time.from_unix_ms(now_ms)?
-        let civil = std.time.civil(today, 0i32)?
-        let current: u64 = int.widen(std.time.year(std.time.date_of(civil)))
-        year += current / 100u64 * 100u64
-        if year > current + 50u64 {
-            year -= 100u64
-        }
-    }
-    let date = std.time.date(int.narrow(year), month, int.narrow(day))?
-    if b[time_at + 2u64] != b':' || b[time_at + 5u64] != b':' {
-        return None
-    }
-    let Ok(h) = int.parse_decimal_span(b, time_at, time_at + 2u64, 23u64) else {
-        return None
-    }
-    let Ok(m) = int.parse_decimal_span(b, time_at + 3u64, time_at + 5u64, 59u64) else {
-        return None
-    }
-    let Ok(s) = int.parse_decimal_span(b, time_at + 6u64, time_at + 8u64, 59u64) else {
-        return None
-    }
-    let civil = std.time.at(date, int.narrow(h), int.narrow(m), int.narrow(s), 0u32)?
-    let at = std.time.timestamp(civil, 0i32)?
-    Some(std.time.unix_ms(at))
+    let bounded = order.min(delay, lash.MAX_MODEL_BACKOFF_SECONDS * 1000u64)
+    Some((bounded + 999u64) / 1000u64)
 }
 
 // Error details may be reflected in the UI. Omit likely provider keys and

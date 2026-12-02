@@ -412,17 +412,14 @@ pub fn decoder(b: Bounds) -> std.sse.Decoder {
 }
 
 fn str_at(x: std.json.Json, p: String) -> Option[String] {
-    match std.json.pointer(x, p) {
-        Some(Str(t)) => Some(string.from(text.as_string(t))),
-        _ => None,
-    }
+    let node = std.json.pointer(x, p)?
+    let value = std.json.as_text(node)?
+    Some(string.from(value))
 }
 
 fn u64_at(x: std.json.Json, p: String) -> Option[u64] {
-    match std.json.pointer(x, p) {
-        Some(v) => std.json.as_u64(v),
-        None => None,
-    }
+    let node = std.json.pointer(x, p)?
+    std.json.as_u64(node)
 }
 
 fn add_text(mut st: Stream, more: String) -> Result[(), lash.ModelFault] {

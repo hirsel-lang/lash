@@ -215,8 +215,8 @@ fn law_hedge_charge(parent: Dir, clock: Clock, random: Random, tasks: Tasks, net
     let mut world = take initial
     let plan = std.sim.world.detach(mut world)
     let (fake, port) = provide.net(bytes 65536u64)
-    let link = task.spawn(tasks, bytes 4194304u64, Link(port: take port, clock: virtual_clock,
-        plan: take plan, queue_bytes: 8192u64), serve_link)
+    let link = task.spawn(tasks, bytes 4194304u64, Link(tasks, net: fake, port: take port,
+        clock: virtual_clock, plan: take plan, queue_bytes: 8192u64), serve_link)
     let loopback = std.net.localhost(0u16)
     let (listener, address) = result.unwrap(host.listen(fake, loopback, 2u16))
     let peer = task.spawn(tasks, bytes 1048576u64, HedgePeer(listener: take listener, clock: clock,

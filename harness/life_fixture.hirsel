@@ -11,5 +11,6 @@ fn launch(tasks: Tasks, take config: runner.PlaceConfig[Grants, lash.Handles, Se
 fn life_bytes(config: runner.PlaceConfig[Grants, lash.Handles, Services]) -> u64 {
     let plan = result.unwrap(store.planned(Directory, 18446744073709551615u64, config.sizes))
     // Runner owns a 1 MiB keep. The fixture leaves another MiB for its own work.
-    result.unwrap(runner.operate_bytes(config)) + 2 * 1048576u64 + store.planned_bytes(plan)
+    result.unwrap(runner.operate_bytes(config)) + result.unwrap(runner.front_bytes(config)) + 2 *
+        1048576u64 + store.planned_bytes(plan)
 }
