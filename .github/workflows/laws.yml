@@ -1,8 +1,8 @@
 name: Package laws
 on:
-  schedule:
-    - cron: '29 5 * * *'
+  pull_request:
   push:
+    branches: [main]
     tags: ['v*']
   workflow_dispatch:
 
@@ -48,3 +48,12 @@ jobs:
           node-version: '24'
       - name: Run the scripted Lash demo
         run: harness/serve.sh --scripted
+      - name: Run the TypeScript client against the scripted gateway
+        working-directory: harness/ts-client
+        run: |
+          out="$RUNNER_TEMP/ts-client"
+          mkdir -p "$out/data"
+          hirsel build gateway --dir "$out/data" --grant Stdin --grant Stdout --grant Clock \
+              --grant Random --grant Tasks --grant 'Net=Listen 127.0.0.0/8 0-65535;Connect 127.0.0.0/8 0-65535' \
+              -o "$out/gateway"
+          node test.ts "$out/gateway"
