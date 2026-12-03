@@ -290,7 +290,7 @@ fn mcp_status(at: Addr, credential: Bytes, clock: Clock, random: Random, tasks: 
     let keys = result.unwrap(runner.fixture.entry_keys(code.describe(mcp_blob_place)))
     let mut client = result.unwrap(runner.fixture.client_at(tasks,
         runner.client.worker_cost(SocketWorkers), net, clock, random, keys, socket, at,
-        Some(clone(credential)), None, 3000u64))
+        Some(lash.gateway.bearer_token(credential)), None, 3000u64))
     let codec: std.codec.Codec[lash.View] = std.codec.of()
     let entry = runner.fixture.query_as_entry(code.describe(lash.window),
         result.unwrap(lash.window_slots()))

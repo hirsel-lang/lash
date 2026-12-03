@@ -2,7 +2,9 @@ const PLACE_POOL: u64 = 134217728u64
 
 const HELPER_BYTES: u64 = 67108864u64
 
-const PINNED_SUBMIT_BASE: u64 = 2u64
+const PROJECTION_BYTES: u64 = 1048576u64
+
+const PROJECTION_STEPS: u64 = 1048576u64
 
 type PinSubmit: codec {
     session: u64,
@@ -75,16 +77,11 @@ fn listen(h: Host, hub: lash.preview.Hub, model: String, take live: Option[notes
         preview: Some(lash.preview.door(hub)), tasks: h.tasks, clock: h.clock, random: h.random,
         net: h.net, tail_lines: 64u64, within_ms: notes.main.HTTP_MS, beat_ms: 200u64,
         conn_bytes: 8388608u64, conns_max: 8u64, head_max: 8192u64, body_max: 65536u64)
-    let served = lash.gateway_http.serve(d, take front, take listener)
+    let served = lash.gateway_http.serve(d, lash.gateway_http.copy_front(front), take listener)
     notes.main.count(h.out, "port ", int.widen(address.port))
-    let armed = controls(h, d)
+    controls(h, d, front)
     lash.gateway_http.halt(take served)
     let _ = lash.gateway.stop(take g)
-    for (id, _) in std.set.entries(armed) {
-        if let Error(why) = clear_pin(h, id) {
-            notes.main.emit(h.out, "pin-error ", why)
-        }
-    }
     let _ = take ask
     let _ = task.join(take helping)
     Ok(())
@@ -134,8 +131,8 @@ pub fn main(out: Stdout, input: Stdin, data: Dir, clock: Clock, random: Random, 
         "openrouter.ai has no IPv4 address. Check your network and restart the gateway.")
 }
 
-fn controls(h: Host, d: lash.gateway.Door) -> std.set.Set[u64] waits {
-    let mut armed: std.set.Set[u64] = std.set.new()
+fn controls(h: Host, d: lash.gateway.Door, f: lash.gateway_http.Front) -> () waits {
+    let mut armed: Map[u64, u64] = map.new()
     let format: std.json.Format[PinSubmit] = result.unwrap(std.json.interop())
     let mut lines = std.io.lines(Stdin(h.input), 256u64)
     let mut line = string.new()
@@ -153,9 +150,15 @@ fn controls(h: Host, d: lash.gateway.Door) -> std.set.Set[u64] waits {
                 continue
             }
             let id = message.session
-            let _ = std.set.insert(mut armed, id)
-            match pin_submit(h, d, take message) {
-                Ok(version) => notes.main.count(h.out, "pin ", version),
+            if let Some(_) = map.get(armed, id) {
+                notes.main.emit(h.out, "control-error ", "Read the pending fork diff first.")
+                continue
+            }
+            match pin_submit(d, f, take message) {
+                Ok(version) => {
+                    map.insert(mut armed, id, version)
+                    notes.main.count(h.out, "pin ", version)
+                },
                 Error(why) => notes.main.emit(h.out, "control-error ", why),
             }
         } else if command == "diff" {
@@ -163,9 +166,9 @@ fn controls(h: Host, d: lash.gateway.Door) -> std.set.Set[u64] waits {
                 notes.main.emit(h.out, "control-error ", "Pass a numeric fork session ID.")
                 continue
             }
-            match cache_diff(h, d, id) {
+            match cache_diff(d, id) {
                 Ok(diff) => {
-                    let _ = std.set.remove(mut armed, id)
+                    let _ = map.remove(mut armed, id)
                     let diff_format: std.json.Format[lash.CacheDiff] = result.unwrap(
                         std.json.interop())
                     let mut encoded = string.new()
@@ -180,123 +183,112 @@ fn controls(h: Host, d: lash.gateway.Door) -> std.set.Set[u64] waits {
                 "Send pin-submit with JSON or diff SESSION_ID.")
         }
     }
-    take armed
+    for (id, _) in armed {
+        if let Error(why) = clear_pin(d, id) {
+            notes.main.emit(h.out, "pin-error ", why)
+        }
+    }
 }
 
 fn pin_name(id: u64) -> String {
     "\(id:d)-base"
 }
 
-fn cold_store(h: Host, d: lash.gateway.Door, id: u64) -> Result[store.Db, String] waits {
-    match lash.gateway.unload(d, id) {
-        Ok(_) => (),
-        Error(Place(Failed(why))) if why == "live" => (),
-        Error(Unknown) => return Error("Create a fork and use its session ID."),
-        Error(_) => return Error("Wait for the fork to be idle, then try again."),
-    }
-    let dir = std.dir.narrow(h.data, platform.local.name_of(
-        id)) ?=> |_| "Could not find the fork's store."
-    Ok(store.open(h.tasks, dir, h.clock, h.random,
-        notes.main.options()) ?=> |_| "Close the fork's stream before accessing its store.")
-}
-
-fn pin_submit(h: Host, d: lash.gateway.Door, take message: PinSubmit) -> Result[u64, String] waits {
+fn pin_submit(d: lash.gateway.Door, f: lash.gateway_http.Front, take message: PinSubmit) -> Result[
+    u64, String] waits {
     let PinSubmit(session: id, bearer: take bearer, text: take text) = take message
     let mut token: Bytes = list.new()
     if !std.base64.decode(mut token, string.as_bytes(bearer)) {
         return Error("The fork credential is invalid.")
     }
-    let caller = lash.gateway.local_identity(token) ?=> |_| "The fork credential was refused."
-    let mut db = cold_store(h, d, id)?
-    let handles = store.bind_declaration(mut db, Open,
-        notes.main.schema) ?=> |_| "Could not read the fork's schema."
-    let base = store.snapshot_of(db, store.main_branch(
-        db)) ?=> |_| "Could not capture the fork's base."
-    let version = store.version(base)
-    let reader = store.reader(db, store.READER_PIN_MIN) ?=> |_| "Could not open the fork reader."
-    let authority = (store.copy_env(handles.harness), store.copy_env(caller))
-    let allowed = store.look(reader, base, Some(runner.DEFAULT_STEPS), authority, fn(tx, env) ->
-        Result[bool, Capacity] {
-        lash.reader_allowed(tx, env.0, env.1)
-    }) ?=> |_| "Could not read the fork's authority."
-    let Seen(store.Seen(value: Ok(true), ..)) = allowed else {
-        return Error("The credential cannot read this fork.")
+    let mut client = lash.gateway_http.connect_reader(d, f, id,
+        take token) ?=> |_| "The credential cannot read this fork."
+    let result = submit_on_pin(d, id, mut client, take text)
+    runner.client.close(take client)
+    take result
+}
+
+fn submit_on_pin(d: lash.gateway.Door, id: u64, mut client: runner.client.Client,
+    take text: String) -> Result[u64, String] waits {
+    let proof = lash.gateway.set_pin(d, id, pin_name(id)) ?=> |_| "Could not pin the fork's base."
+    let entry = runner.client.transact_entry(code.describe(notes.main.pinned_submit_entry))
+    let replied = runner.client.call(mut client, entry,
+        notes.main.PinnedSubmit(base: proof.version, text: take text),
+        int.truncate(notes.main.HTTP_MS))
+    match take replied {
+        Ok(runner.client.Replied(answer: Returned(Ok(Placed(_))), ..)) => Ok(proof.version),
+        Ok(runner.client.Replied(answer: Returned(Ok(Queued(_))), ..)) => Ok(proof.version),
+        Ok(runner.client.Replied(answer: Returned(Ok(Joined(_))), ..)) => Ok(proof.version),
+        _ => {
+            lash.gateway.unpin(d, id, pin_name(id)) ?=> |_| "Could not release the rejected pin."
+            Error("Could not submit on the pinned fork base.")
+        },
     }
-    let saved = store.set_pin(mut db, pin_name(id), base) ?=> |_| "Could not pin the fork's base."
-    store.durable(mut db, saved) ?=> |_| "Could not make the fork's pin durable."
-    let input = lash.Submit(client_key: "pinned-base/\(version:d)", text: take text)
-    let env = (store.copy_env(handles), store.copy_env(caller), store.copy_env(input), version)
-    let ran = store.run(mut db, Some(runner.DEFAULT_STEPS), env, fn(mut tx, request) -> Result[(),
-        lash.Refused] {
-        // The assigned commit version is the base version plus one.
-        if store.info(mut tx).id.version - 1u64 != request.3 {
-            return Error(Conflict)
-        }
-        let result = notes.main.submit_entry(mut tx, request.0, request.1, clone(request.2))?
-        if let Applied = result {
-            return Error(Conflict)
-        }
-        store.put(mut tx, request.0.tables.stats, PINNED_SUBMIT_BASE, request.3) ?=> |_| Storage
-        Ok(())
-    }) ?=> |_| "Could not submit on the pinned fork base."
-    let Committed(done) = ran else {
-        return Error("The submit did not commit on the pinned fork base.")
-    }
-    store.durable(mut db, done.ticket) ?=> |_| "Could not make the pinned submit durable."
-    store.close(take db) ?=> |_| "Could not close the fork's store."
-    let _ = lash.gateway.route(d,
-        id) ?=> |_| "The pinned submit committed but the fork could not start."
+}
+
+fn cache_diff(d: lash.gateway.Door, id: u64) -> Result[lash.CacheDiff, String] waits {
+    let _ = lash.gateway.route(d, id) ?=> |_| "Could not wake the fork."
+    let version = confirmed_base(d, id)?
+    let raw = lash.gateway.project_pin(d, id, pin_name(id), version, PROJECTION_BYTES,
+        platform.local.PinRead(arg: list.new(), read: code.describe(
+        diff_pinned))) ?=> |_| "Could not project the accepted fork base."
+    let codec: std.codec.Codec[lash.CacheDiff] = std.codec.of()
+    let diff = std.codec.decode(codec, raw) ?=> |_| "Could not decode the cache diff."
+    lash.gateway.unpin(d, id, pin_name(id)) ?=> |_| "Could not release the fork's base."
+    Ok(take diff)
+}
+
+// Check the accepted version on the current live head. The comparison itself
+// uses the pre-submit roots retained under the other named pin.
+fn confirmed_base(d: lash.gateway.Door, id: u64) -> Result[u64, String] waits {
+    let name = "\(id:d)-confirmed"
+    let proof = lash.gateway.set_pin(d, id, clone(name)) ?=> |_| "Could not read the fork head."
+    let read = platform.local.PinRead(arg: list.new(), read: code.describe(project_confirmed))
+    let projected = lash.gateway.project_pin(d, id, clone(name), proof.version, PROJECTION_BYTES,
+        take read)
+    lash.gateway.unpin(d, id, take name) ?=> |_| "Could not release the fork head."
+    let raw = (take projected) ?=> |_| "There is no accepted pinned submit for this fork."
+    let version = std.codec.decode(std.codec.of_u64(),
+        raw) ?=> |_| "Could not decode the accepted base."
     Ok(version)
 }
 
-fn cache_diff(h: Host, d: lash.gateway.Door, id: u64) -> Result[lash.CacheDiff, String] waits {
-    let mut db = cold_store(h, d, id)?
-    let diff = diff_pinned(mut db, pin_name(id))
-    if let Ok(_) = diff {
-        remove_pin(mut db, id)?
+fn project_confirmed(reader: store.Reader, head: store.Snapshot, _arg: Bytes) -> Result[Bytes,
+    String] waits {
+    let handles = store.bind_snapshot(head,
+        notes.main.schema) ?=> |_| "Could not read the fork schema."
+    let Some(version) = store.get(reader, head, handles.tables.stats,
+        notes.main.PINNED_SUBMIT_BASE) ?=> |_| "Could not read the accepted submit." else {
+        return Error("No accepted pinned submit.")
     }
-    store.close(take db) ?=> |_| "Could not close the fork's store."
-    take diff
+    let mut raw: Bytes = list.new()
+    std.codec.encode(std.codec.of_u64(), mut raw, version) ?=> |_| "Could not encode the base."
+    Ok(take raw)
 }
 
-fn diff_pinned(mut db: store.Db, name: String) -> Result[lash.CacheDiff, String] waits {
-    let Some(base) = store.pinned(db, name) else {
-        return Error("Submit to the fork with pin-submit before comparing it.")
-    }
-    let handles = store.bind_declaration(mut db, Open,
+fn diff_pinned(reader: store.Reader, base: store.Snapshot, _arg: Bytes) -> Result[Bytes,
+    String] waits {
+    let handles = store.bind_snapshot(base,
         notes.main.schema) ?=> |_| "Could not read the fork's schema."
-    let reader = store.reader(db, store.READER_PIN_MIN) ?=> |_| "Could not open the fork reader."
-    let accepted = store.get(reader, store.snapshot(db), handles.tables.stats,
-        PINNED_SUBMIT_BASE) ?=> |_| "Could not verify the submit's base."
-    if accepted != Some(store.version(base)) {
-        return Error("The pinned snapshot was not the exact base of an accepted submit.")
-    }
     let live = notes.main.notes_agent(handles.tables)
     let mut candidate = notes.main.notes_agent(handles.tables)
     list.push(mut candidate.sections,
         lash.Section(key: "release-preview", render: code.describe(candidate_section)))
-    Ok(lash.fork_cache_diff(db, name, 1048576u64, 1048576u64, handles.harness, live,
-        candidate) ?=> |_| "Could not project the pinned fork base.")
+    let diff = lash.fork_cache_diff(reader, base, PROJECTION_BYTES, PROJECTION_STEPS,
+        handles.harness, live, candidate) ?=> |_| "Could not project the pinned fork base."
+    let codec: std.codec.Codec[lash.CacheDiff] = std.codec.of()
+    let mut out: Bytes = list.new()
+    std.codec.encode(codec, mut out, diff) ?=> |_| "Could not encode the cache diff."
+    Ok(take out)
 }
 
-fn remove_pin(mut db: store.Db, id: u64) -> Result[(), String] waits {
-    let name = pin_name(id)
-    if let Some(_) = store.pinned(db, name) {
-        let ticket = store.unpin(mut db, name) ?=> |_| "Could not release the fork's base."
-        store.durable(mut db, ticket) ?=> |_| "Could not make the pin release durable."
+fn clear_pin(d: lash.gateway.Door, id: u64) -> Result[(), String] waits {
+    let _ = lash.gateway.route(d, id) ?=> |_| "Could not wake the fork."
+    match lash.gateway.unpin(d, id, pin_name(id)) {
+        Ok(()) => Ok(()),
+        Error(Place(PinAbsent(_))) => Ok(()),
+        Error(_) => Error("Could not release the fork's base."),
     }
-    Ok(())
-}
-
-fn clear_pin(h: Host, id: u64) -> Result[(), String] waits {
-    let Ok(dir) = std.dir.narrow(h.data, platform.local.name_of(id)) else {
-        return Ok(())
-    }
-    let mut db = store.open(h.tasks, dir, h.clock, h.random,
-        notes.main.options()) ?=> |_| "Could not open the stopped fork."
-    let cleared = remove_pin(mut db, id)
-    store.close(take db) ?=> |_| "Could not close the stopped fork."
-    cleared
 }
 
 fn candidate_section(tx: store.Tx, h: lash.Handles, app: notes.main.Tables) -> Result[Option[

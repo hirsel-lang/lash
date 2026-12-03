@@ -315,10 +315,14 @@ pub fn law_fork_cache_diff(parent: Dir, clock: Clock, random: Random, tasks: Tas
     let mut reopened = result.unwrap(
         store.open(tasks, dir, clock, random, runner.triggers.law_options()))
     let h = result.unwrap(store.bind_declaration(mut reopened, Open, lash.declare_tables))
-    let unchanged = lash.fork_cache_diff(reopened, FORK_BASE, 1048576u64, 1048576u64, h,
-        fork_agent(0u8), fork_agent(1u8))
-    let edited = lash.fork_cache_diff(reopened, FORK_BASE, 1048576u64, 1048576u64, h,
-        fork_agent(0u8), fork_agent(2u8))
+    let base = option.unwrap(store.pinned(reopened, FORK_BASE))
+    let reader = result.unwrap(store.reader(reopened, store.READER_PIN_MIN))
+    let unchanged = lash.fork_cache_diff(reader, base, 1048576u64, 1048576u64, h, fork_agent(0u8),
+        fork_agent(1u8))
+    let edited = lash.fork_cache_diff(reader, base, 1048576u64, 1048576u64, h, fork_agent(0u8),
+        fork_agent(2u8))
+    let _ = take reader
+    let _ = take base
     result.unwrap(store.close(take reopened))
     result.unwrap(std.dir.remove_all(parent, name))
     let mut s1: List[String] = list.new()
@@ -340,6 +344,8 @@ fn fork_projection_steps(mut db: store.Db) -> u64 waits {
     put_file(mut db, "s2", "beta")
     pin_and_submit(mut db)
     let h = result.unwrap(store.bind_declaration(mut db, Open, lash.declare_tables))
+    let base = option.unwrap(store.pinned(db, FORK_BASE))
+    let reader = result.unwrap(store.reader(db, store.READER_PIN_MIN))
     let current_agent = fork_agent(0u8)
     let candidate_agent = fork_agent(2u8)
     let mut sections: List[String] = list.new()
@@ -349,7 +355,7 @@ fn fork_projection_steps(mut db: store.Db) -> u64 waits {
     while low < high {
         let mid = low + (high - low) / 2
         let diff = bound steps mid {
-            lash.fork_cache_diff(db, FORK_BASE, 1048576u64, 1048576u64, h, current_agent,
+            lash.fork_cache_diff(reader, base, 1048576u64, 1048576u64, h, current_agent,
                 candidate_agent)
         }
         match take diff {

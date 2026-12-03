@@ -58,9 +58,9 @@ send a message, fork or decide a release. The agent can call
 filed ID with `client.releases()`, then call `client.settle(id, "Publish")`
 or `client.settle(id, { Reject: "your reason" })`. To compare the example
 candidate, send the gateway's stdin a line beginning with `pin-submit `
-followed by a JSON object with `session`, `bearer` and `text`. It pins the cold
-Store and submits the message in the same open. The submit refuses if its
-actual base has advanced. After the fork answers, `diff SESSION_ID` verifies
+followed by a JSON object with `session`, `bearer` and `text`. It pins the live Place through the platform writer hook and submits over the
+credential-bound wire connection. The submit refuses if its actual base has
+advanced. After the fork answers, `diff SESSION_ID` verifies
 the accepted base, compares the two projections and releases the pin.
 
 ## What a harness author writes

@@ -101,16 +101,12 @@ pub fn cache_diff(live: Projection, next: Projection) -> CacheDiff {
         prefix: live.prefix != next.prefix)
 }
 
-pub type ForkDiffError: send = Unpinned | Overran | Store(store.Error) | Projection(Refused)
+pub type ForkDiffError: send = Overran | Store(store.Error) | Projection(Refused)
 
-// Both agent definitions see the same pre-submit roots, even after reopening the Store.
-pub fn fork_cache_diff[G: send, App: inert + send, N: send](db: store.Db, pin: String,
-    bytes_limit: u64, steps: u64, h: Handles, live: Agent[G, App], next: Agent[N, App]) -> Result[
-    CacheDiff, ForkDiffError] waits {
-    let Some(base) = store.pinned(db, pin) else {
-        return Error(Unpinned)
-    }
-    let read_handle = store.reader(db, store.READER_PIN_MIN) ?=> Store
+// Project both agent definitions on the same captured roots.
+pub fn fork_cache_diff[G: send, App: inert + send, N: send](read_handle: store.Reader,
+    base: store.Snapshot, bytes_limit: u64, steps: u64, h: Handles, live: Agent[G, App],
+    next: Agent[N, App]) -> Result[CacheDiff, ForkDiffError] waits {
     let before = projected_at(read_handle, base, bytes_limit, steps, h, live)?
     let after = projected_at(read_handle, base, bytes_limit, steps, h, next)?
     Ok(cache_diff(before, after))

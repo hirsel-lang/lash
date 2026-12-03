@@ -59,7 +59,7 @@ fn scripted_revoke(d: lash.gateway.Door, credential: Bytes, clock: Clock, random
     let keys = result.unwrap(runner.fixture.entry_keys(code.describe(scripted_entries)))
     let Ok(take opened) = runner.fixture.client_dial(tasks, runner.client.worker_cost(
         SocketWorkers), dialer, clock, random, keys, clone(notes.main.wire().socket),
-        Some(clone(credential)), None) else {
+        Some(lash.gateway.bearer_token(credential)), None) else {
         return Error("could not connect for revocation")
     }
     let mut client = take opened

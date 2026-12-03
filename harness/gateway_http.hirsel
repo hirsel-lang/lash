@@ -95,7 +95,7 @@ pub opaque type Served {
     serving: Task[()]
 }
 
-fn copy_front(f: Front) -> Front {
+pub fn copy_front(f: Front) -> Front {
     Front(bind: f.bind, bind_bytes: f.bind_bytes, bind_steps: f.bind_steps,
         authority: clone(f.authority), submit: clone(f.submit), decide: clone(f.decide),
         settle: clone(f.settle), keys: clone(f.keys), socket: clone(f.socket),
@@ -177,6 +177,16 @@ fn reach(d: lash.gateway.Door, f: Front, id: u64, identity: Identity, resume: Op
     }
 }
 
+// Opens a live connection with the same credential and session ACL as the HTTP front.
+pub fn connect_reader(d: lash.gateway.Door, f: Front, id: u64, take credential: Bytes) -> Result[
+    runner.client.Client, u16] waits {
+    let identity = bind_identity(f, take credential) ?=> |_| 403u16
+    let Some(take client) = reach(d, f, id, identity, None, true)? else {
+        return Error(404u16)
+    }
+    Ok(take client)
+}
+
 // The browser is the Caller. It names itself with `Authorization: Bearer <base64 credential>`
 // and gives the stream and next position of each stored request in `Idempotency-Key`, in the
 // runner's HTTP form `"<32 hex>.<p>"`. It mints the stream and keeps both by WIRE's client
@@ -208,8 +218,12 @@ fn bearer(f: Front, req: Request) -> Result[Identity, runner.BindRefusal] waits 
     if !std.base64.decode(mut credential, list.slice(auth, 7u64, list.len(auth))) {
         return Error(Rejected)
     }
+    bind_identity(f, take credential)
+}
+
+fn bind_identity(f: Front, take credential: Bytes) -> Result[Identity, runner.BindRefusal] waits {
     let runner.BoundCaller(caller: take caller, ..) = runner.bind_credential(f.tasks, f.clock,
-        f.random, (), f.bind, clone(credential), f.bind_bytes, f.bind_steps)?
+        f.random, (), f.bind, lash.gateway.bearer_header(credential), f.bind_bytes, f.bind_steps)?
     Ok(Identity(credential: take credential, caller: take caller))
 }
 

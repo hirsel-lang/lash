@@ -242,6 +242,21 @@ pub fn unload(d: Door, id: u64) -> Result[platform.local.Unloaded, Refused] wait
     mapped(platform.local.unload(d.host, id))
 }
 
+// The operator's writer hook for a live session. Proofs name the captured snapshot version.
+pub fn set_pin(d: Door, id: u64, take name: String) -> Result[platform.local.PinProof,
+    Refused] waits {
+    mapped(platform.local.set_pin(d.host, id, take name))
+}
+
+pub fn project_pin(d: Door, id: u64, take name: String, version: u64, budget: u64,
+    take read: platform.local.PinRead) -> Result[Bytes, Refused] waits {
+    mapped(platform.local.project_pin(d.host, id, take name, Some(version), budget, take read))
+}
+
+pub fn unpin(d: Door, id: u64, take name: String) -> Result[(), Refused] waits {
+    mapped(platform.local.unpin(d.host, id, take name))
+}
+
 // Tells the gateway that a front changed a session, so streams that follow it look again.
 pub fn nudge(d: Door, id: u64) -> () waits {
     platform.local.nudge(d.host, id)
@@ -288,11 +303,33 @@ pub type Child: send {
     within_ms: u64,
 }
 
+// The ASCII bearer token a wire session or HTTP header carries for a 16-byte credential.
+pub fn bearer_token(credential: Bytes) -> Bytes {
+    let mut encoded = string.new()
+    std.base64.encode(mut encoded, credential)
+    string.into_bytes(take encoded)
+}
+
+// The Authorization header value `local_caller` accepts on HTTP and wire upgrades.
+pub fn bearer_header(credential: Bytes) -> Bytes {
+    let mut out: Bytes = clone(b"Bearer ")
+    list.append(mut out, bearer_token(credential))
+    take out
+}
+
 // The loopback demo displays one private random credential per user. Binding keeps
 // its caller identity stable across HTTP and in-process connections.
-pub fn local_caller(_seed: (), credential: Bytes) -> Result[runner.BindAnswer[runner.BoundCaller],
+pub fn local_caller(_seed: (), supplied: Bytes) -> Result[runner.BindAnswer[runner.BoundCaller],
     runner.BindRefusal] {
-    let caller = local_identity(credential)?
+    if list.len(supplied) <= 7u64 || !std.http1.equal_ascii(list.slice(supplied, 0u64, 7u64),
+        b"Bearer ") {
+        return Error(Rejected)
+    }
+    let mut raw: Bytes = list.new()
+    if !std.base64.decode(mut raw, list.slice(supplied, 7u64, list.len(supplied))) {
+        return Error(Rejected)
+    }
+    let caller = local_identity(raw)?
     Ok(Named(runner.BoundCaller(caller: take caller, expires_at_ms: None)))
 }
 
@@ -320,10 +357,7 @@ pub fn local_credential(random: Random) -> Bytes {
 }
 
 pub fn credential_source(credential: Bytes) -> runner.credential.Credential {
-    let owned: Bytes = clone(credential)
-    Provider(fn() -> Option[Bytes] {
-        Some(clone(owned))
-    })
+    runner.credential.fixed(bearer_token(credential))
 }
 
 // The credential the subagent presents to its child: 16 bytes derived from the child's

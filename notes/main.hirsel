@@ -554,6 +554,31 @@ pub fn submit_entry(mut tx: store.Tx, h: Handles, caller: store.Caller, take m: 
     lash.submit(mut tx, h.harness, notes_agent(h.tables), w, caller, NextTurn, take m)
 }
 
+pub const PINNED_SUBMIT_BASE: u64 = 2u64
+
+pub type PinnedSubmit: codec + send {
+    base: u64,
+    text: String
+}
+
+pub fn pinned_submit_entry(mut tx: store.Tx, h: Handles, caller: store.Caller,
+    take m: PinnedSubmit) -> Result[lash.Disposition, lash.Refused] {
+    if !(lash.reader_allowed(tx, h.harness, caller) ?=> |_| Storage) {
+        return Error(NotAllowed)
+    }
+    if store.info(mut tx).id.version - 1u64 != m.base {
+        return Error(Conflict)
+    }
+    let PinnedSubmit(base: base, text: take text) = take m
+    let result = submit_entry(mut tx, h, caller, lash.Submit(client_key: "pinned-base/\(base:d)",
+        text: take text))?
+    if let Applied = result {
+        return Error(Conflict)
+    }
+    store.put(mut tx, h.tables.stats, PINNED_SUBMIT_BASE, base) ?=> |_| Storage
+    Ok(result)
+}
+
 pub fn decide_entry(mut tx: store.Tx, h: Handles, caller: store.Caller, take d: lash.Decision) ->
     Result[lash.Ruling, lash.Refused] {
     let w = wired()?
@@ -569,6 +594,8 @@ pub fn place(mut r: runner.Registry[Grants, Handles]) -> Result[(), runner.Regis
     lash.register_standard(mut r, code.describe(advance), code.describe(effect),
         code.describe(settle), harness_handles, BYTES, BYTES)?
     runner.transact_recovered(mut r, code.describe(submit_entry), BYTES, runner.DEFAULT_STEPS)?
+    runner.transact_recovered(mut r, code.describe(pinned_submit_entry), BYTES,
+        runner.DEFAULT_STEPS)?
     runner.transact_recovered(mut r, code.describe(decide_entry), BYTES, runner.DEFAULT_STEPS)?
     runner.transact_recovered(mut r, code.describe(settle_release_entry), BYTES,
         runner.DEFAULT_STEPS)?

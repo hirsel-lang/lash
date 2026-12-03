@@ -355,7 +355,8 @@ fn call_routed[A: codec, R: codec](door: lash.gateway.Door, id: u64, credential:
         return Error(103u64)
     }
     let Ok(take c) = runner.fixture.client_dial(tasks, runner.client.worker_cost(SocketWorkers),
-        dialer, clock, random, keys, clone(wire().socket), Some(clone(credential)), resume) else {
+        dialer, clock, random, keys, clone(wire().socket),
+        Some(lash.gateway.bearer_token(credential)), resume) else {
         return Error(104u64)
     }
     let mut client = take c
@@ -644,7 +645,7 @@ pub fn law_subagent_once(parent: Dir, clock: Clock, random: Random, tasks: Tasks
     }
     let Ok(take lingering) = runner.fixture.client_dial(tasks,
         runner.client.worker_cost(SocketWorkers), dialer, clock, random, keys, clone(wire().socket),
-        Some(lash.gateway.local_credential(random)), None) else {
+        Some(lash.gateway.bearer_token(lash.gateway.local_credential(random))), None) else {
         return 17u64
     }
     let _ = take lease
