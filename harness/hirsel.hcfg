@@ -1,7 +1,7 @@
 pkg_v1.Package(
     name: "hirsel.ai/lash",
     version: "1.0.1",
-    min_hirsel: "0.4.5",
+    min_hirsel: "0.4.4",
     description: Some("Durable agent sessions, tools, approvals, and model execution."),
     charge: ChargeV1,
     sources: [
@@ -37,18 +37,18 @@ pkg_v1.Package(
         ("jsonschema", Published(
             package: "hirsel.ai/jsonschema",
             major: 1,
-            root: "sha256:bc70c12a41cfec2bbdf03a7b8abbea0c20104d480eada043e47f8d8a3332e055",
+            root: "sha256:7a365a7ba805b5456c81778d7a4b92a76bd1a7ac0ae383bbcb75dbf0056f84bd",
             locator: Git(url: "https://github.com/hirsel-lang/jsonschema",
-                rev: "be42618b60fcb403cdc983cd241555b035753bb1", reference: None, dir: None),
+                rev: "55de92603e1fd8c2d778a5f7063da04cc618b4b1", reference: None, dir: None),
             authority: [],
         )),
         ("std", Toolchain(package: "std", major: 1, authority: [])),
         ("mcp", Published(
             package: "hirsel.ai/mcp",
             major: 1,
-            root: "sha256:9ac8137bf98b9b43697075f4426c66c727f90b211fa4c67c4b74e8a258dac313",
+            root: "sha256:ee485d30337f210859231bd8a3d3b0cb163afb0383c6a5a851efd3e6e57a6ed1",
             locator: Git(url: "https://github.com/hirsel-lang/mcp",
-                rev: "010185d8101bac4fa1e171d64ad4117871fa68b0", reference: None, dir: None),
+                rev: "95650318e6301523a9e83dc61c922098b5358a9a", reference: None, dir: None),
             authority: [Dir, Net, Tasks, Clock, Random, Stdout, Stdin, Stderr, Args, Secret],
         )),
         ("search", Published(
@@ -64,9 +64,9 @@ pkg_v1.Package(
             authority: [Dir, Clock, Random],
         )),
         ("s3", Published(package: "hirsel.ai/s3", major: 1,
-            root: "sha256:d28143523c578e613d1db7f6815b1108861d7dec119a9806fd61cb231569487e",
+            root: "sha256:54f3929a4170d1c1dcb5749d110c2343ceb7b1189b69d2d53e17ab8a746114bb",
             locator: Git(url: "https://github.com/hirsel-lang/s3",
-            rev: "3bb11c00c7bffabc5771460741bb9e8ab2154ae5", reference: None, dir: None),
+            rev: "59a7c1f005c4bcdaf5fadbb92f42155e7f770459", reference: None, dir: None),
             authority: [Net, Clock, Random, Tasks, Secret, Cred])),
         ("store", Toolchain(package: "store", major: 1, authority: [])),
         ("runner", Toolchain(package: "runner", major: 1, authority: [])),

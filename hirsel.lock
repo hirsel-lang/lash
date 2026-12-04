@@ -3,8 +3,8 @@ pkg_v1.Lock(
     packages: [
         ("hirsel.ai/analytics@1", LockRow(
             kind: Published(
-                version: "1.0.0",
-                root: "sha256:527fbff55c443a168b5c9829c1b0bf27e9fb7b2cecd548b9ffa225ccb585cc7a",
+                version: "1.0.2",
+                root: "sha256:91f3f69a9ce7f81a1f6230e29e325bcf2a6ef2300777fa396b5179252ca380ed",
                 source: Via("platform@1"),
             ),
             edges: ["hirsel.ai/bitpack@1", "hirsel.ai/s3@1", "std@1"],
@@ -36,16 +36,24 @@ pkg_v1.Lock(
         ("hirsel.ai/h3@1", LockRow(
             kind: Published(
                 version: "1.0.0",
-                root: "sha256:58ec4f421318afbed74bac79ecc203c318e3b6614565256cfd2f890a4f1a0389",
+                root: "sha256:4cf022d6bc44bbaec429ef76714ad97cec177fe67131ede5eb8fa081a98c98e1",
                 source: Via("runner@1"),
             ),
-            edges: ["hirsel.ai/quic@1", "std@1"],
+            edges: ["hirsel.ai/bitpack@1", "hirsel.ai/quic@1", "std@1"],
+        )),
+        ("hirsel.ai/json_value@1", LockRow(
+            kind: Published(
+                version: "1.0.0",
+                root: "sha256:47ff3ef7d444c8eefebd24553200a7c75fba06b878ba7da5091b90dd1e3d60f0",
+                source: Via("hirsel.ai/mcp@1"),
+            ),
+            edges: ["std@1"],
         )),
         ("hirsel.ai/jsonschema@1", LockRow(
             kind: Published(
                 version: "1.0.1",
-                root: "sha256:bc70c12a41cfec2bbdf03a7b8abbea0c20104d480eada043e47f8d8a3332e055",
-                source: Git(url: "https://github.com/hirsel-lang/jsonschema", rev: "be42618b60fcb403cdc983cd241555b035753bb1"),
+                root: "sha256:7a365a7ba805b5456c81778d7a4b92a76bd1a7ac0ae383bbcb75dbf0056f84bd",
+                source: Git(url: "https://github.com/hirsel-lang/jsonschema", rev: "55de92603e1fd8c2d778a5f7063da04cc618b4b1"),
             ),
             edges: ["hirsel.ai/regex@2", "std@1"],
         )),
@@ -58,33 +66,33 @@ pkg_v1.Lock(
         )),
         ("hirsel.ai/mcp@1", LockRow(
             kind: Published(
-                version: "1.0.0",
-                root: "sha256:9ac8137bf98b9b43697075f4426c66c727f90b211fa4c67c4b74e8a258dac313",
-                source: Git(url: "https://github.com/hirsel-lang/mcp", rev: "010185d8101bac4fa1e171d64ad4117871fa68b0"),
+                version: "1.1.0",
+                root: "sha256:ee485d30337f210859231bd8a3d3b0cb163afb0383c6a5a851efd3e6e57a6ed1",
+                source: Git(url: "https://github.com/hirsel-lang/mcp", rev: "95650318e6301523a9e83dc61c922098b5358a9a"),
             ),
-            edges: ["jwtbind@1", "std@1", "store@1"],
+            edges: ["hirsel.ai/bitpack@1", "hirsel.ai/json_value@1", "jwtbind@1", "runner@1", "std@1", "store@1"],
         )),
         ("hirsel.ai/quic@1", LockRow(
             kind: Published(
                 version: "1.0.0",
-                root: "sha256:f1b60d02e9a3874f15867df797332a12624b96b4da204a1ce30ee51bddce1939",
+                root: "sha256:867cecb88a269fa23518eccd210e664dd8b4a27ac8ec6731a55644300b85d0b4",
                 source: Via("hirsel.ai/h3@1"),
             ),
-            edges: ["std@1"],
+            edges: ["hirsel.ai/bitpack@1", "std@1"],
         )),
         ("hirsel.ai/regex@2", LockRow(
             kind: Published(
                 version: "2.0.1",
-                root: "sha256:1d7ed4deb338d7b408bcecb205b8e67e803a63081634b15dd8aceafd13c2047f",
+                root: "sha256:0b046605d3ef23cfbd1eefcf6f324e80fdde3ae7a7ef85fba706df99f95ac796",
                 source: Via("hirsel.ai/jsonschema@1"),
             ),
             edges: ["std@1"],
         )),
         ("hirsel.ai/s3@1", LockRow(
             kind: Published(
-                version: "1.0.0",
-                root: "sha256:d28143523c578e613d1db7f6815b1108861d7dec119a9806fd61cb231569487e",
-                source: Git(url: "https://github.com/hirsel-lang/s3", rev: "3bb11c00c7bffabc5771460741bb9e8ab2154ae5"),
+                version: "1.0.3",
+                root: "sha256:54f3929a4170d1c1dcb5749d110c2343ceb7b1189b69d2d53e17ab8a746114bb",
+                source: Git(url: "https://github.com/hirsel-lang/s3", rev: "59a7c1f005c4bcdaf5fadbb92f42155e7f770459"),
             ),
             edges: ["hirsel.ai/aws_sigv4@1", "std@1"],
         )),

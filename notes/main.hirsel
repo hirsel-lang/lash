@@ -815,6 +815,7 @@ fn until_idle[G: send, H: shareable + inert + send, S: send](take config: runner
         },
         Error(DuplicateSetting(name)) => Error("place: duplicate setting \(name)"),
         Error(InapplicableSetting(name)) => Error("place: inapplicable setting \(name)"),
+        Error(MissingArchiveGrant(name)) => Error("place: missing archive grant \(name)"),
         Error(Exceeds(_)) => Error("place: a bound was exceeded"),
         Error(Full(_)) => Error("place: out of capacity"),
         Error(ServerReserve(_)) => Error("place: its HTTP server reserve is short"),
