@@ -25,7 +25,7 @@ fn append[G: send, App: inert + send](
 
 fn put_entry(mut tx: store.Tx, h: Handles, mut s: Session, e: Entry) -> Result[u64, Refused] {
     let at = s.next_pos
-    if let Some(take v) = line(e) {
+    if let Some(take v) = line(tx, h, at, e)? {
         kept(store.put(mut tx, h.views, at + 1u64, v))?
     }
     kept(store.put(mut tx, h.entries, at, clone(e)))?
@@ -69,6 +69,11 @@ pub type Submit: codec + send {
     text: String
 }
 
+pub type ChatSubmit: codec + send {
+    message: Submit,
+    no_tools: bool,
+}
+
 // Ends the run. Queued ingress gets a Kick that commits with the finish, so
 // the boundary runs in the next transaction even after a crash.
 fn finish(
@@ -89,6 +94,9 @@ fn finish(
         Cancelled => "cancelled"
     }
     let round = run.round
+    if let Some(take narrow) = replace(mut run.restore_narrow, None) {
+        s.tools_narrow = take narrow
+    }
     meter_finish(mut tx, h)?
     run.phase = Finished(take why)
     kept(store.put(mut tx, h.runs, id, run))?

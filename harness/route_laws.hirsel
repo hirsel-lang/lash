@@ -109,6 +109,7 @@ fn cold_routes(
         net: net,
         preview: None,
         chunks: 0u64,
+        openai: false,
     )
     let config = lash.gateway.GatewayConfig(
         root: root,
@@ -128,6 +129,7 @@ fn cold_routes(
     let g = result.unwrap(lash.gateway.gateway(take way, take config))
     let (listener, at) = result.unwrap(host.listen(net, std.net.localhost(0u16), 16u16))
     let front = lash.gateway_http.Front(
+        openai: None,
         bind: code.describe(lash.gateway.local_caller),
         bind_bytes: 4096u64,
         bind_steps: 65536u64,

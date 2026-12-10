@@ -177,6 +177,7 @@ fn summarize[G: send, App: inert + send](
         round: 0u64,
         rounds_left: 0u64,
         stalled: 0u64,
+        restore_narrow: None,
         spend: Spend(known: 0u64, reserved: 0u64, unresolved: 0u64),
     )
     if !frame_cut(tx, h, s, base)? {

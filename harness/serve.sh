@@ -29,7 +29,7 @@ else
     export -n OPENROUTER_API_KEY
     export OPENROUTER_MODEL=${requested_model:-${OPENROUTER_MODEL:-deepseek/deepseek-v4.1-flash-1017}}
     net+=';Resolve openrouter.ai;Connect 0.0.0.0/0 443-443;Tls openrouter.ai 443-443 System'
-    entry=(--grant 'Env=OPENROUTER_MODEL' --grant 'Secret:api_key=env:OPENROUTER_API_KEY to openrouter.ai')
+    entry=(--entry local/lash_dev_serve@1/main/live_demo --grant 'Env=OPENROUTER_MODEL' --grant 'Secret:api_key=env:OPENROUTER_API_KEY to openrouter.ai')
 fi
 
 unset HIRSEL_RECORD

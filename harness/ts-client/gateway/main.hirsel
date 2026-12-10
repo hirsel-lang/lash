@@ -235,6 +235,7 @@ pub fn main(
         return notes.main.quit(out, "could not listen for HTTP")
     }
     let front = lash.gateway_http.Front(
+        openai: None,
         bind: code.describe(lash.gateway.local_caller),
         bind_bytes: 4096u64,
         bind_steps: 65536u64,

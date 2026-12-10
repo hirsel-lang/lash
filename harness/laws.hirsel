@@ -1500,6 +1500,7 @@ fn prepared(
                     round: call_env.1,
                     rounds_left: 8u64,
                     stalled: 0u64,
+                    restore_narrow: None,
                     spend: lash.Spend(known: 0u64, reserved: 0u64, unresolved: 0u64),
                 ),
             )

@@ -13,6 +13,9 @@ pub type Payload: codec + send = Inline(Bytes) | Blob(BlobRef)
 
 pub const INLINE_LIMIT: u64 = 65536u64
 
+// Leaves framing room within WIRE's 256 KiB message limit.
+pub const CHAT_INPUT_LIMIT: u64 = 245760u64
+
 pub type Call: codec + send {
     id: String,
     name: String,
@@ -128,7 +131,7 @@ pub type When: codec + send = Early | NextTurn
 // the inputs queued with it.
 pub type Command: codec + send = Narrow(Narrow) | Compact(Option[u64])
 
-pub type Item: codec + send = Input(When, String) | Command(Command)
+pub type Item: codec + send = Input(When, String) | Command(Command) | NoTools(String)
 
 // One admitted ingress item, keyed by the session's enqueue_seq. The submitter
 // is `key.caller`.
@@ -167,6 +170,7 @@ pub type Run: codec + send {
     rounds_left: u64,
     // Consecutive tool rounds in which no tool returned.
     stalled: u64,
+    restore_narrow: Option[Narrow],
     spend: Spend
 }
 
@@ -298,7 +302,16 @@ pub type Wait: codec + send =
 
 // The public Cover projection. Key 0 is the status row; key p + 1 is the
 // visible line of entry p.
-pub type View: codec + send = Status(String) | Line(String, String)
+pub type View: codec + send =
+    Status(String)
+    | Line(String, String)
+    | AssistantEvent(String, List[CallEvent], Usage)
+    | ToolEvent(String, String, String, bool)
+
+pub type CallEvent: codec + send {
+    name: String,
+    args: String,
+}
 
 pub type Handles: shareable + send {
     session: store.Table[u64, Session],
@@ -812,6 +825,16 @@ pub fn open_session(
     )
     kept(store.put(mut tx, h.session, 0u64, s))?
     kept(store.put(mut tx, h.views, 0u64, Status("idle")))
+}
+
+// Supplies the initial instructions before a gateway's first submission.
+pub fn seed_context(mut tx: store.Tx, h: Handles, take text: String) -> Result[(), Refused] {
+    let mut s = session_of(tx, h)?
+    if s.next_pos == 0u64 && string.byte_len(text) != 0u64 {
+        let _ = put_entry(mut tx, h, mut s, Inform(take text))?
+        kept(store.put(mut tx, h.session, 0u64, s))?
+    }
+    Ok(())
 }
 
 // ---- forks ----

@@ -62,6 +62,7 @@ fn answered_calls(
                     round: 0u64,
                     rounds_left: 4u64,
                     stalled: 0u64,
+                    restore_narrow: None,
                     spend: lash.Spend(known: 15u64, reserved: 0u64, unresolved: 0u64),
                 ),
             )?

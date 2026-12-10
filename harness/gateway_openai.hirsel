@@ -1,0 +1,1258 @@
+pub type OpenAi: send {
+    router: ChatRouter,
+    token: Secret,
+    jwt: Secret,
+    cancel: runner.client.Callee[u64, Result[lash.Finish, lash.Refused]],
+    submit: runner.client.Callee[lash.ChatSubmit, Result[lash.Disposition, lash.Refused]],
+}
+
+fn copy_openai(a: Option[OpenAi]) -> Option[OpenAi] {
+    match a {
+        None => None,
+        Some(
+            c,
+        ) => Some(OpenAi(
+            router: ChatRouter(to: channel.sender(c.router.to)),
+            token: secret.share(c.token),
+            jwt: secret.share(c.jwt),
+            cancel: clone(c.cancel),
+            submit: clone(c.submit),
+        )),
+    }
+}
+
+type OpenAiCaller {
+    identity: Identity,
+    principal: store.Caller,
+}
+
+fn openai_caller(f: Front, a: OpenAi, req: Request) -> Result[OpenAiCaller, u16] waits {
+    let auth = field(req, "authorization") ?=> |_| 401u16
+    if list.len(auth) <= 7u64 || !std.http1.equal_ascii(list.slice(auth, 0u64, 7u64), b"Bearer ") {
+        return Error(401u16)
+    }
+    let token = list.slice(auth, 7u64, list.len(auth))
+    let challenge = b"lash/OpenAI bearer proof/v1"
+    let tag = std.hmac.sha256(token, challenge)
+    let mut proof: Bytes = list.with_capacity(32u64)
+    for i in 0u64 .. 32u64 {
+        list.push(mut proof, tag[i])
+    }
+    let Ok(true) = secret.verify_hmac_sha256(a.token, challenge, proof) else {
+        return Error(401u16)
+    }
+    let mut subject = string.from("bearer/")
+    let mut principal = store.Caller(issuer: 2u8, subject: hash_bytes(token))
+    if let Some(signed) = field(req, "x-openwebui-user-jwt") {
+        let jwt = string.view_utf8(signed) ?=> |_| 401u16
+        let mut keys: List[std.jwt.HmacKey] = list.new()
+        list.push(mut keys, std.jwt.hmac_key(secret.share(a.jwt)))
+        let rules = std.jwt.Rules(
+            allow: std.jwt.Allow(first: Hs256, rest: list.new()),
+            now_secs: host.wall_ms(f.clock) / 1000u64,
+            leeway_secs: 5u64,
+            require_exp: true,
+            iss: Some("open-webui"),
+            aud: None,
+        )
+        let verified = std.jwt.verify_jwt_hmac(jwt, rules, std.jwt.hmac_keys(take keys))
+            ?=> |_| 401u16
+        let Some(sub) = view verified.claims.sub else {
+            return Error(401u16)
+        }
+        if string.byte_len(sub) == 0u64 {
+            return Error(401u16)
+        }
+        principal = store.Caller(issuer: 3u8, subject: hash_text(sub))
+        subject = "open-webui/\(sub)"
+    }
+    // A native WIRE credential must be secret even when the JWT subject is public.
+    let digest = secret.hmac_sha256(a.token, string.as_bytes(subject)) ?=> |_| 503u16
+    let mut credential: Bytes = list.with_capacity(16u64)
+    for i in 0u64 .. 16u64 {
+        list.push(mut credential, digest[i])
+    }
+    let identity = bind_identity(f, take credential) ?=> |_| 503u16
+    Ok(OpenAiCaller(identity: take identity, principal: take principal))
+}
+
+type ChatRequest {
+    model: String,
+    system: String,
+    first: Bytes,
+    history: List[TurnHash],
+    prompt: String,
+    stream: bool,
+    usage: bool,
+    no_tools: bool,
+}
+
+fn hash_bytes(raw: Bytes) -> Bytes {
+    let mut hash = std.sha256.start()
+    std.sha256.add(mut hash, raw, 0u64, list.len(raw))
+    let digest = std.sha256.finish(hash)
+    let mut out: Bytes = list.with_capacity(32u64)
+    for i in 0u64 .. 32u64 {
+        list.push(mut out, digest[i])
+    }
+    take out
+}
+
+fn hash_text(text: String) -> Bytes {
+    hash_bytes(string.as_bytes(text))
+}
+
+fn json_field(x: std.json.Json, name: String) -> Option[View[std.json.Json]] in x {
+    if let Obj(members) = x {
+        return std.json.find(members, name)
+    }
+    None
+}
+
+fn true_field(x: std.json.Json, name: String) -> bool {
+    if let Some(True) = json_field(x, name) {
+        return true
+    }
+    false
+}
+
+fn text_field(x: std.json.Json, name: String) -> Option[View[String]] in x {
+    let x = json_field(x, name)?
+    std.json.as_text(x)
+}
+
+fn normalized_content(x: std.json.Json) -> Result[String, u16] {
+    match x {
+        Null => Ok(string.new()),
+        Str(value) => Ok(string.from(text.as_string(value))),
+        Arr(parts) => {
+            let mut out = string.new()
+            let mut omitted = false
+            for part in parts {
+                let kind = text_field(part, "type")
+                if kind == Some("text") || kind == Some("input_text") {
+                    let text = text_field(part, "text") ?=> |_| 400u16
+                    join_text(mut out, text)
+                } else {
+                    omitted = true
+                }
+            }
+            if omitted {
+                join_text(mut out, "[unsupported attachment omitted]")
+            }
+            Ok(take out)
+        },
+        _ => Error(400u16),
+    }
+}
+
+fn join_text(mut out: String, text: String) {
+    if string.byte_len(out) > 0u64 {
+        string.push(mut out, "\n")
+    }
+    string.push(mut out, text)
+}
+
+fn chat_body(req: Request) -> Result[ChatRequest, u16] {
+    let raw = string.view_utf8(body(req)) ?=> |_| 400u16
+    region r {
+        let doc = std.json.parse(r, raw) ?=> |_| 400u16
+        let model_name = text_field(doc, "model") ?=> |_| 400u16
+        let model = string.from(model_name)
+        let Some(Arr(messages)) = json_field(doc, "messages") else {
+            return Error(400u16)
+        }
+        let mut history: List[TurnHash] = list.new()
+        let mut system = string.new()
+        let mut pending = string.new()
+        let mut first: Option[Bytes] = None
+        let mut have_user = false
+        let mut assistant = string.new()
+        let mut have_answer = false
+        for message in messages {
+            let role = text_field(message, "role") ?=> |_| 400u16
+            let content = match json_field(message, "content") {
+                Some(x) => normalized_content(x)?,
+                None => string.new(),
+            }
+            match role {
+                "system" | "developer" => if first == None {
+                    join_text(mut system, content)
+                },
+                "user" => {
+                    if first == None {
+                        first = Some(hash_text(content))
+                    }
+                    if have_answer {
+                        list.push(
+                            mut history,
+                            TurnHash(user: hash_text(pending), assistant: hash_text(assistant)),
+                        )
+                        string.truncate(mut pending, 0u64)
+                        string.truncate(mut assistant, 0u64)
+                        have_answer = false
+                    }
+                    join_text(mut pending, content)
+                    have_user = true
+                },
+                "assistant" => if have_user {
+                    join_text(mut assistant, content)
+                    have_answer = true
+                },
+                "tool" | "function" => (),
+                _ => return Error(400u16),
+            }
+        }
+        let Some(take first) = take first else {
+            return Error(400u16)
+        }
+        if have_answer {
+            list.push(
+                mut history,
+                TurnHash(user: hash_text(pending), assistant: hash_text(assistant)),
+            )
+            pending = "Continue from your previous response."
+        }
+        let usage = match json_field(doc, "stream_options") {
+            Some(x) => true_field(x, "include_usage"),
+            None => false,
+        }
+        Ok(ChatRequest(
+            model: take model,
+            system: take system,
+            first: take first,
+            history: take history,
+            prompt: take pending,
+            stream: true_field(doc, "stream"),
+            usage: usage,
+            no_tools: text_field(doc, "tool_choice") == Some("none"),
+        ))
+    }
+}
+
+type OpenAiError: codec {
+    message: String,
+    type: String,
+    code: String,
+}
+
+type ErrorReply: codec {
+    error: OpenAiError
+}
+
+fn error_reply(status: u16) -> ErrorReply {
+    let (message, kind, code) = match status {
+        400u16 => ("Invalid chat completion request.", "invalid_request_error", "invalid_request"),
+        401u16 => ("Invalid gateway credentials.", "authentication_error", "invalid_api_key"),
+        404u16 => (
+            "The requested model or route does not exist.",
+            "invalid_request_error",
+            "model_not_found",
+        ),
+        405u16 => (
+            "The HTTP method is unavailable for this route.",
+            "invalid_request_error",
+            "method_not_allowed",
+        ),
+        409u16 => (
+            "The chat history or approval conflicts with the current session.",
+            "invalid_request_error",
+            "chat_conflict",
+        ),
+        413u16 => (
+            "The user message exceeds the session input limit.",
+            "invalid_request_error",
+            "input_too_large",
+        ),
+        422u16 => ("Lash could not answer this turn.", "server_error", "turn_failed"),
+        _ => ("Lash could not complete the request.", "server_error", "unavailable"),
+    }
+    ErrorReply(error: OpenAiError(message: clone(message), type: clone(kind), code: clone(code)))
+}
+
+type Health: codec {
+    status: String,
+    engine: String,
+    sessions_active: u64
+}
+
+type ModelCard: codec {
+    id: String,
+    object: String,
+    created: u64,
+    owned_by: String
+}
+
+type Models: codec {
+    object: String,
+    data: List[ModelCard]
+}
+
+fn models(agent: String) -> Models {
+    let mut data: List[ModelCard] = list.new()
+    list.push(
+        mut data,
+        ModelCard(id: "lash/\(agent)", object: "model", created: 0u64, owned_by: "lash"),
+    )
+    list.push(
+        mut data,
+        ModelCard(id: clone(agent), object: "model", created: 0u64, owned_by: "lash"),
+    )
+    Models(object: "list", data: take data)
+}
+
+fn known_model(agent: String, requested: String) -> bool {
+    if requested == agent || requested == "lash/\(agent)" {
+        return true
+    }
+    let raw = string.as_bytes(agent)
+    let n = list.len(raw)
+    if let Some(slash) = list.find_byte(raw, 0u64, n, b'/') {
+        return string.as_bytes(requested) == list.slice(raw, slash + 1u64, n)
+    }
+    false
+}
+
+fn openai_route(
+    d: lash.gateway.Door,
+    f: Front,
+    a: OpenAi,
+    path: List[String],
+    method: Bytes,
+    req: Request,
+    take r: ReadHalf,
+    mut w: WriteHalf,
+    quit: Receiver[()],
+) -> () waits {
+    if list.len(path) == 1u64 && path[0] == "health" {
+        if method != b"GET" {
+            return json_reply(mut w, f, 405u16, error_reply(405u16))
+        }
+        let mut active = 0u64
+        for id in lash.gateway.listing(d) {
+            if let Ok(_) = lash.gateway.peek(d, id) {
+                active += 1u64
+            }
+        }
+        return json_reply(
+            mut w,
+            f,
+            200u16,
+            Health(status: "ok", engine: "lash", sessions_active: active),
+        )
+    }
+    let caller = match openai_caller(f, a, req) {
+        Ok(take caller) => take caller,
+        Error(status) => return json_reply(mut w, f, status, error_reply(status)),
+    }
+    if list.len(path) == 2u64 && path[1] == "models" {
+        if method == b"GET" {
+            return json_reply(mut w, f, 200u16, models(f.agent))
+        }
+        return json_reply(mut w, f, 405u16, error_reply(405u16))
+    }
+    if list.len(path) != 3u64 || path[1] != "chat" || path[2] != "completions" {
+        return json_reply(mut w, f, 404u16, error_reply(404u16))
+    }
+    if method != b"POST" {
+        return json_reply(mut w, f, 405u16, error_reply(405u16))
+    }
+    let chat = match chat_body(req) {
+        Ok(take parsed) => take parsed,
+        Error(status) => return json_reply(mut w, f, status, error_reply(status)),
+    }
+    if !known_model(f.agent, chat.model) {
+        return json_reply(mut w, f, 404u16, error_reply(404u16))
+    }
+    if string.byte_len(chat.prompt) > lash.CHAT_INPUT_LIMIT {
+        return json_reply(mut w, f, 413u16, error_reply(413u16))
+    }
+    let chat_id = field(req, "x-openwebui-chat-id")
+    let auxiliary = field(req, "x-openwebui-task") != None
+        || (chat_id == None && starts_task(chat.system))
+    let key = if auxiliary {
+        lash.gateway.local_credential(f.random)
+    } else {
+        chat_key(caller.principal, chat_id, chat)
+    }
+    let client_key = field(req, "x-openwebui-message-id")
+    let (closed, ended): (Sender[()], Receiver[()]) = channel.new(1u64)
+    let watcher = task.spawn(f.tasks, bytes 8192u64, (take r, take closed), watch_peer)
+    let ran = if auxiliary {
+        auxiliary_chat(d, f, a, caller.identity, key, chat, mut w, quit, ended)
+    } else {
+        run_chat(d, f, a, caller.identity, key, client_key, chat, mut w, quit, ended)
+    }
+    let _ = task.cancel_join(take watcher)
+    if let Error(status) = ran {
+        json_reply(mut w, f, status, error_reply(status))
+    }
+}
+
+fn starts_task(text: String) -> bool {
+    let raw = string.as_bytes(text)
+    let prefix = b"### Task:"
+    list.len(raw) >= list.len(prefix) && list.slice(raw, 0u64, list.len(prefix)) == prefix
+}
+
+fn watch_peer(take job: (ReadHalf, Sender[()])) -> () waits {
+    let (take r, take closed) = take job
+    let mut r = take r
+    let mut scratch: Bytes = list.with_capacity(128u64)
+    loop {
+        match host.recv_bounded(mut r, mut scratch, 128u64, Never) {
+            Ok(0u64) | Error(_) => break,
+            Ok(_) => list.truncate(mut scratch, 0u64),
+        }
+    }
+    let _ = channel.try_send(closed, ())
+}
+
+fn chat_key(caller: store.Caller, id: Option[View[Bytes]], chat: ChatRequest) -> Bytes {
+    let mut raw: Bytes = list.new()
+    result.unwrap(runner.caller_key(caller, mut raw))
+    if let Some(id) = id {
+        list.push(mut raw, 1u8)
+        list.append(mut raw, id)
+    } else {
+        list.push(mut raw, 0u8)
+        list.append(mut raw, hash_text(chat.system))
+        list.append(mut raw, chat.first)
+    }
+    hash_bytes(raw)
+}
+
+fn hex_bytes(raw: Bytes) -> String {
+    let mut text = string.new()
+    std.hex.encode(mut text, raw)
+    take text
+}
+
+fn route_branch(
+    d: lash.gateway.Door,
+    f: Front,
+    who: Identity,
+    key: Bytes,
+    chat: ChatRequest,
+    mut binding: ChatBinding,
+) -> Result[u64, u16] waits {
+    if chat.prompt == "/approve" || chat.prompt == "/deny" {
+        for i in 0u64 .. list.len(binding.branches) {
+            if binding.branches[i].session == binding.active {
+                return Ok(i)
+            }
+        }
+        return Error(409u16)
+    }
+    let mut new_key = clone(key)
+    std.codec.encode_key(std.codec.key_u64(), mut new_key, list.len(binding.branches))
+    if let Some((index, count)) = pick_branch(binding, chat.history) {
+        let b = clone(binding.branches[index])
+        if list.len(b.anchors) == count {
+            binding.active = b.session
+            return Ok(index)
+        }
+        {
+            let session = lash.gateway.fork(
+                d,
+                b.session,
+                b.anchors[count].user_pos,
+                new_key,
+                clone(who.caller),
+            )
+                ?=> |take why| turned(why)
+            let mut anchors: List[TurnAnchor] = list.with_capacity(count)
+            for i in 0u64 .. count {
+                list.push(mut anchors, clone(b.anchors[i]))
+            }
+            return Ok(append_branch(mut binding, session, take anchors))
+        }
+    }
+    let session = lash.gateway.create_visible(
+        d,
+        new_key,
+        Seeded(clone(f.agent), clone(f.narrow), clone(chat.system)),
+        clone(who.caller),
+    )
+        ?=> |take why| turned(why)
+    Ok(append_branch(mut binding, session, list.new()))
+}
+
+fn append_branch(mut b: ChatBinding, session: u64, take anchors: List[TurnAnchor]) -> u64 {
+    let index = list.len(b.branches)
+    list.push(mut b.branches, BranchHead(session: session, anchors: take anchors))
+    b.active = session
+    index
+}
+
+fn branch_start(b: BranchHead) -> u64 {
+    let n = list.len(b.anchors)
+    if n == 0u64 {
+        return 1u64
+    }
+    b.anchors[n - 1u64].end_pos + 1u64
+}
+
+type OpenAiTurn {
+    id: String,
+    created: u64,
+    text: String,
+    status: String,
+    started: bool,
+    rows_at: u64,
+    user_pos: Option[u64],
+    usage: lash.Usage,
+    calls: List[lash.CallEvent],
+    preview: Option[(preview.Key, u64)],
+}
+
+fn new_turn(f: Front, from: u64) -> OpenAiTurn waits {
+    let id = hex_bytes(lash.gateway.local_credential(f.random))
+    OpenAiTurn(
+        id: "chatcmpl-\(id)",
+        created: host.wall_ms(f.clock) / 1000u64,
+        text: string.new(),
+        status: "",
+        started: false,
+        rows_at: from - 1u64,
+        user_pos: None,
+        usage: lash.Usage(
+            input: 0u64,
+            output: 0u64,
+            cache_read: 0u64,
+            cache_write: 0u64,
+            reasoning: 0u64,
+        ),
+        calls: list.new(),
+        preview: None,
+    )
+}
+
+fn auxiliary_chat(
+    d: lash.gateway.Door,
+    f: Front,
+    a: OpenAi,
+    who: Identity,
+    key: Bytes,
+    chat: ChatRequest,
+    mut w: WriteHalf,
+    quit: Receiver[()],
+    ended: Receiver[()],
+) -> Result[(), u16] waits {
+    let session = lash.gateway.create_visible(
+        d,
+        key,
+        Seeded(clone(f.agent), Only(list.new()), clone(chat.system)),
+        clone(who.caller),
+    )
+        ?=> |take why| turned(why)
+    let mut turn = new_turn(f, 1u64)
+    let ran = run_completion(
+        d,
+        f,
+        a,
+        who,
+        chat,
+        session,
+        1u64,
+        "auxiliary",
+        mut turn,
+        mut w,
+        quit,
+        ended,
+    )
+    let _ = lash.gateway.delete(d, session)
+    complete_response(mut w, f, chat, turn, ran)
+}
+
+fn run_chat(
+    d: lash.gateway.Door,
+    f: Front,
+    a: OpenAi,
+    who: Identity,
+    key: Bytes,
+    message_id: Option[View[Bytes]],
+    chat: ChatRequest,
+    mut w: WriteHalf,
+    quit: Receiver[()],
+    ended: Receiver[()],
+) -> Result[(), u16] waits {
+    let stored = reserve_chat(a.router, key)?
+    let mut binding = match take stored {
+        Some(take b) => take b,
+        None => ChatBinding(active: 0u64, branches: list.new()),
+    }
+    let index = match route_branch(d, f, who, key, chat, mut binding) {
+        Ok(index) => index,
+        Error(status) => {
+            let _ = release_chat(a.router, key, None)
+            return Error(status)
+        },
+    }
+    let session = binding.branches[index].session
+    let from = branch_start(binding.branches[index])
+    let prompt_hash = hash_text(chat.prompt)
+    let key_text = match message_id {
+        Some(id) => hex_bytes(hash_bytes(id)),
+        None => hex_bytes(prompt_hash),
+    }
+    let mut turn = new_turn(f, from)
+    let ran = run_completion(
+        d,
+        f,
+        a,
+        who,
+        chat,
+        session,
+        from, "\(from:d)/\(key_text)",
+        mut turn,
+        mut w,
+        quit,
+        ended,
+    )
+    if let Some(user_pos) = turn.user_pos {
+        list.push(
+            mut binding.branches[index].anchors,
+            TurnAnchor(
+                hash: TurnHash(user: clone(prompt_hash), assistant: hash_text(turn.text)),
+                user_pos: user_pos,
+                end_pos: turn.rows_at,
+            ),
+        )
+    }
+    let saved = release_chat(a.router, key, Some(take binding))
+    let completed = match ran {
+        Ok(()) => saved,
+        Error(status) => Error(status),
+    }
+    complete_response(mut w, f, chat, turn, completed)
+}
+
+fn read_run(
+    mut c: runner.client.Client,
+    f: Front,
+    a: OpenAi,
+    chat: ChatRequest,
+    client_key: String,
+    mut turn: OpenAiTurn,
+) -> Result[u64, u16] waits {
+    if chat.prompt == "/approve" || chat.prompt == "/deny" {
+        let pending = waits_page(mut c, f)?
+        if list.len(pending) != 1u64 {
+            return Error(409u16)
+        }
+        let w = view pending[0u64]
+        let result = runner.client.call(
+            mut c,
+            f.decide,
+            lash.Decision(
+                run: w.run,
+                round: w.round,
+                ordinal: w.ordinal,
+                key: clone(w.key),
+                allow: chat.prompt == "/approve",
+            ),
+            int.truncate(f.within_ms),
+        )
+        if let Ok(runner.client.Replied(answer: Returned(Ok(_)), ..)) = result {
+            turn.user_pos = Some(turn.rows_at)
+            return Ok(w.run)
+        }
+        return Error(409u16)
+    }
+    let until = deadline_ms(f.clock, 120000u64)
+    loop {
+        let result = runner.client.call(
+            mut c,
+            a.submit,
+            lash.ChatSubmit(
+                message: lash.Submit(client_key: clone(client_key), text: clone(chat.prompt)),
+                no_tools: chat.no_tools,
+            ),
+            int.truncate(f.within_ms),
+        )
+        match result {
+            Ok(
+                runner.client.Replied(answer: Returned(Ok(Placed(id) | Joined(id))), ..),
+            ) => return Ok(id),
+            Ok(runner.client.Replied(answer: Returned(Ok(Queued(_))), ..)) => {
+                if host.mono_ns(f.clock) >= until {
+                    return Error(503u16)
+                }
+                host.sleep_until(f.clock, deadline_ms(f.clock, RECONNECT_MS))
+            },
+            Ok(
+                runner.client.Replied(answer: Returned(Error(NotAllowed)), ..),
+            ) => return Error(401u16),
+            Ok(
+                runner.client.Replied(answer: Returned(Error(TooLarge)), ..),
+            ) => return Error(413u16),
+            Ok(
+                runner.client.Replied(answer: Returned(Error(Conflict)), ..),
+            ) => return Error(409u16),
+            _ => return Error(503u16),
+        }
+    }
+}
+
+fn run_completion(
+    d: lash.gateway.Door,
+    f: Front,
+    a: OpenAi,
+    who: Identity,
+    chat: ChatRequest,
+    session: u64,
+    from: u64,
+    client_key: String,
+    mut turn: OpenAiTurn,
+    mut w: WriteHalf,
+    quit: Receiver[()],
+    ended: Receiver[()],
+) -> Result[(), u16] waits {
+    if halted(quit) || halted(ended) {
+        return Error(503u16)
+    }
+    let Some(take connected) = reach(d, f, session, who, None, true)? else {
+        return Error(404u16)
+    }
+    let mut c = take connected
+    let result = with_completion_client(
+        d,
+        f,
+        a,
+        chat,
+        session,
+        from,
+        client_key,
+        mut turn,
+        mut w,
+        quit,
+        ended,
+        mut c,
+    )
+    runner.client.close(take c)
+    take result
+}
+
+fn with_completion_client(
+    d: lash.gateway.Door,
+    f: Front,
+    a: OpenAi,
+    chat: ChatRequest,
+    session: u64,
+    from: u64,
+    client_key: String,
+    mut turn: OpenAiTurn,
+    mut w: WriteHalf,
+    quit: Receiver[()],
+    ended: Receiver[()],
+    mut c: runner.client.Client,
+) -> Result[(), u16] waits {
+    let status = runner.client.subscribe(mut c, window_entry(), Status, f.within_ms) ?=> |_| 503u16
+    let rows = runner.client.subscribe(mut c, window_entry(), From(from), f.within_ms)
+        ?=> |_| 503u16
+    let signal = runner.client.follow(c)
+    let observer = match f.preview {
+        Some(
+            p,
+        ) => preview.observe_with(
+            p,
+            platform.local.name_of(session),
+            runner.client.bound_caller(c),
+            Some(runner.client.signal(signal)),
+        ),
+        None => None,
+    }
+    let ran = read_run(mut c, f, a, chat, client_key, mut turn)
+    let result = match ran {
+        Ok(run) => {
+            lash.gateway.nudge(d, session)
+            let streamed = stream_completion(
+                f,
+                chat,
+                run,
+                mut turn,
+                mut w,
+                quit,
+                ended,
+                mut c,
+                status,
+                rows,
+                observer,
+            )
+            if let Error(_) = streamed {
+                let _ = runner.client.call(mut c, a.cancel, run, int.truncate(f.within_ms))
+            }
+            streamed
+        },
+        Error(status) => Error(status),
+    }
+    if let Some(take obs) = take observer {
+        preview.unobserve(take obs)
+    }
+    take result
+}
+
+type Delta: codec {
+    role: Option[String],
+    content: Option[String],
+    reasoning_content: Option[String],
+}
+
+type ChunkChoice: codec {
+    index: u64,
+    delta: Delta,
+    finish_reason: Option[String],
+}
+
+type PromptDetails: codec {
+    cached_tokens: u64
+}
+
+type CompletionDetails: codec {
+    reasoning_tokens: u64
+}
+
+type WireUsage: codec {
+    prompt_tokens: u64,
+    completion_tokens: u64,
+    total_tokens: u64,
+    prompt_tokens_details: PromptDetails,
+    completion_tokens_details: CompletionDetails,
+}
+
+type Chunk: codec {
+    id: String,
+    object: String,
+    created: u64,
+    model: String,
+    choices: List[ChunkChoice],
+    usage: Option[WireUsage],
+}
+
+type WireMessage: codec {
+    role: String,
+    content: String
+}
+
+type ChatChoice: codec {
+    index: u64,
+    message: WireMessage,
+    finish_reason: String
+}
+
+type Completion: codec {
+    id: String,
+    object: String,
+    created: u64,
+    model: String,
+    choices: List[ChatChoice],
+    usage: WireUsage,
+}
+
+fn api_usage(u: lash.Usage) -> WireUsage {
+    WireUsage(
+        prompt_tokens: u.input,
+        completion_tokens: u.output,
+        total_tokens: int.saturating_add(u.input, u.output),
+        prompt_tokens_details: PromptDetails(cached_tokens: u.cache_read),
+        completion_tokens_details: CompletionDetails(reasoning_tokens: u.reasoning),
+    )
+}
+
+fn chunk(
+    mut w: WriteHalf,
+    f: Front,
+    request: ChatRequest,
+    turn: OpenAiTurn,
+    take choice: Option[ChunkChoice],
+    take usage: Option[WireUsage],
+) -> bool waits {
+    let mut choices: List[ChunkChoice] = list.new()
+    if let Some(take choice) = take choice {
+        list.push(mut choices, take choice)
+    }
+    let event = event_of(
+        Chunk(
+            id: clone(turn.id),
+            object: "chat.completion.chunk",
+            created: turn.created,
+            model: clone(request.model),
+            choices: take choices,
+            usage: take usage,
+        ),
+        None,
+    )
+    if let Some(take event) = take event {
+        return send_out(mut w, f, take event)
+    }
+    false
+}
+
+fn reasoning(
+    mut w: WriteHalf,
+    f: Front,
+    chat: ChatRequest,
+    turn: OpenAiTurn,
+    text: String,
+) -> bool waits {
+    !chat.stream
+        || chunk(
+            mut w,
+            f,
+            chat,
+            turn,
+            Some(ChunkChoice(
+                index: 0u64,
+                delta: Delta(role: None, content: None, reasoning_content: Some("\(text)\n")),
+                finish_reason: None,
+            )),
+            None,
+        )
+}
+
+fn answer_text(
+    mut w: WriteHalf,
+    f: Front,
+    chat: ChatRequest,
+    mut turn: OpenAiTurn,
+    text: String,
+) -> bool waits {
+    if string.byte_len(text) == 0u64 {
+        return true
+    }
+    string.push(mut turn.text, text)
+    !chat.stream
+        || chunk(
+            mut w,
+            f,
+            chat,
+            turn,
+            Some(ChunkChoice(
+                index: 0u64,
+                delta: Delta(role: None, content: Some(clone(text)), reasoning_content: None),
+                finish_reason: None,
+            )),
+            None,
+        )
+}
+
+fn collect_rows(
+    image: runner.client.Seen[()],
+    f: Front,
+    chat: ChatRequest,
+    mut turn: OpenAiTurn,
+    mut w: WriteHalf,
+) -> bool waits {
+    let codec: std.codec.Codec[lash.View] = std.codec.of()
+    for row in image.rows {
+        let Some(at) = position(row) else {
+            continue
+        }
+        if at <= turn.rows_at {
+            continue
+        }
+        let Some(raw) = view row.value else {
+            continue
+        }
+        let Ok(line) = std.codec.decode(codec, raw) else {
+            return false
+        }
+        turn.rows_at = at
+        match line {
+            Line("user", text) => if text == chat.prompt && turn.user_pos == None {
+                turn.user_pos = Some(at - 1u64)
+            },
+            AssistantEvent(text, calls, usage) => {
+                let mut sent = 0u64
+                if let Some((key, offset)) = view turn.preview {
+                    if key.tool == None && key.entry + 1u64 == at {
+                        sent = offset
+                    }
+                }
+                if sent <= string.byte_len(text)
+                    && !answer_text(
+                        mut w,
+                        f,
+                        chat,
+                        mut turn,
+                        string.slice(text, sent, string.byte_len(text)),
+                    ) {
+                    return false
+                }
+                turn.usage.input = int.saturating_add(turn.usage.input, usage.input)
+                turn.usage.output = int.saturating_add(turn.usage.output, usage.output)
+                turn.usage.cache_read = int.saturating_add(turn.usage.cache_read, usage.cache_read)
+                turn.usage.reasoning = int.saturating_add(turn.usage.reasoning, usage.reasoning)
+                turn.calls = clone(calls)
+                for call in calls {
+                    if !reasoning(mut w, f, chat, turn, "Calling \(call.name) \(call.args)") {
+                        return false
+                    }
+                }
+            },
+            Line("assistant", text) => {
+                if !answer_text(mut w, f, chat, mut turn, text) {
+                    return false
+                }
+            },
+            ToolEvent(_, name, summary, is_error) => {
+                let marker = if is_error {
+                    " failed"
+                } else {
+                    ""
+                }
+                if !reasoning(mut w, f, chat, turn, "\(name)\(marker): \(summary)") {
+                    return false
+                }
+            },
+            _ => (),
+        }
+    }
+    true
+}
+
+fn observe_draft(
+    obs: preview.Observer,
+    run: u64,
+    f: Front,
+    chat: ChatRequest,
+    mut turn: OpenAiTurn,
+    mut w: WriteHalf,
+) -> bool waits {
+    let Some(draft) = preview.read(obs) else {
+        return true
+    }
+    if draft.key.run != run || draft.key.entry + 1u64 <= turn.rows_at {
+        return true
+    }
+    let sent = match view turn.preview {
+        Some((key, offset)) => if key == draft.key {
+            offset
+        } else {
+            0u64
+        },
+        None => 0u64,
+    }
+    if draft.key.tool != None {
+        if sent == 0u64 {
+            turn.preview = Some((clone(draft.key), 1u64))
+            return reasoning(mut w, f, chat, turn, "Running tool")
+        }
+        return true
+    }
+    let end = draft.offset + string.byte_len(draft.text)
+    if sent >= end || sent < draft.offset {
+        return true
+    }
+    if !answer_text(
+        mut w,
+        f,
+        chat,
+        mut turn,
+        string.slice(draft.text, sent - draft.offset, string.byte_len(draft.text)),
+    ) {
+        return false
+    }
+    turn.preview = Some((clone(draft.key), end))
+    true
+}
+
+fn approval_message(
+    mut c: runner.client.Client,
+    f: Front,
+    run: u64,
+    calls: List[lash.CallEvent],
+) -> Result[Option[String], u16] waits {
+    let waiting = waits_page(mut c, f)?
+    let mut text = string.new()
+    for wait in waiting {
+        if wait.run == run {
+            let key = hex_bytes(wait.key)
+            let tool = if wait.ordinal < list.len(calls) {
+                let call = view calls[wait.ordinal]
+                "\(call.name) \(call.args)"
+            } else {
+                "Tool"
+            }
+            join_text(mut text, "\(tool) needs approval (\(key)).")
+        }
+    }
+    if string.byte_len(text) == 0u64 {
+        return Ok(None)
+    }
+    join_text(mut text, "Reply \"/approve\" or \"/deny\", or settle in the Lash UI.")
+    Ok(Some(take text))
+}
+
+fn openai_sse_head(mut w: WriteHalf, f: Front) -> bool waits {
+    let fields: List[(Bytes, Bytes)] = [(b"Content-Type", b"text/event-stream")]
+    let defaults = std.sse.head_defaults(fields)
+    let mut head = string.from("HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n")
+    if defaults.cache_control_default {
+        string.push(mut head, "Cache-Control: no-store\r\n")
+    }
+    if defaults.accel_buffering_default {
+        string.push(mut head, "X-Accel-Buffering: no\r\n")
+    }
+    string.push(mut head, "Connection: close\r\n\r\n")
+    send_out(mut w, f, string.into_bytes(take head))
+}
+
+fn stream_completion(
+    f: Front,
+    chat: ChatRequest,
+    run: u64,
+    mut turn: OpenAiTurn,
+    mut w: WriteHalf,
+    quit: Receiver[()],
+    ended: Receiver[()],
+    mut c: runner.client.Client,
+    status: runner.client.Subscription[()],
+    rows: runner.client.Subscription[()],
+    observer: Option[preview.Observer],
+) -> Result[(), u16] waits {
+    if chat.stream {
+        turn.started = true
+        if !openai_sse_head(mut w, f)
+            || !chunk(
+                mut w,
+                f,
+                chat,
+                turn,
+                Some(ChunkChoice(
+                    index: 0u64,
+                    delta: Delta(role: Some("assistant"), content: None, reasoning_content: None),
+                    finish_reason: None,
+                )),
+                None,
+            ) {
+            return Error(503u16)
+        }
+    }
+    let _ = runner.client.changed(mut c, rows, 0u64, f.within_ms) ?=> |_| 503u16
+    let _ = runner.client.changed(mut c, status, 0u64, f.within_ms) ?=> |_| 503u16
+    let end_at = deadline_ms(f.clock, 120000u64)
+    let mut beat_at = deadline_ms(f.clock, f.beat_ms)
+    let mut version: Option[u64] = None
+    loop {
+        if halted(quit) || halted(ended) || host.mono_ns(f.clock) >= end_at {
+            return Error(503u16)
+        }
+        let next = match version {
+            Some(v) => v + 1u64,
+            None => 0u64
+        }
+        let image = runner.client.current(c, rows, next) ?=> |_| 503u16
+        if let Some(image) = view image {
+            version = Some(image.version)
+            if !collect_rows(image, f, chat, mut turn, mut w) {
+                return Error(503u16)
+            }
+            let head = runner.client.current(c, status, 0u64) ?=> |_| 503u16
+            let current = match view head {
+                Some(head) => visible_status(head) ?=> |_| 401u16,
+                None => return Error(503u16),
+            }
+            if turn.status != current {
+                turn.status = clone(current)
+                if busy(current) && !reasoning(mut w, f, chat, turn, current) {
+                    return Error(503u16)
+                }
+            }
+            if turn.user_pos != None {
+                if current == "answered" {
+                    return Ok(())
+                }
+                if current == "waiting" {
+                    if let Some(text) = approval_message(mut c, f, run, turn.calls)? {
+                        if !answer_text(mut w, f, chat, mut turn, text) {
+                            return Error(503u16)
+                        }
+                        return Ok(())
+                    }
+                }
+                if current == "stopped" || current == "cancelled" || current == "out of rounds" {
+                    return Error(422u16)
+                }
+            }
+        }
+        if chat.stream {
+            if let Some(obs) = view observer {
+                if !observe_draft(obs, run, f, chat, mut turn, mut w) {
+                    return Error(503u16)
+                }
+            }
+            if !heartbeat(mut w, f, mut beat_at) {
+                return Error(503u16)
+            }
+        } else {
+            beat_at = deadline_ms(f.clock, f.beat_ms)
+        }
+        let _ = runner.client.wait_for(mut c, f.tasks, beat_at) ?=> |_| 503u16
+    }
+}
+
+fn complete_response(
+    mut w: WriteHalf,
+    f: Front,
+    chat: ChatRequest,
+    turn: OpenAiTurn,
+    result: Result[(), u16],
+) -> Result[(), u16] waits {
+    if turn.started {
+        match result {
+            Ok(()) => {
+                let _ = chunk(
+                    mut w,
+                    f,
+                    chat,
+                    turn,
+                    Some(ChunkChoice(
+                        index: 0u64,
+                        delta: Delta(role: None, content: None, reasoning_content: None),
+                        finish_reason: Some("stop"),
+                    )),
+                    None,
+                )
+                if chat.usage {
+                    let _ = chunk(mut w, f, chat, turn, None, Some(api_usage(turn.usage)))
+                }
+            },
+            Error(status) => {
+                if let Some(take event) = event_of(error_reply(status), None) {
+                    let _ = send_out(mut w, f, take event)
+                }
+            },
+        }
+        let mut done = std.sse.buffer(32u64)
+        if let Ok(()) = std.sse.event(mut done, None, None, b"[DONE]") {
+            let _ = send_out(mut w, f, std.sse.into_bytes(take done))
+        }
+        return Ok(())
+    }
+    result?
+    let mut choices: List[ChatChoice] = list.new()
+    list.push(
+        mut choices,
+        ChatChoice(
+            index: 0u64,
+            finish_reason: "stop",
+            message: WireMessage(role: "assistant", content: clone(turn.text)),
+        ),
+    )
+    json_reply(
+        mut w,
+        f,
+        200u16,
+        Completion(
+            id: clone(turn.id),
+            object: "chat.completion",
+            created: turn.created,
+            model: clone(chat.model),
+            choices: take choices,
+            usage: api_usage(turn.usage),
+        ),
+    )
+    Ok(())
+}

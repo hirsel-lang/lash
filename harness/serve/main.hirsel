@@ -1,4 +1,4 @@
-const PLACE_POOL: u64 = 134217728u64
+const PLACE_POOL: u64 = 536870912u64
 
 const HELPER_BYTES: u64 = 67108864u64
 
@@ -54,14 +54,31 @@ type Host {
     telemetry: Telemetry,
 }
 
+type ServiceConfig {
+    address: Addr,
+    process: Option[Process],
+    keys: Option[(Secret, Secret)],
+}
+
+fn helper_directory(data: Dir) -> Result[Dir, u16] waits {
+    match std.dir.narrow(data, "helper") {
+        Ok(d) => Ok(d),
+        Error(NotFound) => {
+            let _ = std.dir.create_dir(data, "helper")
+            Ok(std.dir.narrow(data, "helper") ?=> |_| 503u16)
+        },
+        Error(_) => Error(503u16),
+    }
+}
+
 fn listen(
     h: Host,
     hub: lash.preview.Hub,
     model: String,
     take live: Option[notes.main.Live],
+    take service: ServiceConfig,
 ) -> Result[(), Exit] waits {
-    let mut helper_name = string.with_capacity(32u64)
-    let Ok(helper_dir) = host.mkdtemp(h.data, mut helper_name) else {
+    let Ok(helper_dir) = helper_directory(h.data) else {
         return notes.main.quit(h.out, "Use a writable data directory for the gateway.")
     }
     let (
@@ -98,13 +115,22 @@ fn listen(
         live: take live,
         stream: take stream,
     )
+    let native = option.is_some(service.keys)
     let config = lash.gateway.GatewayConfig(
         root: h.data,
         options: notes.main.options(),
         factory: platform.local.seeded_factory(session, notes.main.copy_services),
-        max_sessions: 2u64,
+        max_sessions: if native {
+            32u64
+        } else {
+            2u64
+        },
         idle_ms: notes.main.IDLE_MS,
-        place_bytes: PLACE_POOL,
+        place_bytes: if native {
+            PLACE_POOL
+        } else {
+            134217728u64
+        },
         units: 1u64,
         tasks: h.tasks,
         clock: h.clock,
@@ -128,10 +154,31 @@ fn listen(
             "Could not open the gateway store. Use a writable data directory.",
         ),
     }
-    let Ok((take listener, address)) = host.listen(h.net, std.net.localhost(0u16), 16u16) else {
+    let Ok((take listener, address)) = host.listen(h.net, service.address, 64u16) else {
         return notes.main.quit(h.out, "Could not listen on loopback. Check the Net grant.")
     }
+    let ServiceConfig(address: _, process: process, keys: take keys) = take service
+    let mut router: Option[lash.gateway_http.Router] = None
+    let openai = if let Some((take token, take jwt)) = take keys {
+        let Ok(
+            take opened,
+        ) = lash.gateway_http.start_router(h.data, h.tasks, h.clock, h.random) else {
+            return notes.main.quit(h.out, "Could not open the OpenAI chat router store.")
+        }
+        let auth = lash.gateway_http.OpenAi(
+            router: lash.gateway_http.router_door(opened),
+            token: take token,
+            jwt: take jwt,
+            cancel: runner.client.transact_entry(code.describe(notes.main.cancel_entry)),
+            submit: runner.client.transact_entry(code.describe(notes.main.chat_submit_entry)),
+        )
+        router = Some(take opened)
+        Some(take auth)
+    } else {
+        None
+    }
     let front = lash.gateway_http.Front(
+        openai: take openai,
         bind: code.describe(lash.gateway.local_caller),
         bind_bytes: 4096u64,
         bind_steps: 65536u64,
@@ -151,22 +198,42 @@ fn listen(
         tail_lines: 64u64,
         within_ms: notes.main.HTTP_MS,
         beat_ms: 200u64,
-        conn_bytes: 8388608u64,
-        conns_max: 8u64,
-        head_max: 8192u64,
-        body_max: 65536u64,
+        conn_bytes: if native {
+            16777216u64
+        } else {
+            8388608u64
+        },
+        conns_max: if native {
+            64u64
+        } else {
+            8u64
+        },
+        head_max: 32768u64,
+        body_max: 4194304u64,
     )
     let served = lash.gateway_http.serve(d, lash.gateway_http.copy_front(front), take listener)
     notes.main.count(h.out, "port ", int.widen(address.port))
-    controls(h, d, front)
+    if let Some(process) = process {
+        let _ = host.stopped(process)
+    } else {
+        controls(h, d, front)
+    }
     lash.gateway_http.halt(take served)
+    if let Some(take opened) = take router {
+        lash.gateway_http.stop_router(take opened)
+    }
     let _ = lash.gateway.stop(take g)
     let _ = take ask
     let _ = task.join(take helping)
     Ok(())
 }
 
-fn boot(h: Host, model: String, upstream: Option[(Addr, Secret)]) -> Result[(), Exit] waits {
+fn boot(
+    h: Host,
+    model: String,
+    upstream: Option[(Addr, Secret)],
+    take service: ServiceConfig,
+) -> Result[(), Exit] waits {
     let hub = lash.preview.start(h.tasks, 1048576u64, 4096u64)
     let live = match upstream {
         Some(
@@ -182,7 +249,7 @@ fn boot(h: Host, model: String, upstream: Option[(Addr, Secret)]) -> Result[(), 
         )),
         None => None,
     }
-    let ran = listen(h, hub, model, take live)
+    let ran = listen(h, hub, model, take live, take service)
     lash.preview.stop(take hub)
     take ran
 }
@@ -210,6 +277,37 @@ pub fn scripted(
         ),
         "scripted",
         None,
+        ServiceConfig(address: std.net.localhost(0u16), process: None, keys: None),
+    )
+}
+
+pub fn live_demo(
+    out: Stdout,
+    input: Stdin,
+    data: Dir,
+    clock: Clock,
+    random: Random,
+    tasks: Tasks,
+    network: Net,
+    telemetry: Telemetry,
+    settings: Env,
+    api_key: Secret,
+) -> Result[(), Exit] waits {
+    let h = Host(
+        out: out,
+        input: input,
+        data: data,
+        clock: clock,
+        random: random,
+        tasks: tasks,
+        net: network,
+        telemetry: telemetry,
+    )
+    live_boot(
+        h,
+        settings,
+        api_key,
+        ServiceConfig(address: std.net.localhost(0u16), process: None, keys: None),
     )
 }
 
@@ -224,42 +322,97 @@ pub fn main(
     telemetry: Telemetry,
     settings: Env,
     api_key: Secret,
+    gateway_token: Secret,
+    jwt_secret: Secret,
+    argv: Args,
+    process: Process,
+) -> Result[(), Exit] waits {
+    let h = Host(
+        out: out,
+        input: input,
+        data: data,
+        clock: clock,
+        random: random,
+        tasks: tasks,
+        net: network,
+        telemetry: telemetry,
+    )
+    let service = daemon_config(settings, argv, process, gateway_token, jwt_secret)
+    let Ok(take service) = take service else {
+        return notes.main.quit(out, "Use --listen 127.0.0.1:PORT --daemon.")
+    }
+    live_boot(h, settings, api_key, take service)
+}
+
+fn live_boot(
+    h: Host,
+    settings: Env,
+    api_key: Secret,
+    take service: ServiceConfig,
 ) -> Result[(), Exit] waits {
     let model = match env.get(settings, "OPENROUTER_MODEL") {
         Ok(Some(name)) => string.from(name),
         _ => string.from(notes.main.LIVE_MODEL),
     }
-    let until: Until = At(clock, std.clock.deadline_after_ms(host.mono_ns(clock), 5000u64))
+    let until: Until = At(h.clock, std.clock.deadline_after_ms(host.mono_ns(h.clock), 5000u64))
     let mut ips: List[Ip] = list.new()
-    if let Error(_) = std.net.lookup(network, mut ips, notes.main.OPENROUTER, until) {
+    if let Error(_) = std.net.lookup(h.net, mut ips, notes.main.OPENROUTER, until) {
         return notes.main.quit(
-            out,
+            h.out,
             "Could not resolve openrouter.ai. Check your network and restart the gateway.",
         )
     }
     for ip in ips {
         if let V4(_, _, _, _) = ip {
             let address = Addr(ip: ip, port: 443u16)
-            return boot(
-                Host(
-                    out: out,
-                    input: input,
-                    data: data,
-                    clock: clock,
-                    random: random,
-                    tasks: tasks,
-                    net: network,
-                    telemetry: telemetry,
-                ),
-                model,
-                Some((address, secret.share(api_key))),
-            )
+            return boot(h, model, Some((address, secret.share(api_key))), take service)
         }
     }
     notes.main.quit(
-        out,
+        h.out,
         "openrouter.ai has no IPv4 address. Check your network and restart the gateway.",
     )
+}
+
+fn daemon_config(
+    settings: Env,
+    argv: Args,
+    process: Process,
+    gateway_token: Secret,
+    jwt_secret: Secret,
+) -> Result[ServiceConfig, u16] {
+    let mut address = match env.get(settings, "LASH_LISTEN") {
+        Ok(Some(text)) => std.net.parse_addr(text) ?=> |_| 400u16,
+        _ => std.net.localhost(18083u16),
+    }
+    let mut daemon = false
+    let mut i = 0u64
+    while i < args.len(argv) {
+        match args.get(argv, i) {
+            Some("--listen") => {
+                i += 1u64
+                let arg = args.get(argv, i) ?=> |_| 400u16
+                address = std.net.parse_addr(arg) ?=> |_| 400u16
+            },
+            Some("--daemon") => {
+                daemon = true
+            },
+            _ => return Error(400u16),
+        }
+        i += 1u64
+    }
+    if address.port == 0u16 || address.ip != V4(127u8, 0u8, 0u8, 1u8) {
+        return Error(400u16)
+    }
+    Ok(ServiceConfig(
+        address: address,
+        process: if daemon {
+            Some(process)
+        } else {
+            None
+        },
+        keys: Some((secret.share(gateway_token), secret.share(jwt_secret))),
+    ))
 }
 
 fn controls(h: Host, d: lash.gateway.Door, f: lash.gateway_http.Front) -> () waits {

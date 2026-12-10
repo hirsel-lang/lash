@@ -266,6 +266,7 @@ fn tool_stream(
         net: net,
         preview: take worker_port,
         chunks: 0u64,
+        openai: false,
     )
     let config = lash.gateway.GatewayConfig(
         root: root,
@@ -297,6 +298,7 @@ fn tool_stream(
         None
     }
     let front = lash.gateway_http.Front(
+        openai: None,
         bind: code.describe(lash.gateway.local_caller),
         bind_bytes: 4096u64,
         bind_steps: 65536u64,

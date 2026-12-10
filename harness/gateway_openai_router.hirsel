@@ -1,0 +1,276 @@
+// The Store owner only holds a chat's turn while its connection is open.
+// Other chats can still read and commit their bindings.
+type TurnHash: codec + send {
+    user: Bytes,
+    assistant: Bytes,
+}
+
+type TurnAnchor: codec + send {
+    hash: TurnHash,
+    user_pos: u64,
+    end_pos: u64,
+}
+
+type BranchHead: codec + send {
+    session: u64,
+    anchors: List[TurnAnchor],
+}
+
+type ChatBinding: codec + send {
+    active: u64,
+    branches: List[BranchHead],
+}
+
+type RouterAsk: send =
+    Acquire(Bytes, Sender[Result[Option[ChatBinding], u16]])
+    | Release(Bytes, Option[ChatBinding], Sender[Result[(), u16]])
+    | StopRouter
+
+pub opaque type ChatRouter: send {
+    to: Sender[RouterAsk],
+}
+
+pub opaque type Router {
+    door: ChatRouter,
+    task: Task[()],
+}
+
+type RouterStart: send {
+    dir: Dir,
+    tasks: Tasks,
+    clock: Clock,
+    random: Random,
+    inbox: Receiver[RouterAsk],
+    ready: Sender[Result[(), String]],
+}
+
+pub fn start_router(
+    root: Dir,
+    tasks: Tasks,
+    clock: Clock,
+    random: Random,
+) -> Result[Router, String] waits {
+    let dir = match std.dir.narrow(root, "openai-router") {
+        Ok(d) => d,
+        Error(NotFound) => {
+            let _ = std.dir.create_dir(root, "openai-router")
+            std.dir.narrow(root, "openai-router") ?=> |_| "cannot open chat router directory"
+        },
+        Error(_) => return Error("cannot access chat router directory"),
+    }
+    let (to, inbox): (Sender[RouterAsk], Receiver[RouterAsk]) = channel.new(64u64)
+    let (
+        ready,
+        opened,
+    ): (Sender[Result[(), String]], Receiver[Result[(), String]]) = channel.new(1u64)
+    let worker = task.spawn(
+        tasks,
+        bytes 67108864u64,
+        RouterStart(
+            dir: dir,
+            tasks: tasks,
+            clock: clock,
+            random: random,
+            inbox: take inbox,
+            ready: take ready,
+        ),
+        run_router,
+    )
+    match channel.receive(opened) {
+        Ok(Ok(())) => Ok(Router(door: ChatRouter(to: take to), task: take worker)),
+        Ok(Error(take why)) => {
+            let _ = task.join(take worker)
+            Error(take why)
+        },
+        Error(_) => {
+            let _ = task.join(take worker)
+            Error("chat router stopped while opening")
+        },
+    }
+}
+
+pub fn router_door(r: Router) -> ChatRouter {
+    ChatRouter(to: channel.sender(r.door.to))
+}
+
+pub fn stop_router(take r: Router) -> () waits {
+    let Router(door: take door, task: take worker) = take r
+    let _ = channel.send(door.to, StopRouter)
+    let _ = task.join(take worker)
+}
+
+fn declare_chat(mut d: store.Declare) -> Result[store.Table[Bytes, ChatBinding], store.Error] {
+    let codec: std.codec.Codec[ChatBinding] = std.codec.of()
+    let table = store.declare_table(mut d, "openai.chats", std.codec.key_bytes(), take codec)?
+    store.finish(mut d, take table)
+}
+
+fn run_router(take start: RouterStart) -> () waits {
+    let mut opening = store.writer_opening(Directory, 50331648u64, store.default_settings())
+    opening.settings.resident_limit = Some(4194304u64)
+    opening.settings.pack_bytes = Some(1048576u64)
+    opening.settings.group_bytes = Some(1048576u64)
+    let opened = match store.open(start.tasks, start.dir, start.clock, start.random, take opening) {
+        Ok(take db) => take db,
+        Error(e) => {
+            let _ = channel.send(start.ready, Error(store.refusal_name(e)))
+            return
+        },
+    }
+    let mut db = take opened
+    let chats = match store.bind_declaration(mut db, Migrate, declare_chat) {
+        Ok(take table) => take table,
+        Error(e) => {
+            let _ = channel.send(start.ready, Error(store.refusal_name(e)))
+            let _ = store.close(take db)
+            return
+        },
+    }
+    let _ = channel.send(start.ready, Ok(()))
+    let mut busy: Map[Bytes, List[Sender[Result[Option[ChatBinding], u16]]]] = map.new()
+    while let Ok(take ask) = channel.receive(start.inbox) {
+        match take ask {
+            Acquire(take key, take reply) => {
+                if let Some(take pending) = map.remove(mut busy, key) {
+                    let mut pending = take pending
+                    list.push(mut pending, take reply)
+                    map.insert(mut busy, take key, take pending)
+                } else if give_chat(db, chats, key, reply) {
+                    map.insert(mut busy, take key, list.new())
+                }
+            },
+            Release(take key, take binding, take reply) => {
+                let saved = match take binding {
+                    Some(take b) => write_chat(mut db, chats, key, take b),
+                    None => Ok(()),
+                }
+                let _ = channel.send(reply, take saved)
+                if let Some(take waiting) = map.remove(mut busy, key) {
+                    let mut waiting = take waiting
+                    while list.len(waiting) > 0u64 {
+                        let next = take_first(mut waiting)
+                        if give_chat(db, chats, key, next) {
+                            map.insert(mut busy, take key, take waiting)
+                            break
+                        }
+                    }
+                }
+            },
+            StopRouter => break,
+        }
+    }
+    let _ = store.close(take db)
+}
+
+fn take_first[T](mut queue: List[T]) -> T {
+    for i in 1u64 .. list.len(queue) {
+        list.swap(mut queue, i - 1u64, i)
+    }
+    option.unwrap(list.pop(mut queue))
+}
+
+fn give_chat(
+    db: store.Db,
+    chats: store.Table[Bytes, ChatBinding],
+    key: Bytes,
+    reply: Sender[Result[Option[ChatBinding], u16]],
+) -> bool waits {
+    let binding = read_chat(db, chats, key)
+    let granted = result.is_ok(binding)
+    if let Ok(()) = channel.send(reply, take binding) {
+        return granted
+    }
+    false
+}
+
+fn read_chat(
+    db: store.Db,
+    chats: store.Table[Bytes, ChatBinding],
+    key: Bytes,
+) -> Result[Option[ChatBinding], u16] waits {
+    let reader = store.reader(db) ?=> |_| 503u16
+    Ok(store.get(reader, store.snapshot(db), chats, clone(key)) ?=> |_| 503u16)
+}
+
+fn write_chat(
+    mut db: store.Db,
+    chats: store.Table[Bytes, ChatBinding],
+    key: Bytes,
+    take binding: ChatBinding,
+) -> Result[(), u16] waits {
+    let env = (clone(chats), clone(key), take binding)
+    let r = store.run(
+        mut db,
+        None,
+        store.copy_env(env),
+        fn(
+            mut tx: store.Tx,
+            e: (store.Table[Bytes, ChatBinding], Bytes, ChatBinding),
+        ) -> Result[(), store.Error] {
+            store.put(mut tx, e.0, clone(e.1), clone(e.2))
+        },
+    )
+    if let Ok(Committed(done)) = r {
+        store.durable(mut db, done.ticket) ?=> |_| 503u16
+        return Ok(())
+    }
+    Error(503u16)
+}
+
+fn reserve_chat(router: ChatRouter, key: Bytes) -> Result[Option[ChatBinding], u16] waits {
+    let (
+        answer,
+        replies,
+    ): (
+        Sender[Result[Option[ChatBinding], u16]],
+        Receiver[Result[Option[ChatBinding], u16]],
+    ) = channel.new(1u64)
+    channel.send(router.to, Acquire(clone(key), take answer)) ?=> |_| 503u16
+    channel.receive(replies) ?=> |_| 503u16
+}
+
+fn release_chat(
+    router: ChatRouter,
+    key: Bytes,
+    take binding: Option[ChatBinding],
+) -> Result[(), u16] waits {
+    let (answer, replies): (Sender[Result[(), u16]], Receiver[Result[(), u16]]) = channel.new(1u64)
+    channel.send(router.to, Release(clone(key), take binding, take answer)) ?=> |_| 503u16
+    channel.receive(replies) ?=> |_| 503u16
+}
+
+// Exact heads are preferred, even if a different branch shares the same prefix.
+// Otherwise fork at the first user row whose browser history differs.
+fn pick_branch(binding: ChatBinding, history: List[TurnHash]) -> Option[(u64, u64)] {
+    let mut best: Option[(u64, u64)] = None
+    for i in 0u64 .. list.len(binding.branches) {
+        let b = view binding.branches[i]
+        let extent = order.min(list.len(b.anchors), list.len(history))
+        let mut matched = 0u64
+        while matched < extent
+            && b.anchors[matched].hash.user == history[matched].user
+            && b.anchors[matched].hash.assistant == history[matched].assistant {
+            matched += 1u64
+        }
+        if matched == list.len(history) && matched == list.len(b.anchors) {
+            if b.session == binding.active {
+                return Some((i, matched))
+            }
+            best = Some((i, matched))
+        } else if matched == list.len(b.anchors) {
+            continue
+        } else if let Some((j, common)) = best {
+            if matched > common
+                || (
+                    matched == common
+                        && list.len(binding.branches[j].anchors) > common
+                        && b.session == binding.active
+                ) {
+                best = Some((i, matched))
+            }
+        } else {
+            best = Some((i, matched))
+        }
+    }
+    best
+}

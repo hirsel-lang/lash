@@ -1,12 +1,77 @@
 // Module lash: views. The transcript lines and status a reader sees, and the
 // ACL-checked windows over them.
-fn line(e: Entry) -> Option[View] {
-    match e {
-        User(text) => Some(Line("user", clone(text))),
-        Inform(text) => Some(Line("info", clone(text))),
-        Assistant(answer) => Some(Line("assistant", clone(answer.text))),
-        ToolResult(id, _, _) => Some(Line("tool", clone(id))),
-        _ => None,
+fn line(tx: store.Tx, h: Handles, at: u64, e: Entry) -> Result[Option[View], Refused] {
+    Ok(
+        match e {
+            User(text) => Some(Line("user", clone(text))),
+            Inform(text) => Some(Line("info", clone(text))),
+            Assistant(answer) => {
+                let mut calls: List[CallEvent] = list.new()
+                for call in answer.calls {
+                    let args = match call.args {
+                        Inline(raw) => match string.view_utf8(raw) {
+                            Some(t) => event_summary(t),
+                            None => "Non-text arguments",
+                        },
+                        Blob(_) => "Stored arguments",
+                    }
+                    list.push(mut calls, CallEvent(name: clone(call.name), args: take args))
+                }
+                Some(AssistantEvent(clone(answer.text), take calls, clone(answer.usage)))
+            },
+            ToolResult(
+                id,
+                _,
+                shown,
+            ) => Some(ToolEvent(
+                clone(id),
+                shown_tool_name(tx, h, at, id)?,
+                event_summary(shown.text),
+                shown.error,
+            )),
+            _ => None,
+        },
+    )
+}
+
+fn shown_tool_name(tx: store.Tx, h: Handles, at: u64, id: String) -> Result[String, Refused] {
+    let mut at = at
+    while at > 0u64 {
+        at -= 1u64
+        match kept(store.fetch(tx, h.entries, at))? {
+            Some(Assistant(a)) => {
+                for call in a.calls {
+                    if call.id == id {
+                        return Ok(clone(call.name))
+                    }
+                }
+                break
+            },
+            Some(User(_)) => break,
+            _ => (),
+        }
+    }
+    Ok(string.new())
+}
+
+fn event_summary(text: String) -> String {
+    let mut at = 0u64
+    while at < 256u64 {
+        if let Some((_, next)) = string.next_scalar(text, at) {
+            at = next
+        } else {
+            return clone(text)
+        }
+    }
+    "\(string.slice(text, 0u64, at))…"
+}
+
+// The native HTTP transcript keeps its existing line format.
+pub fn native_line(take v: View) -> View {
+    match take v {
+        AssistantEvent(take text, _, _) => Line("assistant", take text),
+        ToolEvent(take id, _, _, _) => Line("tool", take id),
+        take other => take other,
     }
 }
 

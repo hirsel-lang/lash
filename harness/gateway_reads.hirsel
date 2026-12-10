@@ -63,7 +63,7 @@ fn history_page(
         let Ok(take v) = std.codec.decode(codec, raw) else {
             continue
         }
-        list.push(mut rows, Shown(at: at, line: take v))
+        list.push(mut rows, Shown(at: at, line: lash.native_line(take v)))
     }
     Ok(Page(from: from, rows: take rows))
 }

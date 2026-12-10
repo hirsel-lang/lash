@@ -56,8 +56,8 @@ pkg_v1.Lock(
         ("hirsel.ai/jsonschema@1", LockRow(
             kind: Published(
                 version: "1.0.2",
-                root: "sha256:22773ffb0eb12e06050d7317005996006a4dd790d0b58b4d025d61e8ce3d7adc",
-                source: Git(url: "https://github.com/hirsel-lang/jsonschema", rev: "dfb7ac59b44df65ac270789dd638be0de7621ef3"),
+                root: "sha256:9483a16d358abb3fb088cba5b7d44c0b41d83f107e1a0826a1c639849163659f",
+                source: Registry("https://pkg.hirsel.ai"),
             ),
             edges: ["hirsel.ai/regex@2", "std@1"],
         )),
@@ -72,7 +72,7 @@ pkg_v1.Lock(
             kind: Published(
                 version: "1.4.1",
                 root: "sha256:687c89e46e1ee48233f879a1ec7f131a85f016237084862697a1369b126bc490",
-                source: Git(url: "https://github.com/hirsel-lang/mcp", rev: "9d6a2ce11d35a71d2d71eb6a8a05022e454f9bbe"),
+                source: Registry("https://pkg.hirsel.ai"),
             ),
             edges: ["hirsel.ai/bitpack@1", "hirsel.ai/json_value@1", "jwtbind@1", "runner@1", "std@1", "store@1"],
         )),
@@ -104,7 +104,7 @@ pkg_v1.Lock(
             kind: Published(
                 version: "1.1.0",
                 root: "sha256:36532ec838babea29692045aafb080216768bce3631fb0b19081c8872cba319b",
-                source: Git(url: "https://github.com/hirsel-lang/search", rev: "e8abc0260efb1c1ea2bc5412d4864a500bdb801b", dir: Some("search")),
+                source: Registry("https://pkg.hirsel.ai"),
             ),
             edges: ["hirsel.ai/bitpack@1", "std@1", "store@1"],
         )),

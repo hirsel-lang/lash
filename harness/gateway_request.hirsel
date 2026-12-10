@@ -2,13 +2,12 @@
 type Request {
     input: Bytes,
     head: std.http1.Head,
-    body_at: u64,
-    body_len: u64
+    payload: Bytes
 }
 
 fn read_request(mut r: ReadHalf, f: Front) -> Result[Request, u16] waits {
     let until = At(f.clock, deadline_ms(f.clock, f.within_ms))
-    let mut input: Bytes = list.with_capacity(f.head_max + f.body_max)
+    let mut input: Bytes = list.with_capacity(f.head_max)
     let mut head = std.http1.head()
     let mut cursor = std.http1.cursor()
     loop {
@@ -28,22 +27,36 @@ fn read_request(mut r: ReadHalf, f: Front) -> Result[Request, u16] waits {
             Error(_) => return Error(408u16)
         }
     }
-    let body_at = head.end
-    let body_len = match std.http.framing(input, view head, f.body_max) {
-        Ok(Empty) => 0u64,
-        Ok(ContentLength(n)) => n,
-        Ok(_) => return Error(411u16),
-        Error(_) => return Error(413u16),
+    let frame = std.http.framing(input, view head, f.body_max) ?=> |why| why.status
+    let mut payload: Bytes = match frame {
+        ContentLength(n) => list.with_capacity(n),
+        _ => list.new(),
     }
-    while list.len(input) < body_at + body_len {
-        let want = body_at + body_len - list.len(input)
-        match host.recv_bounded(mut r, mut input, want, until) {
-            Ok(0u64) => return Error(400u16),
-            Ok(_) => (),
-            Error(_) => return Error(408u16)
+    let mut decoder = std.http.decoder(frame, head, f.body_max, f.head_max)
+    let mut raw = clone(list.slice(input, head.end, list.len(input)))
+    list.truncate(mut input, head.end)
+    let mut at = 0u64
+    loop {
+        match std.http.decode(mut decoder, list.slice(raw, at, list.len(raw))) {
+            Data(span) => {
+                let start = at + span.start
+                list.append(mut payload, list.slice(raw, start, at + span.end))
+                at += decoder.used
+            },
+            Done => break,
+            Failed(why) => return Error(why.status),
+            More => {
+                list.truncate(mut raw, 0u64)
+                at = 0u64
+                match host.recv_bounded(mut r, mut raw, 8192u64, until) {
+                    Ok(0u64) => return Error(400u16),
+                    Ok(_) => (),
+                    Error(_) => return Error(408u16),
+                }
+            },
         }
     }
-    Ok(Request(input: take input, head: take head, body_at: body_at, body_len: body_len))
+    Ok(Request(input: take input, head: take head, payload: take payload))
 }
 
 fn part(req: Request, s: std.http1.Span) -> View[Bytes] in req {
@@ -61,7 +74,7 @@ fn field(req: Request, name: String) -> Option[View[Bytes]] in req {
 }
 
 fn body(req: Request) -> View[Bytes] in req {
-    list.slice(req.input, req.body_at, req.body_at + req.body_len)
+    view req.payload
 }
 
 fn text_of(take b: Bytes) -> String {

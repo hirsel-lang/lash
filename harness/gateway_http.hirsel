@@ -73,6 +73,7 @@ pub type Front: send {
     submit: runner.client.Callee[lash.Submit, Result[lash.Disposition, lash.Refused]],
     decide: runner.client.Callee[lash.Decision, Result[lash.Ruling, lash.Refused]],
     settle: Option[runner.client.Callee[release.DevSettlement, Result[lash.Filed, lash.Refused]]],
+    openai: Option[OpenAi],
     keys: List[Bytes],
     socket: std.wsock.Config,
     agent: String,
@@ -105,6 +106,7 @@ pub fn copy_front(f: Front) -> Front {
         submit: clone(f.submit),
         decide: clone(f.decide),
         settle: clone(f.settle),
+        openai: copy_openai(f.openai),
         keys: clone(f.keys),
         socket: clone(f.socket),
         agent: string.from(f.agent),
@@ -473,7 +475,7 @@ fn send_rows(
         let Ok(take v) = std.codec.decode(codec, raw) else {
             continue
         }
-        let Some(take event) = event_of(Shown(at: at, line: take v), None) else {
+        let Some(take event) = event_of(Shown(at: at, line: lash.native_line(take v)), None) else {
             return false
         }
         if !send_out(mut w, f, take event) {
@@ -825,25 +827,30 @@ fn connection(take job: Conn) -> () waits {
         quit: take quit,
     ) = take job
     let (r, w) = net.split(take socket)
-    let mut read = take r
     let mut write = take w
-    serve_one(d, f, mut read, mut write, quit)
+    serve_one(d, f, take r, mut write, quit)
     let _ = channel.send(done, Finished(slot))
 }
 
 fn serve_one(
     d: lash.gateway.Door,
     f: Front,
-    mut read: ReadHalf,
+    take read: ReadHalf,
     mut write: WriteHalf,
     quit: Receiver[()],
 ) -> () waits {
+    let mut read = take read
     let req = match read_request(mut read, f) {
         Ok(take q) => take q,
         Error(code) => return reply(mut write, f, code, list.new())
     }
     let method = part(req, req.head.method)
     let path = segments(part(req, req.head.target))
+    if let Some(a) = view f.openai {
+        if list.len(path) > 0u64 && (path[0] == "v1" || path[0] == "health") {
+            return openai_route(d, f, a, path, method, req, take read, mut write, quit)
+        }
+    }
     if list.len(path) == 0u64 || path[0] != "sessions" {
         return reply(mut write, f, 404u16, list.new())
     }

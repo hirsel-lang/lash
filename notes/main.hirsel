@@ -584,7 +584,7 @@ fn live_model(
     let m = lash.provider.Model(
         dialect: OpenAi,
         name: string.from(live.model),
-        max_tokens: 512u64,
+        max_tokens: 4096u64,
         cache_control: Off,
     )
     let endpoint = lash.provider.Endpoint(
@@ -620,17 +620,7 @@ fn live_model(
             }
             Ok(take a)
         },
-        Error(take fault) => {
-            let why = match fault {
-                Throttled(message, _) => string.from(message),
-                Transient(message, _) => string.from(message),
-                ContextExceeded(message) => string.from(message),
-                StreamDropped(message) => string.from(message),
-                Rejected(message) => string.from(message),
-            }
-            emit(live.out, "OpenRouter ", why)
-            Error(take fault)
-        },
+        Error(take fault) => Error(take fault),
     }
 }
 
@@ -782,6 +772,24 @@ pub fn pinned_submit_entry(
     Ok(result)
 }
 
+pub fn chat_submit_entry(
+    mut tx: store.Tx,
+    h: Handles,
+    caller: store.Caller,
+    take m: lash.ChatSubmit,
+) -> Result[lash.Disposition, lash.Refused] {
+    lash.submit_chat(mut tx, h.harness, notes_agent(h.tables), wired()?, caller, take m)
+}
+
+pub fn cancel_entry(
+    mut tx: store.Tx,
+    h: Handles,
+    caller: store.Caller,
+    take run: u64,
+) -> Result[lash.Finish, lash.Refused] {
+    lash.cancel(mut tx, h.harness, wired()?, caller, run)
+}
+
 pub fn decide_entry(
     mut tx: store.Tx,
     h: Handles,
@@ -819,6 +827,13 @@ pub fn place(mut r: runner.Registry[Grants, Handles]) -> Result[(), runner.Regis
         runner.DEFAULT_STEPS,
     )?
     runner.transact_recovered(mut r, code.describe(decide_entry), BYTES, runner.DEFAULT_STEPS)?
+    runner.transact_recovered(mut r, code.describe(cancel_entry), BYTES, runner.DEFAULT_STEPS)?
+    runner.transact_recovered(
+        mut r,
+        code.describe(chat_submit_entry),
+        2097152u64,
+        runner.DEFAULT_STEPS,
+    )?
     runner.transact_recovered(
         mut r,
         code.describe(settle_release_entry),
