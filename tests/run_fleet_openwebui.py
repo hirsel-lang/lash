@@ -18,6 +18,7 @@ from fleet_openwebui import Fleet, LAWS, require, run_laws
 
 ROOT = Path(__file__).resolve().parents[1]
 ADMISSION_SECONDS = {"cranelift": 600, "llvm": 1800}
+FORK_JOB_BYTES = 256 << 20
 
 
 def addresses():
@@ -95,6 +96,7 @@ class LocalFleet:
                 self.hirsel, "dev", "launcher", "--control", str(self.state / "launcher.sock"),
                 "--state", str(self.state), "--operator-listen", str(self.state / "operator.sock"),
                 "--set", f"host.control_listen={self.control}",
+                "--set", "host.idle_ms=10000",
                 "--set", f"host.operator.admission_ms={self.admission_seconds * 1000}",
             ], cwd=ROOT, env=self.env, stdin=subprocess.DEVNULL, stdout=log, stderr=log)
         self.command("host", "ready", "--state", self.state, timeout=60)
@@ -122,8 +124,8 @@ class LocalFleet:
         print("Deploying the scripted Hub and process-isolated session class", flush=True)
         self.receipt(
             "quota", "host", "quota", "set", "lash-hub", "--groups", 257, "--live", 257,
-            "--fork-capture-bytes", 134217728, "--fork-reseal-bytes", 134217728,
-            "--fork-job-capture-bytes", 134217728, "--fork-job-reseal-bytes", 134217728,
+            "--fork-capture-bytes", FORK_JOB_BYTES, "--fork-reseal-bytes", FORK_JOB_BYTES,
+            "--fork-job-capture-bytes", FORK_JOB_BYTES, "--fork-job-reseal-bytes", FORK_JOB_BYTES,
             "--fork-workers", 1,
         )
         wait = f"--wait={self.admission_seconds + 30}s"

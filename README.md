@@ -63,8 +63,12 @@ hirsel store custody-init --state FLEET_STATE --deployment dep/lash-openwebui --
 ```
 
 Initialize custody after creating the host seal and before starting the launcher.
+Pass `--set host.idle_ms=10000` to the Lash Fleet launcher. The host setting
+takes precedence over the session package’s idle setting.
 Allow the `lash-hub` tenant to fork by allocating capture and reseal bytes, a
-per-job capture and reseal quota, and at least one fork worker.
+per-job capture and reseal quota, and at least one fork worker. The scripted
+Fleet allocates 256 MiB for each physical allowance. Forks charge the recipe’s
+code objects and restore workspace as well as Store data.
 
 ```sh
 hirsel deploy OUT/stack.hcfg --code-store OUT/code --plan \
