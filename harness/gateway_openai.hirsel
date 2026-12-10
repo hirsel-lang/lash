@@ -319,6 +319,7 @@ pub type OpenAiTurn: send {
     created: u64,
     text: String,
     status: String,
+    finish_reason: String,
     rows_at: u64,
     user_pos: Option[u64],
     usage: lash.Usage,
@@ -333,6 +334,7 @@ pub fn new_turn(clock: Clock, random: Random, from: u64) -> OpenAiTurn waits {
         created: host.wall_ms(clock) / 1000u64,
         text: string.new(),
         status: "",
+        finish_reason: "stop",
         rows_at: from - 1u64,
         user_pos: None,
         usage: lash.Usage(
@@ -458,7 +460,7 @@ pub fn finish_event(chat: ChatRequest, turn: OpenAiTurn) -> Option[Bytes] {
         Some(ChunkChoice(
             index: 0u64,
             delta: Delta(role: None, content: None, reasoning_content: None),
-            finish_reason: Some("stop"),
+            finish_reason: Some(clone(turn.finish_reason)),
         )),
         None,
     )

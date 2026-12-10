@@ -266,6 +266,54 @@ def law_openwebui_default_tools_accepted(fleet):
             "bearer caller did not gain exactly one session Place")
 
 
+def law_openai_finish_reason_and_provider_usage(fleet):
+    jwt = fleet.principal("provider-usage")
+    cases = (
+        ("OpenAI length", (10, 5, 15, 0), "length"),
+        ("Anthropic length", (10, 5, 15, 0), "length"),
+        ("OpenAI cache", (129, 11, 140, 128), "stop"),
+        ("Anthropic cache", (387, 3, 390, 120), "stop"),
+        ("Mixed cache", (516, 14, 530, 248), "stop"),
+    )
+    owned = set()
+    for prompt, expected, finish in cases:
+        for streaming in (False, True):
+            headers = fleet.headers(jwt)
+            headers.update({"Content-Type": "application/json", "X-OpenWebUI-Chat-Id": uuid4().hex})
+            body = json.dumps({"model": "scripted", "messages": [user(prompt)], "stream": streaming,
+                               "stream_options": {"include_usage": True}}).encode()
+            with fleet.http("POST", "/v1/chat/completions", headers, body) as response:
+                require(response.status == 200, f"{prompt} returned HTTP {response.status}")
+                place = response.headers.get("X-Lash-Session")
+                require(place and place not in owned, f"{prompt} reused a different chat's Place")
+                owned.add(place)
+                if streaming:
+                    seen = Completion(place)
+                    for data in sse_data(response):
+                        seen.accept(data)
+                        if seen.done:
+                            break
+                    require(seen.done and seen.finishes == [finish], f"{prompt} stream finish: {seen.finishes}")
+                    require(len(seen.usages) == 1, f"{prompt} omitted its usage chunk")
+                    content, usage = seen.content, seen.usages[0]
+                    if finish == "length":
+                        require("note_add" not in "".join(seen.reasoning), "a truncated tool call was announced")
+                else:
+                    doc = json.load(response)
+                    choice, = doc["choices"]
+                    require(choice["finish_reason"] == finish, f"{prompt} JSON finish: {choice['finish_reason']}")
+                    content, usage = choice["message"]["content"], doc["usage"]
+            got = (usage["prompt_tokens"], usage["completion_tokens"], usage["total_tokens"],
+                   usage["prompt_tokens_details"]["cached_tokens"])
+            require(got == expected, f"{prompt} usage {got}, expected {expected}")
+            if finish == "length":
+                require(content == "Partial answer", "missing partial completion")
+                history = [line for _, line in fleet.history(jwt, place)]
+                require([line for line in history if line[0] in {"tool", "assistant"}]
+                        == [("assistant", "Partial answer")], "a truncated tool call reached the transcript")
+            require(set(fleet.get("/sessions", jwt)) == owned, "provider chat changed session ownership")
+
+
 def law_multiturn_durable_session_and_restart(fleet):
     jwt = fleet.principal("restart")
     first = tool_completion(fleet, jwt, "restart")
@@ -424,6 +472,7 @@ LAWS = {law.__name__: law for law in (
     law_same_chat_id_is_scoped_to_caller,
     law_midstream_disconnect_cancels_lash_run,
     law_large_request_and_hold_approval,
+    law_openai_finish_reason_and_provider_usage,
 )}
 
 

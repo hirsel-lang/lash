@@ -612,6 +612,7 @@ fn follow_windows(
                     if let Some(
                         text,
                     ) = lash.gateway_http.approval_text(waits, start.run, turn.calls) {
+                        turn.finish_reason = "stop"
                         if !lash.gateway_http.fold_text(job.chat, mut turn, text, emit) {
                             return Error(503u16)
                         }

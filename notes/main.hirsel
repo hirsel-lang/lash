@@ -458,6 +458,48 @@ fn class_script(r: lash.Request, prompt: String, mut calls: List[lash.Call]) -> 
     }
 }
 
+fn provider_script(
+    prompt: String,
+    tool_done: bool,
+) -> Option[Result[lash.Answer, lash.ModelFault]] {
+    let selection = if prompt == "Mixed cache" && tool_done {
+        "OpenAI cache"
+    } else {
+        string.from(prompt)
+    }
+    let (dialect, body): (lash.provider.Dialect, String) = match selection {
+        "OpenAI length" => (
+            OpenAi,
+            "data: {\"choices\":[{\"delta\":{\"content\":\"Partial answer\",\"tool_calls\":[{\"index\":0,\"id\":\"cut-tool\",\"function\":{\"name\":\"note_add\",\"arguments\":\"{}\"}}]},\"finish_reason\":\"length\"}]}\n\ndata: {\"choices\":[],\"usage\":{\"prompt_tokens\":10,\"completion_tokens\":5}}\n\ndata: [DONE]\n\n",
+        ),
+        "Anthropic length" => (
+            Anthropic,
+            "event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"usage\":{\"input_tokens\":10}}}\n\nevent: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"Partial answer\"}}\n\nevent: content_block_start\ndata: {\"type\":\"content_block_start\",\"index\":1,\"content_block\":{\"type\":\"tool_use\",\"id\":\"cut-tool\",\"name\":\"note_add\",\"input\":{}}}\n\nevent: message_delta\ndata: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"max_tokens\"},\"usage\":{\"output_tokens\":5}}\n\nevent: message_stop\ndata: {\"type\":\"message_stop\"}\n\n",
+        ),
+        "OpenAI cache" => (
+            OpenAi,
+            "data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}]}\n\ndata: {\"choices\":[],\"usage\":{\"prompt_tokens\":129,\"completion_tokens\":11,\"prompt_tokens_details\":{\"cached_tokens\":128},\"completion_tokens_details\":{\"reasoning_tokens\":8}}}\n\ndata: [DONE]\n\n",
+        ),
+        "Anthropic cache"
+            | "Mixed cache" => (
+            Anthropic,
+            "data: {\"type\":\"message_start\",\"message\":{\"usage\":{\"input_tokens\":17,\"output_tokens\":1,\"cache_read_input_tokens\":120,\"cache_creation_input_tokens\":250}}}\n\ndata: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"},\"usage\":{\"output_tokens\":3}}\n\ndata: {\"type\":\"message_stop\"}\n\n",
+        ),
+        _ => return None,
+    }
+    let decoded = lash.provider.read(dialect, lash.provider.bounds(), string.into_bytes(take body))
+    if prompt == "Mixed cache" && !tool_done {
+        let mut answer = match take decoded {
+            Ok(take a) => take a,
+            Error(take fault) => return Some(Error(take fault)),
+        }
+        list.push(mut answer.calls, call("class", "note_add", "{\"text\":\"usage\"}"))
+        answer.stop = "tool_use"
+        return Some(Ok(take answer))
+    }
+    Some(take decoded)
+}
+
 // Three rounds, chosen by how many tool results the request carries.
 fn scripted_model(g: Grants, take r: lash.Request) -> Result[lash.Answer, lash.ModelFault] waits {
     let class = option.is_some(g.class_session)
@@ -490,6 +532,13 @@ fn scripted_model(g: Grants, take r: lash.Request) -> Result[lash.Answer, lash.M
     }
     let mut calls: List[lash.Call] = list.new()
     let mut words = string.new()
+    if class {
+        if let Some(
+            take answer,
+        ) = provider_script(prompt, option.is_some(script_result(r, "class"))) {
+            return take answer
+        }
+    }
     let class_answer = if class {
         class_script(r, prompt, mut calls)
     } else {
