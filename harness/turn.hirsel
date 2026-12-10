@@ -135,6 +135,14 @@ pub fn cancel(
         return Error(Malformed("inactive run"))
     }
     match run.phase {
+        Summarizing => {
+            cancel_effect(
+                mut tx,
+                h,
+                EffectKey(run: id, round: 0u64, kind: SUMMARY, ordinal: 0u64),
+                mut run.spend,
+            )?
+        },
         AwaitingModel(round) => {
             cancel_effect(
                 mut tx,
@@ -188,7 +196,7 @@ fn cancel_effect(
         _ => false,
     }
     cancel_trigger(mut tx, h, e.trigger)?
-    e.phase = if key.kind == MODEL {
+    e.phase = if charged_model(key.kind) {
         spend.reserved -= e.reserve
         if dispatched {
             spend.unresolved += e.reserve;
@@ -737,6 +745,7 @@ pub fn advance[G: send, App: inert + send](
     match run.phase {
         Preparing => prepare(mut tx, h, a, w, mut s, id, take run),
         AwaitingModel(_) => Ok(()),
+        Summarizing => Ok(()),
         AnswerReady(round, at) => derive(mut tx, h, a, w, mut s, id, take run, round, at),
         AwaitingRound(round, n) => step_round(mut tx, h, a, w, mut s, id, take run, round, n),
         Finished(_) => Ok(()),
@@ -1254,7 +1263,7 @@ fn inspect[G: send, App: inert + send](
         _ => return Ok(()),
     }
     cancel_trigger(mut tx, h, e.trigger)?
-    e.phase = if key.kind == MODEL {
+    e.phase = if charged_model(key.kind) {
         if dispatched {
             Doubted
         } else {
@@ -1275,7 +1284,7 @@ fn inspect[G: send, App: inert + send](
     }
     let reserve = e.reserve
     kept(store.put(mut tx, h.effects, key, e))?
-    if key.kind == MODEL {
+    if charged_model(key.kind) {
         model_closed(mut tx, h, w, key, reserve, dispatched)?
     }
     Ok(())
@@ -1360,7 +1369,7 @@ fn begin(
             if !again {
                 return Ok(Doubt)
             }
-            if key.kind == MODEL {
+            if charged_model(key.kind) {
                 resend_reserve(mut tx, h, key.run, e.reserve)?
             }
         },

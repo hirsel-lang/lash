@@ -280,7 +280,9 @@ pub fn request(
     let mut p = cutoff.frame
     while p <= cutoff.tail_pos {
         match store.get(read_handle, snap, h.entries, p)? {
-            Some(System(take patch)) => fold(mut system, mut tools, take patch),
+            Some(System(take patch)) => if key.kind != SUMMARY {
+                fold(mut system, mut tools, take patch)
+            },
             Some(Note(_, _)) => (),
             Some(take entry) => if !omitted(cutoff.omit, p) {
                 list.push(mut messages, take entry)
@@ -295,9 +297,18 @@ pub fn request(
             list.push(mut texts, clone(t))
         }
     }
+    if key.kind == SUMMARY {
+        list.push(
+            mut texts,
+            "Summarize the conversation prefix in a concise factual note for the next turn. Preserve the latest decisions.",
+        )
+    }
     let mut stable: Bytes = list.new()
     std.codec.put_u64(mut stable, key.run)
     std.codec.put_u64(mut stable, key.round)
+    if key.kind == SUMMARY {
+        list.push(mut stable, SUMMARY)
+    }
     if key.kind == WARM {
         list.push(mut stable, WARM)
         std.codec.put_u64(mut stable, key.ordinal)

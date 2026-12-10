@@ -212,6 +212,7 @@ fn bump(g: Grants, take args: Bytes) -> Result[Bytes, lash.Fault] waits {
 fn crash_agent() -> lash.Agent[Grants, ()] {
     let mut a = lash.agent("crash", "scripted", code.describe(scripted_model), ())
     list.push(mut a.tools, lash.outside("bump", "adds one", "{}", Once, code.describe(bump)))
+    a.summarizer = Some(code.describe(summary_peer_model))
     a.store_result = Some(code.describe(stage_blob))
     a
 }

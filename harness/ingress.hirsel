@@ -137,9 +137,18 @@ fn boundary[G: send, App: inert + send](
     }
     for (seq, row) in rows {
         if let Command(c) = view row.item {
-            apply(mut tx, h, mut s, c)?
             let _ = kept(store.delete(mut tx, h.ingress, seq))?
-            disposed(mut tx, h, row.key, Applied)?
+            match c {
+                Narrow(n) => {
+                    s.tools_narrow = clone(n)
+                    disposed(mut tx, h, row.key, Applied)?
+                },
+                Compact(cut) => {
+                    let id = s.next_run
+                    disposed(mut tx, h, row.key, Placed(id))?
+                    return summarize(mut tx, h, a, w, mut s, row.key.caller, cut)
+                },
+            }
         }
     }
     for (seq, row) in rows {
@@ -165,24 +174,6 @@ fn boundary[G: send, App: inert + send](
         }
     }
     kept(store.put(mut tx, h.session, 0u64, s))
-}
-
-fn apply(mut tx: store.Tx, h: Handles, mut s: Session, c: Command) -> Result[(), Refused] {
-    match c {
-        Narrow(n) => {
-            s.tools_narrow = clone(n)
-        },
-        Compact(seed) => {
-            let base = s.next_pos
-            let _ = open_frame(
-                mut tx,
-                h,
-                mut s,
-                FrameOpen(base: base, reason: "compact", seed: clone(seed)),
-            )?
-        },
-    }
-    Ok(())
 }
 
 // Early input from the run's caller joins the run at its prepare, in enqueue

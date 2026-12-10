@@ -1504,9 +1504,15 @@ fn queued_compaction_cut(
     let mut replay = script_step(0u64, 0u64, script_text("before complete"))
     replay.attempt = 1u64
     replay.messages = Some([User("before")])
-    let mut next = script_step(1u64, 0u64, script_text("after complete"))
+    let mut compact = script_step(1u64, 0u64, script_text("S"))
+    compact.messages = Some([User("before"), chat_answer("before complete")])
+    let mut next = script_step(2u64, 0u64, script_text("after complete"))
     next.messages = Some([Inform("S"), User("after")])
-    let (peer, model, tools) = open_peer(tasks, [take starting, take replay, take next], 1048576u64)
+    let (
+        peer,
+        model,
+        tools,
+    ) = open_peer(tasks, [take starting, take replay, take compact, take next], 1048576u64)
     let _ = result
         .unwrap(chat_lodge_as(
         dir,
@@ -1537,7 +1543,7 @@ fn queued_compaction_cut(
     let mut queued = true
     if delivered > 0u64 {
         let mut a = online_chat_client(clock, random, tasks, net, ready, socket, steer_alice())
-        queued = queued_at(online_chat_lodge(mut a, "compact", Command(Compact("S"))), 1u64)
+        queued = queued_at(online_chat_lodge(mut a, "compact", Command(Compact(None))), 1u64)
         if delivered > 1u64 {
             queued = queued
                 && queued_at(online_chat_lodge(mut a, "after", Input(NextTurn, "after")), 2u64)
@@ -1560,7 +1566,7 @@ fn queued_compaction_cut(
         random,
         tasks,
         "compact",
-        Command(Compact("S")),
+        Command(Compact(None)),
         agent,
         alice,
     ))
@@ -1595,7 +1601,7 @@ fn queued_compaction_cut(
         disposition_as(mut db, alice, "compact"),
         disposition_as(mut db, alice, "after"),
     ) {
-        (Some(Applied), Some(Placed(1u64))) => true,
+        (Some(Placed(1u64)), Some(Placed(2u64))) => true,
         _ => false,
     }
     result.unwrap(store.close(take db))
@@ -1630,9 +1636,10 @@ fn queued_compaction_cut(
         && dispositions
         && same_messages(history, expected)
         && same_messages(chat_log(image, clock, random, tasks), expected)
-        && list.len(first) == 3u64
+        && list.len(first) == 4u64
         && bytes_of(first[0]) == bytes_of(first[1])
-        && same_messages(first[2].messages, [Inform("S"), User("after")])
+        && same_messages(first[2].messages, [User("before"), chat_answer("before complete")])
+        && same_messages(first[3].messages, [Inform("S"), User("after")])
         && bytes_of(first) == bytes_of(last)
         && list.len(peer_mutations(peer)) == 0u64
     let _ = unmount(take image, take restored)

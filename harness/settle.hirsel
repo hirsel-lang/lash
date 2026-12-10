@@ -59,7 +59,7 @@ fn settle_in[G: send, App: inert + send](
     }
     match take receipt {
         None => {
-            if key.kind == MODEL {
+            if charged_model(key.kind) {
                 e.phase = Doubted
                 let reserve = e.reserve
                 kept(store.put(mut tx, h.effects, key, e))?
@@ -79,6 +79,47 @@ fn settle_in[G: send, App: inert + send](
             meter_model(mut tx, h, answer.usage)?
             run.spend.reserved -= e.reserve
             run.spend.known += answer.usage.input + answer.usage.output
+            if key.kind == SUMMARY {
+                let mut session = session_of(tx, h)?
+                let mut opened = false
+                if session.frame == e.cutoff.frame
+                    && list.len(answer.calls) == 0u64
+                    && (
+                        answer.stop == "end"
+                            || answer.stop == "end_turn"
+                            || answer.stop == "stop"
+                            || answer.stop == "stop_sequence"
+                    )
+                    && string.byte_len(answer.text) > 0u64 {
+                    opened = open_frame(
+                        mut tx,
+                        h,
+                        mut session,
+                        FrameOpen(
+                            base: e.cutoff.tail_pos + 1u64,
+                            reason: "compact",
+                            seed: clone(answer.text),
+                        ),
+                    )?
+                }
+                e.phase = Settled(Model(take answer))
+                kept(store.put(mut tx, h.effects, key, e))?
+                finish(
+                    mut tx,
+                    h,
+                    w,
+                    mut session,
+                    key.run,
+                    take run,
+                    if opened {
+                        Answered
+                    } else {
+                        Stopped("invalid summary")
+                    },
+                    None,
+                )?
+                return Ok(Recorded)
+            }
             run.phase = AnswerReady(key.round, now(mut tx))
             let mut s = session_of(tx, h)?
             let said: Answer = clone(answer)

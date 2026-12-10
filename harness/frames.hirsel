@@ -13,15 +13,7 @@ fn open_frame(
     mut s: Session,
     take o: FrameOpen,
 ) -> Result[bool, Refused] {
-    if o.base <= s.frame || o.base > s.next_pos || string.byte_len(o.seed) > INLINE_LIMIT {
-        return Ok(false)
-    }
-    if o.base < s.next_pos {
-        if let Some(ToolResult(_, _, _)) = kept(store.fetch(tx, h.entries, o.base))? {
-            return Ok(false)
-        }
-    }
-    if let Some(_) = kept(store.fetch(tx, h.frames, o.base))? {
+    if string.byte_len(o.seed) > INLINE_LIMIT || !frame_cut(tx, h, s, o.base)? {
         return Ok(false)
     }
     let FrameOpen(base: base, reason: take reason, seed: take seed) = take o
@@ -145,4 +137,79 @@ fn repeat_of(c: ChargeSafety) -> Repeat {
         RequireGuarantee => Once,
         BoundedDuplicate(n) => Repeatable(n + 1u64),
     }
+}
+
+fn frame_cut(tx: store.Tx, h: Handles, s: Session, base: u64) -> Result[bool, Refused] {
+    if base <= s.frame || base > s.next_pos {
+        return Ok(false)
+    }
+    if base < s.next_pos {
+        if let Some(ToolResult(_, _, _)) = kept(store.fetch(tx, h.entries, base))? {
+            return Ok(false)
+        }
+    }
+    if let Some(_) = kept(store.fetch(tx, h.frames, base))? {
+        return Ok(false)
+    }
+    Ok(true)
+}
+
+fn summarize[G: send, App: inert + send](
+    mut tx: store.Tx,
+    h: Handles,
+    a: Agent[G, App],
+    w: Wiring,
+    mut s: Session,
+    caller: store.Caller,
+    cut: Option[u64],
+) -> Result[(), Refused] {
+    let base = match cut {
+        Some(n) => n,
+        None => s.next_pos
+    }
+    let id = s.next_run
+    s.next_run += 1u64
+    s.active_run = Some(id)
+    meter_start(mut tx, h)?
+    let mut run = Run(
+        caller: clone(caller),
+        phase: Summarizing,
+        round: 0u64,
+        rounds_left: 0u64,
+        stalled: 0u64,
+        spend: Spend(known: 0u64, reserved: 0u64, unresolved: 0u64),
+    )
+    if !frame_cut(tx, h, s, base)? {
+        return finish(mut tx, h, w, mut s, id, take run, Stopped("invalid compaction cut"), None)
+    }
+    run.spend.reserved = a.limits.model_reserve
+    kept(store.put(mut tx, h.runs, id, run))?
+    kept(store.put(mut tx, h.session, 0u64, s))?
+    let key = EffectKey(run: id, round: 0u64, kind: SUMMARY, ordinal: 0u64)
+    let deadline = now(mut tx) + a.limits.model_ms
+    seal(
+        mut tx,
+        h,
+        w,
+        key,
+        Effect(
+            cutoff: Cutoff(
+                frame: s.frame,
+                tail_pos: base - 1u64,
+                route: clone(a.route),
+                policy: 0u64,
+                tools_pos: None,
+                omit: list.new(),
+            ),
+            call: None,
+            repeat: repeat_of(a.charge),
+            deadline: deadline,
+            phase: Pending,
+            trigger: None,
+            dispatches: 0u64,
+            stream: true,
+            reserve: a.limits.model_reserve,
+        ),
+    )?
+    status(mut tx, h, "summarizing")
 }

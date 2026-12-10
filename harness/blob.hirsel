@@ -306,11 +306,11 @@ pub fn effect[G: send, App: inert + send, F](
             return Ok(doubt(ctx, settle_entry, key))
         }
         take recovered
-    } else if key.kind == MODEL || key.kind == WARM {
+    } else if charged_model(key.kind) || key.kind == WARM {
         let Ok(take asked) = request(read_handle, snap, h, key, e) else {
             return Ok(Lost)
         }
-        let mut sink: Option[preview.Source] = if key.kind == WARM {
+        let mut sink: Option[preview.Source] = if key.kind != MODEL {
             None
         } else {
             effect_preview(read_handle, target, snap, h, ctx, key)
@@ -334,7 +334,15 @@ pub fn effect[G: send, App: inert + send, F](
                 )
             },
             None => {
-                let call = code.callable(a.model)
+                let binding = if key.kind == SUMMARY {
+                    match a.summarizer {
+                        Some(f) => f,
+                        None => a.model
+                    }
+                } else {
+                    a.model
+                }
+                let call = code.callable(binding)
                 call(port, take asked, mut sink)
             },
         }

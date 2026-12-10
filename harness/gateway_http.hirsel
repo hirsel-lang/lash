@@ -301,7 +301,7 @@ fn call_place[A: codec, R: codec](
 
 // ---- the stream ----
 fn busy(status: String) -> bool {
-    status == "thinking" || status == "calling tools"
+    status == "thinking" || status == "summarizing" || status == "calling tools"
 }
 
 type Following {

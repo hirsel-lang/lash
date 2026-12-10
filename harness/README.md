@@ -120,7 +120,7 @@ is its `TriggerConfig.entries`.
   moves `Session.frame`; the next request starts with the frame's seed and
   folds a fresh baseline, and a repeated open of the same base is a no-op.
   `Agent.prompt_view` seals up to 8 omit ranges into the cutoff for one
-  request. `Command::Compact(seed)` opens a frame at the turn boundary.
+  request. `Compact(Some(cut))` schedules a summary of the active prefix before the exclusive cut. `Compact(None)` uses the tail at the turn boundary. The fenced summary effect opens the frame only on a complete text answer. Failed calls leave the previous frame active. An agent may supply its own summarizer model binding.
 - A tool result entry is `ToolResult(id, outcome, presented)`. `present`
   words each settled outcome once, with `Agent.presenter` (bounded like a
   gate) or the standard `lash.worded`, and records it in the same

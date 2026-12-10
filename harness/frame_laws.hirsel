@@ -266,11 +266,12 @@ fn test_explicit_compaction_replays_latest_fact(
     let (dir, name) = open_scripted_chat(parent, clock, random, tasks)
     let mut steps: List[ScriptedStep] = list.new()
     let mut history: List[lash.Entry] = list.new()
-    for (run, fact, answer) in [(0u64, "port=7", "7"), (2u64, "port=9", "9")] {
+    for (run, fact, answer) in [(0u64, "port=7", "7"), (3u64, "port=9", "9")] {
         let noted = script_step(run, 0u64, script_text("noted"))
-        let mut asked = script_step(run + 1u64, 0u64, Read(code.describe(answer_port)))
+        let mut asked = script_step(run + 2u64, 0u64, Read(code.describe(answer_port)))
         asked.messages = Some([Inform(clone(fact)), User("port?")])
         list.push(mut steps, take noted)
+        list.push(mut steps, script_step(run + 1u64, 0u64, script_text(fact)))
         list.push(mut steps, take asked)
         list.push(mut history, User(clone(fact)))
         list.push(mut history, chat_answer("noted"))
@@ -278,7 +279,7 @@ fn test_explicit_compaction_replays_latest_fact(
         list.push(mut history, chat_answer(answer))
     }
     let (peer, model, tools) = open_peer(tasks, take steps, 1048576u64)
-    for (run, fact) in [(0u64, "port=7"), (2u64, "port=9")] {
+    for (run, fact) in [(0u64, "port=7"), (3u64, "port=9")] {
         if let Ok(
             Placed(id),
         ) = chat_lodge(dir, clock, random, tasks, "fact \(run)", Input(NextTurn, clone(fact))) {
@@ -290,13 +291,13 @@ fn test_explicit_compaction_replays_latest_fact(
         }
         scripted_chat_life(dir, clock, random, tasks, net, telemetry, peer)
         if let Ok(
-            Applied,
+            Placed(_),
         ) = chat_lodge(
             dir,
             clock,
             random,
             tasks, "compact \(run)",
-            Command(Compact(clone(fact))),
+            Command(Compact(None)),
         ) {} else {
             return Error("the compaction command did not apply at idle")
         }
@@ -314,7 +315,7 @@ fn test_explicit_compaction_replays_latest_fact(
         return Error("compaction changed old decisions or gave the model an obsolete port")
     }
     let requests = peer_requests(peer)
-    for (index, fact) in [(1u64, "port=7"), (3u64, "port=9")] {
+    for (index, fact) in [(2u64, "port=7"), (5u64, "port=9")] {
         let r = requests[index]
         if !same_messages(r.messages, [Inform(clone(fact)), User("port?")])
             || list.len(r.system) != 0u64
@@ -374,16 +375,16 @@ fn test_fork_cuts_either_side_of_frame(
         tasks,
         [
             script_step(0u64, 0u64, script_text("noted")),
-            script_step(1u64, 0u64, script_text("kept")),
-            script_step(2u64, 0u64, script_text("source only")),
+            script_step(1u64, 0u64, script_text("decision=blue")),
+            script_step(2u64, 0u64, script_text("kept")),
+            script_step(3u64, 0u64, script_text("source only")),
         ],
         1048576u64,
     )
     let _ = result
         .unwrap(chat_lodge(source, clock, random, tasks, "a", Input(NextTurn, "decision=red")))
     scripted_chat_life(source, clock, random, tasks, net, telemetry, source_peer)
-    let _ = result
-        .unwrap(chat_lodge(source, clock, random, tasks, "b", Command(Compact("decision=blue"))))
+    let _ = result.unwrap(chat_lodge(source, clock, random, tasks, "b", Command(Compact(None))))
     let _ = result
         .unwrap(chat_lodge(source, clock, random, tasks, "c", Input(NextTurn, "retained")))
     scripted_chat_life(source, clock, random, tasks, net, telemetry, source_peer)
@@ -564,6 +565,139 @@ fn test_pressure_threshold_and_tool_pair_cut(
         result.unwrap(task.join(take tools))
         result.unwrap(store.close(take db))
         result.unwrap(std.dir.remove_all(parent, name))
+    }
+    Ok(())
+}
+
+fn summary_peer_model(
+    g: Grants,
+    take r: lash.Request,
+    mut draft: Option[lash.preview.Source],
+) -> Result[lash.Answer, lash.ModelFault] waits {
+    let mut request = take r
+    request.route = "summary-peer"
+    scripted_model(g, take request, mut draft)
+}
+
+fn route_summary_fixture(take env: (Receiver[ModelAsk], Sender[ModelAsk], Sender[ModelAsk])) waits {
+    let (take inbox, summary, chat) = take env
+    while let Ok(take message) = channel.receive(inbox) {
+        if let Ask(take request, take to) = take message {
+            if request.route == "summary-peer" {
+                let _ = channel.send(summary, Ask(take request, take to))
+            } else {
+                let _ = channel.send(chat, Ask(take request, take to))
+            }
+        }
+    }
+}
+
+fn reduce_ports(request: lash.Request) -> lash.Answer {
+    let port = if same_messages(request.messages, [User("port=7"), User("port=9")]) {
+        "port=9"
+    } else if same_messages(request.messages, [User("port=9"), User("port=7")]) {
+        "port=7"
+    } else {
+        "unexpected summary input"
+    }
+    lash.Answer(text: port, calls: list.new(), stop: "end", usage: usage())
+}
+
+@test
+fn test_generated_compaction_prefix(
+    parent: Dir,
+    clock: Clock,
+    random: Random,
+    tasks: Tasks,
+    net: Net,
+    telemetry: Telemetry,
+) -> Result[(), String] waits {
+    for (
+        first,
+        last,
+        fails,
+    ) in [("port=7", "port=9", false), ("port=9", "port=7", false), ("port=7", "port=9", true)] {
+        let retired: List[lash.Entry] = [User(clone(first)), User(clone(last))]
+        let mut history = clone(retired)
+        list.push(mut history, User("owner=Bo"))
+        let (
+            dir,
+            name,
+        ) = adopt_chat(
+            parent,
+            clock,
+            random,
+            tasks,
+            lash.Prefix(
+                model: "scripted",
+                tools_narrow: Only(list.new()),
+                frame: 0u64,
+                frames: list.new(),
+                entries: clone(history),
+                cuts: list.new(),
+            ),
+        )
+        let mut summary = script_step(
+            0u64,
+            0u64,
+            if fails {
+                Typed(Error(Rejected("summary failed")))
+            } else {
+                Read(code.describe(reduce_ports))
+            },
+        )
+        summary.messages = Some(clone(retired))
+        let mut expected = if fails {
+            clone(history)
+        } else {
+            [Inform(clone(last)), User("owner=Bo")]
+        }
+        list.push(mut expected, User("question"))
+        let mut chat = script_step(1u64, 0u64, script_text("answered"))
+        chat.messages = Some(clone(expected))
+        let (
+            summary_peer,
+            summary_model,
+            summary_tools,
+        ) = open_peer(tasks, [take summary], 1048576u64)
+        let (chat_peer, model, tools) = open_peer(tasks, [take chat], 1048576u64)
+        let (port, inbox): (Sender[ModelAsk], Receiver[ModelAsk]) = channel.new(4u64)
+        let router = task.spawn(
+            tasks,
+            bytes 262144u64,
+            (take inbox, channel.sender(summary_peer.model), channel.sender(chat_peer.model)),
+            route_summary_fixture,
+        )
+        let peer = Services(model: take port, tool: channel.sender(chat_peer.tool), blobs: None)
+        let _ = result
+            .unwrap(chat_lodge(dir, clock, random, tasks, "compact", Command(Compact(Some(2u64)))))
+        let _ = result
+            .unwrap(chat_lodge(dir, clock, random, tasks, "ask", Input(NextTurn, "question")))
+        scripted_chat_life(dir, clock, random, tasks, net, telemetry, peer)
+        let summaries = peer_requests(summary_peer)
+        let requests = peer_requests(chat_peer)
+        let log = chat_log(dir, clock, random, tasks)
+        let answer = match log[list.len(log) - 1u64] {
+            Assistant(a) => a.text == "answered",
+            _ => false
+        }
+        drop(take peer)
+        result.unwrap(task.join(take router))
+        drop(take summary_peer)
+        drop(take chat_peer)
+        result.unwrap(task.join(take summary_model))
+        result.unwrap(task.join(take summary_tools))
+        result.unwrap(task.join(take model))
+        result.unwrap(task.join(take tools))
+        result.unwrap(std.dir.remove_all(parent, name))
+        if !answer
+            || list.len(summaries) != 1u64
+            || list.len(requests) != 1u64
+            || list.len(summaries[0].tools) != 0u64
+            || !same_messages(summaries[0].messages, retired)
+            || !same_messages(requests[0].messages, expected) {
+            return Error("expected a prefix-only summary call and the exact subsequent chat frame")
+        }
     }
     Ok(())
 }

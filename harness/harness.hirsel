@@ -126,7 +126,7 @@ pub type When: codec + send = Early | NextTurn
 
 // A session command applies alone at a turn boundary, never mid-turn, ahead of
 // the inputs queued with it.
-pub type Command: codec + send = Narrow(Narrow) | Compact(String)
+pub type Command: codec + send = Narrow(Narrow) | Compact(Option[u64])
 
 pub type Item: codec + send = Input(When, String) | Command(Command)
 
@@ -146,6 +146,7 @@ pub type Finish: codec + send = Answered | OutOfRounds | Stopped(String) | Cance
 
 pub type Phase: codec + send =
     Preparing
+    | Summarizing
     | AwaitingModel(u64)
     | AnswerReady(u64, u64)
     | AwaitingRound(u64, u64)
@@ -174,6 +175,12 @@ pub const MODEL: u8 = 0u8
 pub const TOOL: u8 = 1u8
 
 pub const WARM: u8 = 2u8
+
+const SUMMARY: u8 = 4u8
+
+fn charged_model(kind: u8) -> bool {
+    kind == MODEL || kind == SUMMARY
+}
 
 pub type EffectKey: codec + send {
     run: u64,
@@ -604,6 +611,11 @@ pub type Agent[G: send, App: inert + send]: send {
     model: StaticFn[
         fn(G, take Request, mut Option[preview.Source]) -> Result[Answer, ModelFault] waits,
     ],
+    summarizer: Option[
+        StaticFn[
+            fn(G, take Request, mut Option[preview.Source]) -> Result[Answer, ModelFault] waits,
+        ],
+    ],
     charge: ChargeSafety,
     keep_warm: Option[KeepWarm],
     hedged_model: Option[
@@ -648,6 +660,7 @@ pub fn agent[G: send, App: inert + send](
         route: take route,
         app: take app,
         model: model,
+        summarizer: None,
         charge: RequireGuarantee,
         keep_warm: None,
         hedged_model: None,
