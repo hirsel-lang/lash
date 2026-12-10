@@ -202,11 +202,18 @@ class Fleet:
             consume(seen, data)
             return seen
 
-    def operator(self, *args):
+    def operator_output(self, *args):
         command = [self.args.hirsel, *args, "--context", self.args.context, "--json"]
         result = subprocess.run(command, env=self.env, capture_output=True, timeout=TIMEOUT, check=False)
         require(result.returncode == 0, f"operator command {' '.join(args)} exited {result.returncode}")
-        return json.loads(result.stdout)["result"]
+        return result.stdout
+
+    def operator(self, *args):
+        return json.loads(self.operator_output(*args))["result"]
+
+    def lifecycle(self, place):
+        records = [json.loads(line) for line in self.operator_output("logs", "--group", place).splitlines()]
+        return [r["payload"] for r in records if r["kind"] == "event" and r["subject"]["group"] == place]
 
     def assignment(self, place):
         assignments = self.operator("host", "show")["assignments"]
@@ -424,6 +431,9 @@ def law_midstream_disconnect_cancels_lash_run(fleet):
             if seen.deltas:
                 break
         require(seen.deltas == ["partial"] and not seen.done, "stream did not expose the blocked model's early draft")
+        serving = fleet.operator("status", "--group", seen.place)
+        require(serving["health"] == "Serving" and serving["generation"] and serving["store_id"],
+                "missing the child's serving generation and Store before disconnect")
         disconnected_at = time.monotonic()
     deadline = disconnected_at + TIMEOUT
     while time.monotonic() < deadline:
@@ -440,11 +450,19 @@ def law_midstream_disconnect_cancels_lash_run(fleet):
 
     # Operator status does not wake the Place. The fixture model waits 60 seconds
     # after its first delta, so a clean unload within 20 seconds requires cancellation.
+    generation = serving["generation"]
     while time.monotonic() < disconnected_at + 20:
         child = fleet.operator("status", "--group", seen.place)
+        last_exit = child["last_exit"]
+        if last_exit is not None and last_exit["generation"] == generation:
+            require(last_exit["status"] == {"code": 0}, "cancelled child exited without a clean stop")
+        require(child["generation"] == generation and child["store_id"] == serving["store_id"],
+                "the cancelled child restarted or changed Stores before becoming Cold")
         if child["health"] == "Cold":
-            last_exit = child["last_exit"]
-            require(last_exit and last_exit["status"] == {"code": 0}, "cancelled child exited without a clean stop")
+            # Fleet parks the same generation only after code 0 and Runner's
+            # stop report. Cold status drops the volatile last_exit.
+            require(any(e["kind"] == "Stopped" and e["generation"] == generation
+                        for e in fleet.lifecycle(seen.place)), "missing the cancelled generation's Stopped event")
             return
         time.sleep(0.1)
     raise AssertionError("child did not unload while the scripted model would still be waiting")
