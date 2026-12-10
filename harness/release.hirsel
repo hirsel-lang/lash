@@ -471,6 +471,7 @@ fn publish_tree(
         package: string.from(build.package),
         grants: clone(build.grants),
         files: take files,
+        assets: None,
     )
     let publication = match places.publish(child.class, tree) {
         Ok(take published) => take published,
