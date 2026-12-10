@@ -184,8 +184,14 @@ fn start_session(
         Some((source, anchor)) => {
             let parent = session_identity(job, source.key)
             let context = lash.ClassContext(system: "", parent: Some(clone(parent)))
-            let ensured = fork_session(job, identity, seed, parent, anchor.before)?
-            (take ensured, take context)
+            let source_wire = wire(
+                job.app,
+                source.reach,
+                lash.gateway.bearer_token(job.credential),
+            )?
+            let ensured = fork_session(job, identity, seed, parent, anchor.before)
+            runner.client.close(take source_wire)
+            ((take ensured)?, take context)
         },
         None => {
             let context = lash.ClassContext(system: clone(job.chat.system), parent: None)
