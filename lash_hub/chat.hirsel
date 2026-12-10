@@ -230,7 +230,9 @@ fn fork_session(
     while host.mono_ns(clock) < job.expires {
         match lash.fork_class_session(job.app.sessions, identity, seed, parent, before) {
             Ok(forked) => return Ok(clone(forked.ensured)),
-            Error(Busy) => host.sleep_until(clock, order.min(job.expires, deadline(clock, FORK_RETRY_MS))),
+            Error(
+                Busy,
+            ) => host.sleep_until(clock, order.min(job.expires, deadline(clock, FORK_RETRY_MS))),
             Error(_) => return Error(503u16),
         }
     }
