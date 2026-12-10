@@ -1,6 +1,10 @@
 // Offline laws for recorded tool presentation, on the laws.hirsel fixtures.
-fn seven(mut tx: store.Tx, h: lash.Handles, app: (), inv: lash.Invoke) -> Result[lash.Reply,
-    lash.Fault] {
+fn seven(
+    mut tx: store.Tx,
+    h: lash.Handles,
+    app: (),
+    inv: lash.Invoke,
+) -> Result[lash.Reply, lash.Fault] {
     Ok(Now(string.into_bytes("7")))
 }
 
@@ -17,26 +21,38 @@ fn present_q(c: lash.Call, o: lash.Outcome) -> lash.Presented {
 fn presenting(q: bool) -> lash.Agent[Grants, ()] {
     let mut a = crash_agent()
     list.push(mut a.tools, lash.inside("seven", "answers 7", "{}", code.describe(seven)))
-    a.presenter = Some(if q {
-        code.describe(present_q)
-    } else {
-        code.describe(present_p)
-    })
+    a.presenter = Some(
+        if q {
+            code.describe(present_q)
+        } else {
+            code.describe(present_p)
+        },
+    )
     a
 }
 
 // One advance under `a` whose transaction never commits, then the store is
 // closed and reopened: a crash at that boundary.
-fn crash_kick(take image: store.Db, dir: Dir, clock: Clock, random: Random, tasks: Tasks,
-    a: lash.Agent[Grants, ()]) -> store.Db waits {
+fn crash_kick(
+    take image: store.Db,
+    dir: Dir,
+    clock: Clock,
+    random: Random,
+    tasks: Tasks,
+    a: lash.Agent[Grants, ()],
+) -> store.Db waits {
     let mut db = take image
     let h = result.unwrap(store.bind_declaration(mut db, Open, lash.declare_tables))
     let w = result.unwrap(wired())
-    let crashed = store.run(mut db, None, (store.copy_env(a), store.copy_env(h), store.copy_env(w)),
+    let crashed = store.run(
+        mut db,
+        None,
+        (store.copy_env(a), store.copy_env(h), store.copy_env(w)),
         fn(mut tx, call_env) -> Result[(), lash.Refused] {
-        lash.advance(mut tx, call_env.1, call_env.0, call_env.2, Kick)?
-        Error(Storage)
-    })
+            lash.advance(mut tx, call_env.1, call_env.0, call_env.2, Kick)?
+            Error(Storage)
+        },
+    )
     match take crashed {
         Ok(Aborted(_)) => (),
         _ => fail("present: the crash committed")
@@ -46,8 +62,12 @@ fn crash_kick(take image: store.Db, dir: Dir, clock: Clock, random: Random, task
 }
 
 fn body_at(mut db: store.Db, round: u64) -> String waits {
-    let m = lash.provider.Model(dialect: Anthropic, name: "m", max_tokens: 64u64,
-        cache_control: Off)
+    let m = lash.provider.Model(
+        dialect: Anthropic,
+        name: "m",
+        max_tokens: 64u64,
+        cache_control: Off,
+    )
     match lash.provider.body(m, asked_at(mut db, 0u64, round)) {
         Ok(take b) => take b,
         Error(_) => fail("present: no body")
@@ -56,8 +76,9 @@ fn body_at(mut db: store.Db, round: u64) -> String waits {
 
 fn recorded_p(mut db: store.Db) -> bool waits {
     match entry_at(mut db, 2u64) {
-        Some(ToolResult(id, Returned(Inline(b)), shown)) => id == "c1" && b == string.into_bytes(
-            "7") && shown.text == "P saw c1" && !shown.error,
+        Some(
+            ToolResult(id, Returned(Inline(b)), shown),
+        ) => id == "c1" && b == string.into_bytes("7") && shown.text == "P saw c1" && !shown.error,
         _ => false,
     }
 }
@@ -68,8 +89,12 @@ fn recorded_p(mut db: store.Db) -> bool waits {
 // body as the uncrashed run, and a release that redeploys with presenter Q
 // re-prepares a request whose body is still that one, byte for byte: nothing
 // words the outcome again at request time. Oracle: the uncrashed run's body.
-pub fn law_presentation_recorded(parent: Dir, clock: Clock, random: Random, tasks: Tasks) ->
-    u64 waits {
+pub fn law_presentation_recorded(
+    parent: Dir,
+    clock: Clock,
+    random: Random,
+    tasks: Tasks,
+) -> u64 waits {
     let call = lash.Call(id: "c1", name: "seven", args: Inline(string.into_bytes("{}")))
     let mut clean_name = string.with_capacity(32u64)
     let clean_dir = result.unwrap(host.mkdtemp(parent, mut clean_name))
@@ -87,8 +112,14 @@ pub fn law_presentation_recorded(parent: Dir, clock: Clock, random: Random, task
     }
     let mut crash_name = string.with_capacity(32u64)
     let crash_dir = result.unwrap(host.mkdtemp(parent, mut crash_name))
-    let first = crash_kick(answered(crash_dir, clock, random, tasks, clone(call)), crash_dir, clock,
-        random, tasks, presenting(false))
+    let first = crash_kick(
+        answered(crash_dir, clock, random, tasks, clone(call)),
+        crash_dir,
+        clock,
+        random,
+        tasks,
+        presenting(false),
+    )
     let mut resumed = take first
     kick(mut resumed, presenting(false))
     let mut crashed = crash_kick(take resumed, crash_dir, clock, random, tasks, presenting(false))
@@ -116,8 +147,12 @@ pub fn law_presentation_recorded(parent: Dir, clock: Clock, random: Random, task
 }
 
 @test
-fn test_presentation_recorded(parent: Dir, clock: Clock, random: Random, tasks: Tasks) -> Result[(),
-    u64] waits {
+fn test_presentation_recorded(
+    parent: Dir,
+    clock: Clock,
+    random: Random,
+    tasks: Tasks,
+) -> Result[(), u64] waits {
     let bad = law_presentation_recorded(parent, clock, random, tasks)
     if bad == 0u64 {
         Ok(())

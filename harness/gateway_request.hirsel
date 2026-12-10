@@ -128,8 +128,14 @@ fn query_uint(target: Bytes, name: String) -> Option[u64] {
 }
 
 // The fresh status query follows the data queries and applies the same ACL.
-fn history(d: lash.gateway.Door, f: Front, id: u64, identity: Identity, before: u64, lines: u64) ->
-    Result[Page, u16] waits {
+fn history(
+    d: lash.gateway.Door,
+    f: Front,
+    id: u64,
+    identity: Identity,
+    before: u64,
+    lines: u64,
+) -> Result[Page, u16] waits {
     let mut client = option.unwrap(reach(d, f, id, identity, None, true)?)
     let page = history_page(mut client, f, before, lines)
     runner.client.close(take client)
@@ -140,8 +146,13 @@ fn reply(mut w: WriteHalf, f: Front, status: u16, take payload: Bytes) -> () wai
     reply_with_retry(mut w, f, status, take payload, false)
 }
 
-fn reply_with_retry(mut w: WriteHalf, f: Front, status: u16, take payload: Bytes, retry: bool) ->
-    () waits {
+fn reply_with_retry(
+    mut w: WriteHalf,
+    f: Front,
+    status: u16,
+    take payload: Bytes,
+    retry: bool,
+) -> () waits {
     let mut head = string.from("HTTP/1.1 ")
     string.push_uint(mut head, int.widen(status), 10u32, 3u64, '0')
     string.push(mut head, " \r\nContent-Length: ")
@@ -153,12 +164,19 @@ fn reply_with_retry(mut w: WriteHalf, f: Front, status: u16, take payload: Bytes
         string.push(mut head, "\r\nRetry-After: 5")
     }
     string.push(mut head, "\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n")
-    let _ = std.http.write_wire(mut w, string.into_bytes(take head), payload, f.clock,
-        deadline_ms(f.clock, f.within_ms))
+    let _ = std.http.write_wire(
+        mut w,
+        string.into_bytes(take head),
+        payload,
+        f.clock,
+        deadline_ms(f.clock, f.within_ms),
+    )
 }
 
 fn json_reply[V: codec](mut w: WriteHalf, f: Front, status: u16, v: V) -> () waits {
-    let Ok(format) = (std.json.interop() : Result[std.json.Format[V], std.json.TypedError]) else {
+    let Ok(
+        format,
+    ) = (std.json.interop(IgnoreUnknown) : Result[std.json.Format[V], std.json.TypedError]) else {
         return reply(mut w, f, 500u16, list.new())
     }
     let mut text = string.new()
@@ -170,7 +188,9 @@ fn json_reply[V: codec](mut w: WriteHalf, f: Front, status: u16, v: V) -> () wai
 }
 
 fn json_body[V: codec](req: Request, f: Front) -> Option[V] {
-    let Ok(format) = (std.json.interop() : Result[std.json.Format[V], std.json.TypedError]) else {
+    let Ok(
+        format,
+    ) = (std.json.interop(IgnoreUnknown) : Result[std.json.Format[V], std.json.TypedError]) else {
         return None
     }
     let text = string.view_utf8(body(req))?

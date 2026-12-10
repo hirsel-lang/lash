@@ -1,22 +1,46 @@
 // The scripted gateway that the TypeScript client is tested against.
-fn scripted_revoke_entry(mut tx: store.Tx, h: notes.main.Handles, caller: store.Caller,
-    take unused: ()) -> Result[(), lash.Refused] {
+fn scripted_revoke_entry(
+    mut tx: store.Tx,
+    h: notes.main.Handles,
+    caller: store.Caller,
+    take unused: (),
+) -> Result[(), lash.Refused] {
     lash.set_reader(mut tx, h.harness, caller, false)
 }
 
-fn scripted_entries(mut r: runner.Registry[notes.main.Grants, notes.main.Handles]) -> Result[(),
-    runner.RegisterError] {
+fn scripted_entries(
+    mut r: runner.Registry[notes.main.Grants, notes.main.Handles],
+) -> Result[(), runner.RegisterError] {
     notes.main.place(mut r)?
-    runner.transact_recovered(mut r, code.describe(scripted_revoke_entry), notes.main.BYTES,
-        runner.DEFAULT_STEPS)
+    runner.transact_recovered(
+        mut r,
+        code.describe(scripted_revoke_entry),
+        notes.main.BYTES,
+        runner.DEFAULT_STEPS,
+    )
 }
 
-fn scripted_place(take supplied: platform.local.Supplied, s: notes.main.Services) -> Result[
-    runner.PlaceConfig[notes.main.Grants, notes.main.Handles, notes.main.Services, ()], Capacity] {
-    let mut config = notes.main.wired_settings(runner.memory_backing(), supplied.clock,
-        supplied.random, supplied.tasks, supplied.net, supplied.telemetry, notes.main.Services(
-        helper: conn.client(s.helper), clock: s.clock, live: None,
-        stream: notes.main.copy_stream(s.stream, supplied.name)))
+fn scripted_place(
+    take supplied: platform.local.Supplied,
+    s: notes.main.Services,
+) -> Result[
+    runner.PlaceConfig[notes.main.Grants, notes.main.Handles, notes.main.Services, ()],
+    Capacity,
+] {
+    let mut config = notes.main.wired_settings(
+        runner.memory_backing(),
+        supplied.clock,
+        supplied.random,
+        supplied.tasks,
+        supplied.net,
+        supplied.telemetry,
+        notes.main.Services(
+            helper: conn.client(s.helper),
+            clock: s.clock,
+            live: None,
+            stream: notes.main.copy_stream(s.stream, supplied.name),
+        ),
+    )
     config.place = code.describe(scripted_entries)
     Ok(take config)
 }
@@ -48,8 +72,14 @@ type ScriptedControl: codec {
     credential: String
 }
 
-fn scripted_revoke(d: lash.gateway.Door, credential: Bytes, clock: Clock, random: Random,
-    tasks: Tasks, net: Net) -> Result[u64, String] waits {
+fn scripted_revoke(
+    d: lash.gateway.Door,
+    credential: Bytes,
+    clock: Clock,
+    random: Random,
+    tasks: Tasks,
+    net: Net,
+) -> Result[u64, String] waits {
     let Ok(take lease) = lash.gateway.route(d, 0u64) else {
         return Error("could not route revocation")
     }
@@ -57,9 +87,19 @@ fn scripted_revoke(d: lash.gateway.Door, credential: Bytes, clock: Clock, random
         return Error("place not dialable")
     }
     let keys = result.unwrap(runner.fixture.entry_keys(code.describe(scripted_entries)))
-    let Ok(take opened) = runner.fixture.client_dial(tasks, runner.client.worker_cost(
-        SocketWorkers), dialer, clock, random, keys, clone(notes.main.wire().socket),
-        Some(lash.gateway.bearer_token(credential)), None) else {
+    let Ok(
+        take opened,
+    ) = runner.fixture.client_dial(
+        tasks,
+        runner.client.worker_cost(SocketWorkers),
+        dialer,
+        clock,
+        random,
+        keys,
+        clone(notes.main.wire().socket),
+        Some(lash.gateway.bearer_token(credential)),
+        None,
+    ) else {
         return Error("could not connect for revocation")
     }
     let mut client = take opened
@@ -73,14 +113,23 @@ fn scripted_revoke(d: lash.gateway.Door, credential: Bytes, clock: Clock, random
     Error("revocation was refused")
 }
 
-fn scripted_controls(input: Stdin, out: Stdout, data: Dir, d: lash.gateway.Door, clock: Clock,
-    random: Random, tasks: Tasks, net: Net) -> () waits {
-    let format: std.json.Format[ScriptedControl] = result.unwrap(std.json.interop())
+fn scripted_controls(
+    input: Stdin,
+    out: Stdout,
+    data: Dir,
+    d: lash.gateway.Door,
+    clock: Clock,
+    random: Random,
+    tasks: Tasks,
+    net: Net,
+) -> () waits {
+    let format: std.json.Format[ScriptedControl] = result.unwrap(std.json.interop(IgnoreUnknown))
     let mut lines = std.io.lines(Stdin(input), 1024u64)
     let mut line = string.new()
     while let Ok(true) = std.io.read_line(mut lines, mut line) {
-        let Ok(control) = std.json.decode_typed(format, clone(string.as_bytes(line)),
-            1024u64) else {
+        let Ok(
+            control,
+        ) = std.json.decode_typed(format, clone(string.as_bytes(line)), 1024u64) else {
             notes.main.emit(out, "control-error ", "invalid command")
             continue
         }
@@ -103,46 +152,107 @@ fn scripted_controls(input: Stdin, out: Stdout, data: Dir, d: lash.gateway.Door,
 
 // Serves the scripted notes agent over HTTP until the fixture input closes. It prints `port N` once
 // it listens, then `down N` each time session 0's place stops.
-pub fn main(out: Stdout, input: Stdin, data: Dir, clock: Clock, random: Random, tasks: Tasks,
-    net: Net, telemetry: Telemetry) -> Result[(), Exit] waits {
+pub fn main(
+    out: Stdout,
+    input: Stdin,
+    data: Dir,
+    clock: Clock,
+    random: Random,
+    tasks: Tasks,
+    net: Net,
+    telemetry: Telemetry,
+) -> Result[(), Exit] waits {
     let mut helper_name = string.with_capacity(32u64)
     let Ok(helper_dir) = host.mkdtemp(data, mut helper_name) else {
         return notes.main.quit(out, "cannot make the helper directory")
     }
-    let (ask, asks): (Client[notes.main.HelperAsk], Inbox[notes.main.HelperAsk]) = result.unwrap(
-        conn.new(1u64, bytes 0u64))
-    let helping = task.spawn(tasks, bytes 67108864u64, notes.main.HelperSeed(inbox: take asks,
-        dir: helper_dir, clock: clock, random: random, tasks: tasks, net: net,
-        telemetry: telemetry), notes.main.helper_service)
+    let (
+        ask,
+        asks,
+    ): (
+        Client[notes.main.HelperAsk],
+        Inbox[notes.main.HelperAsk],
+    ) = result.unwrap(conn.new(1u64, bytes 0u64))
+    let helping = task.spawn(
+        tasks,
+        bytes 67108864u64,
+        notes.main.HelperSeed(
+            inbox: take asks,
+            dir: helper_dir,
+            clock: clock,
+            random: random,
+            tasks: tasks,
+            net: net,
+            telemetry: telemetry,
+        ),
+        notes.main.helper_service,
+    )
     let hub = lash.preview.start(tasks, 1048576u64, 4096u64)
     let way: lash.gateway.Doorway = lash.gateway.doorway(notes.main.seed_schema)
     let d = lash.gateway.door_of(way)
-    let seed = notes.main.Services(helper: conn.client(ask), clock: clock, live: None, stream: Some(
-        notes.main.Stream(door: lash.preview.producer(lash.preview.door(hub)), group: "")))
-    let config = lash.gateway.GatewayConfig(root: data, options: notes.main.options(),
-        factory: scripted_factory(), max_sessions: 2u64, idle_ms: notes.main.IDLE_MS,
-        place_bytes: 134217728u64, units: 1u64, tasks: tasks, clock: clock, random: random,
-        net: net, telemetry: telemetry, watch: None, seed: take seed)
+    let seed = notes.main.Services(
+        helper: conn.client(ask),
+        clock: clock,
+        live: None,
+        stream: Some(notes.main.Stream(
+            door: lash.preview.producer(lash.preview.door(hub)),
+            group: "",
+        )),
+    )
+    let config = lash.gateway.GatewayConfig(
+        root: data,
+        options: notes.main.options(),
+        factory: scripted_factory(),
+        max_sessions: 2u64,
+        idle_ms: notes.main.IDLE_MS,
+        place_bytes: 134217728u64,
+        units: 1u64,
+        tasks: tasks,
+        clock: clock,
+        random: random,
+        net: net,
+        telemetry: telemetry,
+        seed: take seed,
+    )
     let Ok(take g) = lash.gateway.gateway(take way, take config) else {
         return notes.main.quit(out, "could not start the gateway")
     }
     let Ok((take listener, address)) = host.listen(net, std.net.localhost(0u16), 16u16) else {
         return notes.main.quit(out, "could not listen for HTTP")
     }
-    let front = lash.gateway_http.Front(bind: code.describe(lash.gateway.local_caller),
-        bind_bytes: 4096u64, bind_steps: 65536u64, authority: string.into_bytes("localhost"),
+    let front = lash.gateway_http.Front(
+        bind: code.describe(lash.gateway.local_caller),
+        bind_bytes: 4096u64,
+        bind_steps: 65536u64,
+        authority: string.into_bytes("localhost"),
         submit: runner.client.transact_entry(code.describe(notes.main.submit_entry)),
         decide: runner.client.transact_entry(code.describe(notes.main.decide_entry)),
         settle: Some(runner.client.transact_entry(code.describe(notes.main.settle_release_entry))),
         keys: result.unwrap(runner.client.entry_keys(code.describe(scripted_entries))),
-        socket: clone(notes.main.wire().socket), agent: "scripted", narrow: All,
-        preview: Some(lash.preview.door(hub)), tasks: tasks, clock: clock, random: random, net: net,
-        tail_lines: 4u64, within_ms: notes.main.HTTP_MS, beat_ms: 200u64, conn_bytes: 8388608u64,
-        conns_max: 8u64, head_max: 8192u64, body_max: 65536u64)
+        socket: clone(notes.main.wire().socket),
+        agent: "scripted",
+        narrow: All,
+        preview: Some(lash.preview.door(hub)),
+        tasks: tasks,
+        clock: clock,
+        random: random,
+        net: net,
+        tail_lines: 4u64,
+        within_ms: notes.main.HTTP_MS,
+        beat_ms: 200u64,
+        conn_bytes: 8388608u64,
+        conns_max: 8u64,
+        head_max: 8192u64,
+        body_max: 65536u64,
+    )
     let served = lash.gateway_http.serve(d, take front, take listener)
     notes.main.count(out, "port ", int.widen(address.port))
-    let watching = task.spawn(tasks, bytes 65536u64,
-        ScriptedWatch(door: lash.gateway.copy_door(d), out: out, clock: clock), scripted_downs)
+    let watching = task.spawn(
+        tasks,
+        bytes 65536u64,
+        ScriptedWatch(door: lash.gateway.copy_door(d), out: out, clock: clock),
+        scripted_downs,
+    )
     scripted_controls(input, out, data, d, clock, random, tasks, net)
     let _ = task.cancel_join(take watching)
     lash.gateway_http.halt(take served)

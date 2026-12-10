@@ -30,7 +30,9 @@ fn tail_and_history(net: Net, clock: Clock, port: u16, me: Bytes, again: bool) -
     if !same_rows(rows, tail) {
         return 3u64
     }
-    let format: std.json.Format[lash.gateway_http.Page] = result.unwrap(std.json.interop())
+    let format: std.json.Format[
+        lash.gateway_http.Page,
+    ] = result.unwrap(std.json.interop(IgnoreUnknown))
     let mut before = last - 1u64
     let mut pages = 0u64
     while before > 1u64 {
@@ -65,8 +67,18 @@ fn tail_and_history(net: Net, clock: Clock, port: u16, me: Bytes, again: bool) -
     if !same_rows(rows, tool_finished_rows(again)) {
         return 9u64
     }
-    let (refused, _) = http(net, clock, port, "GET", "/sessions/0/history?before=4&lines=0",
-        person(me), list.new())
+    let (
+        refused,
+        _,
+    ) = http(
+        net,
+        clock,
+        port,
+        "GET",
+        "/sessions/0/history?before=4&lines=0",
+        person(me),
+        list.new(),
+    )
     if refused != 400u16 {
         return 10u64
     }

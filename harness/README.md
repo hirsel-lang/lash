@@ -321,7 +321,7 @@ and the front and workers can be configured without it.
 
 The Hub keeps its agent, source rows and proposals in its own store. After
 selecting a filed proposal, it calls `lash.release.publish_step` with its open
-`Places` grant, the child's key, the Runner entries it calls on that child and
+`Places` grant, the child's key and expected PlaceKey, the Runner entries it calls on that child and
 the fates it chooses for held runs. It must include the workspace lockfile in
 the proposed source. The class's approved grants and package roots govern
 admission.
@@ -522,7 +522,7 @@ M1 runs over `std.sim.fs` with a 64 KiB port room. A first life that neither end
 A Hub uses `ensure_class_session` with its approved `Places` grant, an
 authenticated tenant key, a session key, and the initial model, tool narrowing
 and reader. `list_class_sessions` narrows the grant to one tenant.
-`remove_class_session` follows the class's retirement policy. The child reads
+`remove_class_session` takes the PlaceKey returned by ensure or list, so a delayed retry can retire only that birth of the session. The child reads
 its own launcher-issued grant with `class_session` and passes the result to
 `start_class_session` in its initialization transaction. Repeating startup
 keeps the existing session and reader policy.

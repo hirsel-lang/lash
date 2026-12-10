@@ -1,0 +1,22 @@
+name: Install the signed Lash toolchain
+description: Verify the launcher and install the exact Hirsel release used by Lash CI.
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      env:
+        HIRSEL_HOME: ${{ runner.temp }}/hirsel-home
+        RELEASE: 0.5.1-canary.20261210093147.g1a6f985
+        LAUNCHER_SHA256: 36255e392446c99115121d2813b2c7b4b97f5f18b65cf11f276decb869d9a5fe
+      run: |
+        set -euo pipefail
+        launcher="$RUNNER_TEMP/hirsel-launcher"
+        curl -q --proto '=https' --proto-redir '=https' -fsSL \
+          https://github.com/hirsel-lang/hirsel/releases/download/v0.5.0-pre/hirsel-launcher-x86_64-unknown-linux-gnu -o "$launcher"
+        printf '%s  %s\n' "$LAUNCHER_SHA256" "$launcher" | sha256sum --check
+        chmod 700 "$launcher"
+        record=$("$launcher" toolchain setup resolve --json --version "$RELEASE" --checkout-root "$GITHUB_WORKSPACE" | jq -er '.result.record_sha256')
+        root=$("$launcher" toolchain setup install --json --record "$record" --verify signature | jq -er '.result.root')
+        test -x "$root/hirsel"
+        printf '%s\n' "$root" >> "$GITHUB_PATH"
+        printf 'HIRSEL_HOME=%s\n' "$root" >> "$GITHUB_ENV"

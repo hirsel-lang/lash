@@ -75,8 +75,11 @@ fn ask_service(to: Client[Client[()]]) -> Result[(), lash.Fault] waits {
 
 // The script: once a tool has answered, end with "done"; before that, call the tool the
 // user's message names ("bump it", "tally it", "delegate it").
-fn scripted_model(g: Grants, take r: lash.Request, mut sink: Option[lash.preview.Source]) -> Result[
-    lash.Answer, lash.ModelFault] waits {
+fn scripted_model(
+    g: Grants,
+    take r: lash.Request,
+    mut sink: Option[lash.preview.Source],
+) -> Result[lash.Answer, lash.ModelFault] waits {
     if g.s.chunks > 0u64 {
         return streaming_model(g, take r, mut sink)
     }
@@ -104,8 +107,11 @@ fn preview_answer() -> lash.Answer {
     lash.Answer(text: take text, calls: list.new(), stop: "end", usage: usage())
 }
 
-fn streaming_model(g: Grants, take r: lash.Request, mut sink: Option[lash.preview.Source]) ->
-    Result[lash.Answer, lash.ModelFault] waits {
+fn streaming_model(
+    g: Grants,
+    take r: lash.Request,
+    mut sink: Option[lash.preview.Source],
+) -> Result[lash.Answer, lash.ModelFault] waits {
     let answer = preview_answer()
     let width = 10000u64 / g.s.chunks
     ask_service(g.s.model) ?=> |_| Rejected("scripted model unavailable")
@@ -137,12 +143,21 @@ fn tally(g: Grants, take args: Bytes) -> Result[Bytes, lash.Fault] waits {
 
 fn child_spec(tasks: Tasks, clock: Clock, random: Random, net: Net) -> lash.gateway.Child {
     let views: std.codec.Codec[lash.View] = std.codec.of()
-    lash.gateway.Child(submit: runner.client.transact_entry(code.describe(submit_entry)),
-        shown: runner.client.query_as_entry(code.describe(lash.window),
-        result.unwrap(lash.window_slots())),
+    lash.gateway.Child(
+        submit: runner.client.transact_entry(code.describe(submit_entry)),
+        shown: runner.client.query_as_entry(
+            code.describe(lash.window),
+            result.unwrap(lash.window_slots()),
+        ),
         keys: result.unwrap(runner.client.entry_keys(code.describe(place))),
-        socket: clone(wire().socket), authority: string.into_bytes("localhost"), tasks: tasks,
-        clock: clock, random: random, net: net, within_ms: WITHIN_MS)
+        socket: clone(wire().socket),
+        authority: string.into_bytes("localhost"),
+        tasks: tasks,
+        clock: clock,
+        random: random,
+        net: net,
+        within_ms: WITHIN_MS,
+    )
 }
 
 type ChildAsk: cross {
@@ -159,8 +174,13 @@ type ChildRelay: send {
 fn relay_child(take job: ChildRelay) -> () waits {
     while let Ok(take ask) = conn.receive(job.inbox) {
         let ChildAsk(key: take key, to: take to) = take ask
-        let answer = lash.gateway.ask(job.door, take key, Fresh("scripted", All), job.child,
-            "tally it")
+        let answer = lash.gateway.ask(
+            job.door,
+            take key,
+            Fresh("scripted", All),
+            job.child,
+            "tally it",
+        )
         let _ = conn.send(to, take answer)
     }
 }
@@ -175,8 +195,13 @@ fn delegate(g: Grants, take args: Bytes) -> Result[Bytes, lash.Fault] waits {
     let Some(subagents) = view g.s.subagents else {
         return Error(Unavailable)
     }
-    let (reply, waiting): (Client[Result[Bytes, lash.Fault]], Inbox[Result[Bytes, lash.Fault]]) =
-        conn.new(1u64, bytes 16384u64) ?=> |_| Unavailable
+    let (
+        reply,
+        waiting,
+    ): (
+        Client[Result[Bytes, lash.Fault]],
+        Inbox[Result[Bytes, lash.Fault]],
+    ) = conn.new(1u64, bytes 16384u64) ?=> |_| Unavailable
     let _ = conn.send(subagents, ChildAsk(key: take key, to: take reply)) ?=> |_| Unavailable
     match conn.receive(waiting) {
         Ok(take answered) => take answered,
@@ -197,8 +222,10 @@ fn gated_agent() -> lash.Agent[Grants, ()] {
     let mut a = lash.agent("gated", "scripted", code.describe(scripted_model), ())
     list.push(mut a.tools, lash.outside("bump", "adds one", "{}", Once, code.describe(bump)))
     list.push(mut a.tools, lash.outside("tally", "counts one", "{}", Once, code.describe(tally)))
-    list.push(mut a.tools,
-        lash.outside("delegate", "asks a subagent", "{}", Once, code.describe(delegate)))
+    list.push(
+        mut a.tools,
+        lash.outside("delegate", "asks a subagent", "{}", Once, code.describe(delegate)),
+    )
     list.push(mut a.gates, lash.Gate(name: "hold", check: code.describe(hold_bump)))
     a
 }
@@ -207,14 +234,21 @@ fn wired() -> Result[lash.Wiring, lash.Refused] {
     lash.wiring(code.describe(advance), code.describe(effect))
 }
 
-fn advance(mut tx: store.Tx, h: lash.Handles, caller: store.Caller,
-    take wake: runner.park.ParkId) -> Result[(), lash.Refused] {
+fn advance(
+    mut tx: store.Tx,
+    h: lash.Handles,
+    caller: store.Caller,
+    take wake: runner.park.ParkId,
+) -> Result[(), lash.Refused] {
     let w = wired()?
     lash.advance_park(mut tx, h, gated_agent(), w, take wake)
 }
 
-fn effect(g: Grants, caller: store.Caller, take key: lash.EffectKey) -> Result[lash.Worked,
-    Capacity] waits {
+fn effect(
+    g: Grants,
+    caller: store.Caller,
+    take key: lash.EffectKey,
+) -> Result[lash.Worked, Capacity] waits {
     let target = match g.s.preview {
         Some(p) => Some(lash.preview.producer_target(p, g.s.name, g.s.clock)),
         None => None,
@@ -225,61 +259,109 @@ fn effect(g: Grants, caller: store.Caller, take key: lash.EffectKey) -> Result[l
     lash.effect(ctx, g.handles, g, take key, gated_agent(), code.describe(settle), take target)
 }
 
-fn settle(mut tx: store.Tx, h: lash.Handles, a: runner.triggers.Attempt, take m: lash.Settle) ->
-    Result[lash.Filed, store.Error] {
+fn settle(
+    mut tx: store.Tx,
+    h: lash.Handles,
+    a: runner.triggers.Attempt,
+    take m: lash.Settle,
+) -> Result[lash.Filed, store.Error] {
     let Ok(w) = wired() else {
         return Error(Missing("harness: wiring"))
     }
     lash.settle(mut tx, h, gated_agent(), w, a, take m)
 }
 
-fn submit_entry(mut tx: store.Tx, h: lash.Handles, caller: store.Caller, take m: lash.Submit) ->
-    Result[lash.Disposition, lash.Refused] {
+fn submit_entry(
+    mut tx: store.Tx,
+    h: lash.Handles,
+    caller: store.Caller,
+    take m: lash.Submit,
+) -> Result[lash.Disposition, lash.Refused] {
     let w = wired()?
     lash.submit(mut tx, h, gated_agent(), w, caller, NextTurn, take m)
 }
 
-fn decide_entry(mut tx: store.Tx, h: lash.Handles, caller: store.Caller, take d: lash.Decision) ->
-    Result[lash.Ruling, lash.Refused] {
+fn decide_entry(
+    mut tx: store.Tx,
+    h: lash.Handles,
+    caller: store.Caller,
+    take d: lash.Decision,
+) -> Result[lash.Ruling, lash.Refused] {
     let w = wired()?
     lash.decide(mut tx, h, gated_agent(), w, caller, take d)
 }
 
-fn revoke_reader(mut tx: store.Tx, h: lash.Handles, caller: store.Caller, take unused: ()) ->
-    Result[(), lash.Refused] {
+fn revoke_reader(
+    mut tx: store.Tx,
+    h: lash.Handles,
+    caller: store.Caller,
+    take unused: (),
+) -> Result[(), lash.Refused] {
     lash.set_reader(mut tx, h, caller, false)
 }
 
 fn place(mut r: runner.Registry[Grants, lash.Handles]) -> Result[(), runner.RegisterError] {
-    lash.register_standard(mut r, code.describe(advance), code.describe(effect),
-        code.describe(settle), lash.select_handles, BYTES, EFFECT_BYTES)?
+    lash.register_standard(
+        mut r,
+        code.describe(advance),
+        code.describe(effect),
+        code.describe(settle),
+        lash.select_handles,
+        BYTES,
+        EFFECT_BYTES,
+    )?
     runner.transact_recovered(mut r, code.describe(submit_entry), BYTES, runner.DEFAULT_STEPS)?
     runner.transact_recovered(mut r, code.describe(decide_entry), BYTES, runner.DEFAULT_STEPS)?
     runner.transact_recovered(mut r, code.describe(revoke_reader), BYTES, runner.DEFAULT_STEPS)?
     lash.pending_waits_entry(mut r, BYTES, runner.DEFAULT_STEPS)?
     let windows: std.codec.Codec[lash.View] = std.codec.of()
-    runner.query_as(mut r, code.describe(lash.window), lash.window_slots()?, BYTES,
-        runner.DEFAULT_STEPS)?
-    runner.query_as(mut r, code.describe(lash.history_cuts), lash.cut_slots()?, BYTES,
-        runner.DEFAULT_STEPS)
+    runner.query_as(
+        mut r,
+        code.describe(lash.window),
+        lash.window_slots()?,
+        BYTES,
+        runner.DEFAULT_STEPS,
+    )?
+    runner.query_as(
+        mut r,
+        code.describe(lash.history_cuts),
+        lash.cut_slots()?,
+        BYTES,
+        runner.DEFAULT_STEPS,
+    )
 }
 
 fn services_of(s: Services, take name: String) -> Services {
-    Services(model: conn.client(s.model), tallies: conn.client(s.tallies),
+    Services(
+        model: conn.client(s.model),
+        tallies: conn.client(s.tallies),
         subagents: match s.subagents {
-        Some(to) => Some(conn.client(to)),
-        None => None
-    }, name: take name, tasks: s.tasks, clock: s.clock, random: s.random, net: s.net,
+            Some(to) => Some(conn.client(to)),
+            None => None
+        },
+        name: take name,
+        tasks: s.tasks,
+        clock: s.clock,
+        random: s.random,
+        net: s.net,
         preview: match s.preview {
-        Some(p) => Some(lash.preview.copy_producer(p)),
-        None => None
-    }, chunks: s.chunks)
+            Some(p) => Some(lash.preview.copy_producer(p)),
+            None => None
+        },
+        chunks: s.chunks,
+    )
 }
 
-fn make_grants(s: Services, h: lash.Handles, ctx: runner.TriggerContext) -> Result[Grants,
-    Capacity] {
-    Ok(Grants(handles: clone(h), context: Some(runner.share_trigger_context(ctx)),
-        s: services_of(s, string.from(s.name))))
+fn make_grants(
+    s: Services,
+    h: lash.Handles,
+    ctx: runner.TriggerContext,
+) -> Result[Grants, Capacity] {
+    Ok(Grants(
+        handles: clone(h),
+        context: Some(runner.share_trigger_context(ctx)),
+        s: services_of(s, string.from(s.name)),
+    ))
 }
 
 fn bind_grants(s: Services, h: lash.Handles, _bind: ()) -> Result[Grants, Capacity] {
@@ -287,8 +369,10 @@ fn bind_grants(s: Services, h: lash.Handles, _bind: ()) -> Result[Grants, Capaci
 }
 
 // The ingress binding over this place's G (RUNNER-SPEC v2.70); it reads nothing from G.
-fn bound_caller(_g: Grants, credential: Bytes) -> Result[runner.BindAnswer[runner.BoundCaller],
-    runner.BindRefusal] {
+fn bound_caller(
+    _g: Grants,
+    credential: Bytes,
+) -> Result[runner.BindAnswer[runner.BoundCaller], runner.BindRefusal] {
     lash.gateway.local_caller((), credential)
 }
 
@@ -300,26 +384,61 @@ fn wire() -> runner.WireConfig {
 
 // The host replaces the backing, selection, idle time and wire session count with its own (§14.9). The binding maps
 // one credential to one Caller across connections, as a browser's login would.
-fn session_place(take supplied: platform.local.Supplied, s: Services) -> Result[runner.PlaceConfig[
-    Grants, lash.Handles, Services, ()], Capacity] {
+fn session_place(
+    take supplied: platform.local.Supplied,
+    s: Services,
+) -> Result[runner.PlaceConfig[Grants, lash.Handles, Services, ()], Capacity] {
     let w = result.unwrap(wired())
-    let config = runner.TriggerConfig(entries: lash.entries(w),
-        author: store.Caller(issuer: 0u8, subject: list.new()))
-    let config_grants: runner.Grants[Grants, lash.Handles, Services] = runner.Grants(attempt: Some(
-        runner.Mint(seed: services_of(s, string.from(supplied.name)), mint: make_grants,
-        mint_bytes: EFFECT_GRANT, mint_steps: runner.DEFAULT_STEPS)), call: None, claim: None,
-        bind: Some(runner.Mint(seed: services_of(s, string.from(supplied.name)), mint: bind_grants,
-        mint_bytes: EFFECT_GRANT, mint_steps: runner.DEFAULT_STEPS)))
-    Ok(runner.PlaceConfig(startup: None, backing: runner.memory_backing(),
-        sizes: store.default_settings(), selection: Reopen, place: code.describe(place),
-        n_place: PLACE_BYTES, schema: code.describe(lash.declare_tables), session: wire(),
-        max_sessions: 1u64, proxies: list.new(), publisher_bytes: Some(PLACE_BYTES),
-        listen: Network(std.net.localhost(0u16)), net: supplied.net, tasks: supplied.tasks,
-        clock: supplied.clock, random: supplied.random, telemetry: supplied.telemetry,
+    let config = runner.TriggerConfig(
+        entries: lash.entries(w),
+        author: store.Caller(issuer: 0u8, subject: list.new()),
+    )
+    let config_grants: runner.Grants[
+        Grants,
+        lash.Handles,
+        Services,
+    ] = runner.Grants(
+        attempt: Some(runner.Mint(
+            seed: services_of(s, string.from(supplied.name)),
+            mint: make_grants,
+            mint_bytes: EFFECT_GRANT,
+            mint_steps: runner.DEFAULT_STEPS,
+        )),
+        call: None,
+        claim: None,
+        bind: Some(runner.Mint(
+            seed: services_of(s, string.from(supplied.name)),
+            mint: bind_grants,
+            mint_bytes: EFFECT_GRANT,
+            mint_steps: runner.DEFAULT_STEPS,
+        )),
+    )
+    Ok(runner.PlaceConfig(
+        startup: None,
+        backing: runner.memory_backing(),
+        sizes: store.default_settings(),
+        selection: Reopen,
+        place: code.describe(place),
+        n_place: PLACE_BYTES,
+        schema: code.describe(lash.declare_tables),
+        session: wire(),
+        max_sessions: 1u64,
+        proxies: list.new(),
+        publisher_bytes: Some(PLACE_BYTES),
+        listen: Network(std.net.localhost(0u16)),
+        net: supplied.net,
+        tasks: supplied.tasks,
+        clock: supplied.clock,
+        random: supplied.random,
+        telemetry: supplied.telemetry,
         stop: runner.Stop(lag_ms: 0u64, grace_ms: 200u64),
         wire: Some(runner.wire(code.describe(bound_caller), 4096u64, 65536u64)),
-        grants: Some(take config_grants), triggers: Some(take config), idle: Some(IDLE_MS),
-        http: None, members: None))
+        grants: Some(take config_grants),
+        triggers: Some(take config),
+        idle: Some(IDLE_MS),
+        http: None,
+        members: None,
+    ))
 }
 
 fn copy_services(s: Services) -> Services {
@@ -339,10 +458,18 @@ fn bytes_of[A: codec](a: A) -> Bytes {
 }
 
 // Routes to a session (waking it), makes one wire call and lets go of the session.
-fn call_routed[A: codec, R: codec](door: lash.gateway.Door, id: u64, credential: Bytes,
-    resume: Option[runner.wire_client.Resume], e: runner.fixture.Callee[A, R], take a: A,
-    tasks: Tasks, clock: Clock, random: Random, net: Net) -> Result[(R, runner.wire_client.Resume),
-    u64] waits {
+fn call_routed[A: codec, R: codec](
+    door: lash.gateway.Door,
+    id: u64,
+    credential: Bytes,
+    resume: Option[runner.wire_client.Resume],
+    e: runner.fixture.Callee[A, R],
+    take a: A,
+    tasks: Tasks,
+    clock: Clock,
+    random: Random,
+    net: Net,
+) -> Result[(R, runner.wire_client.Resume), u64] waits {
     let lease = match lash.gateway.route(door, id) {
         Ok(take l) => take l,
         Error(Place(_)) => return Error(101u64),
@@ -354,9 +481,19 @@ fn call_routed[A: codec, R: codec](door: lash.gateway.Door, id: u64, credential:
     let Ok(keys) = runner.fixture.entry_keys(code.describe(place)) else {
         return Error(103u64)
     }
-    let Ok(take c) = runner.fixture.client_dial(tasks, runner.client.worker_cost(SocketWorkers),
-        dialer, clock, random, keys, clone(wire().socket),
-        Some(lash.gateway.bearer_token(credential)), resume) else {
+    let Ok(
+        take c,
+    ) = runner.fixture.client_dial(
+        tasks,
+        runner.client.worker_cost(SocketWorkers),
+        dialer,
+        clock,
+        random,
+        keys,
+        clone(wire().socket),
+        Some(lash.gateway.bearer_token(credential)),
+        resume,
+    ) else {
         return Error(104u64)
     }
     let mut client = take c
@@ -373,17 +510,51 @@ fn call_routed[A: codec, R: codec](door: lash.gateway.Door, id: u64, credential:
     }
 }
 
-// Waits for the session's place to stop by itself.
-fn stopped(changes: Receiver[platform.local.Change]) -> bool waits {
-    while let Ok(c) = channel.receive(changes) {
-        if let Down(u) = c {
-            return match u.ended {
-                Ok(Stopped(_)) => true,
-                _ => false
+fn captured_wake(catalog: Dir, clock: Clock, id: u64) -> platform.WakeRow waits {
+    let opening = result.unwrap(store.read_only_opening(catalog))
+    let reading = result.unwrap(store.open_read_only(catalog, clock, opening))
+    let wake: store.Table[
+        String,
+        platform.WakeRow,
+    ] = result
+        .unwrap(store.read_only_table(
+        reading,
+        "platform.wake",
+        std.codec.key_string(),
+        std.codec.of(),
+    ))
+    option.unwrap(result.unwrap(store.read_only_get(reading, wake, platform.local.name_of(id))))
+}
+
+// AwaitDown also counts forced stops. Only a clean end writes Clean, and that
+// commit can become visible after the count without another child stopping.
+fn stopped(
+    door: lash.gateway.Door,
+    root: Dir,
+    clock: Clock,
+    id: u64,
+    after: u64,
+    exact: bool,
+) -> bool waits {
+    let Ok(count) = lash.gateway.await_down(door, id, after) else {
+        return false
+    }
+    if exact && count != after + 1u64 {
+        return false
+    }
+    let catalog = result.unwrap(std.dir.narrow(root, "host"))
+    loop {
+        let row = captured_wake(catalog, clock, id)
+        if exact && row.gen > count {
+            return false
+        }
+        if let Clean(_) = row.wake {
+            if row.gen >= count {
+                return true
             }
         }
+        std.clock.sleep_ns(clock, 10000000u64)
     }
-    false
 }
 
 fn transcript_of(dir: Dir, clock: Clock, random: Random, tasks: Tasks) -> List[Bytes] waits {
@@ -391,10 +562,9 @@ fn transcript_of(dir: Dir, clock: Clock, random: Random, tasks: Tasks) -> List[B
     let h = result.unwrap(store.bind_declaration(mut db, Open, lash.declare_tables))
     let snap = store.snapshot(db)
     let mut out: List[Bytes] = list.new()
-    if let Ok(Some(s)) = store.get(result.unwrap(store.reader(db, 0u64)), snap, h.session, 0u64) {
+    if let Ok(Some(s)) = store.get(result.unwrap(store.reader(db)), snap, h.session, 0u64) {
         for p in 0u64 .. s.next_pos {
-            if let Ok(Some(e)) = store.get(result.unwrap(store.reader(db, 0u64)), snap, h.entries,
-                p) {
+            if let Ok(Some(e)) = store.get(result.unwrap(store.reader(db)), snap, h.entries, p) {
                 list.push(mut out, bytes_of(e))
             }
         }
@@ -411,18 +581,32 @@ fn expected_log() -> List[Bytes] {
 
 fn log_of(take tool: String, take outcome: lash.Outcome) -> List[Bytes] {
     let mut defs: List[lash.ToolDef] = list.new()
-    list.push(mut defs,
-        lash.ToolDef(name: "bump", about: "adds one", input: "{}", rev: 1u64, catalog: None))
-    list.push(mut defs,
-        lash.ToolDef(name: "tally", about: "counts one", input: "{}", rev: 1u64, catalog: None))
-    list.push(mut defs, lash.ToolDef(name: "delegate", about: "asks a subagent", input: "{}",
-        rev: 1u64, catalog: None))
+    list.push(
+        mut defs,
+        lash.ToolDef(name: "bump", about: "adds one", input: "{}", rev: 1u64, catalog: None),
+    )
+    list.push(
+        mut defs,
+        lash.ToolDef(name: "tally", about: "counts one", input: "{}", rev: 1u64, catalog: None),
+    )
+    list.push(
+        mut defs,
+        lash.ToolDef(
+            name: "delegate",
+            about: "asks a subagent",
+            input: "{}",
+            rev: 1u64,
+            catalog: None,
+        ),
+    )
     let mut said = string.from(tool)
     string.push(mut said, " it")
     let mut entries_want: List[lash.Entry] = list.new()
     list.push(mut entries_want, User(take said))
-    list.push(mut entries_want,
-        System(lash.Patch(baseline: true, changes: list.new(), tools: Some(take defs))))
+    list.push(
+        mut entries_want,
+        System(lash.Patch(baseline: true, changes: list.new(), tools: Some(take defs))),
+    )
     list.push(mut entries_want, Assistant(asking(take tool)))
     list.push(mut entries_want, ToolResult("c1", clone(outcome), lash.worded(outcome)))
     list.push(mut entries_want, Assistant(finished()))
@@ -438,25 +622,54 @@ fn log_of(take tool: String, take outcome: lash.Outcome) -> List[Bytes] {
 // read while it was unloaded is unchanged, and the run finishes it exactly as the script
 // says. Oracle: the hand-derived log; the first three entries are the log at unload.
 // The answer is the first check that failed, or 0.
-pub fn law_wake_resumes_transcript(parent: Dir, clock: Clock, random: Random, tasks: Tasks,
-    net: Net, telemetry: Telemetry) -> u64 waits {
+pub fn law_wake_resumes_transcript(
+    parent: Dir,
+    clock: Clock,
+    random: Random,
+    tasks: Tasks,
+    net: Net,
+    telemetry: Telemetry,
+) -> u64 waits {
     let mut name = string.with_capacity(32u64)
     let root = result.unwrap(host.mkdtemp(parent, mut name))
-    let (asks, inbox): (Client[Client[()]], Inbox[Client[()]]) = result.unwrap(
-        conn.new(4u64, bytes 0u64))
+    let (
+        asks,
+        inbox,
+    ): (Client[Client[()]], Inbox[Client[()]]) = result.unwrap(conn.new(4u64, bytes 0u64))
     let modelling = task.spawn(tasks, bytes 1048576u64, take inbox, model_service)
-    let (tallies, _held): (Client[Client[()]], Inbox[Client[()]]) = result.unwrap(
-        conn.new(4u64, bytes 0u64))
-    let (watch, changes): (Sender[platform.local.Change], Receiver[platform.local.Change]) =
-        channel.new(64u64)
+    let (
+        tallies,
+        _held,
+    ): (Client[Client[()]], Inbox[Client[()]]) = result.unwrap(conn.new(4u64, bytes 0u64))
     let way: lash.gateway.Doorway = lash.gateway.doorway(lash.declare_tables)
     let door = lash.gateway.door_of(way)
-    let seed = Services(model: take asks, tallies: take tallies, subagents: None, name: "",
-        tasks: tasks, clock: clock, random: random, net: net, preview: None, chunks: 0u64)
-    let config = lash.gateway.GatewayConfig(root: root, options: runner.triggers.law_options(),
-        factory: session_factory(), max_sessions: 1u64, idle_ms: IDLE_MS, place_bytes: 67108864u64,
-        units: 1u64, tasks: tasks, clock: clock, random: random, net: net, telemetry: telemetry,
-        watch: Some(take watch), seed: take seed)
+    let seed = Services(
+        model: take asks,
+        tallies: take tallies,
+        subagents: None,
+        name: "",
+        tasks: tasks,
+        clock: clock,
+        random: random,
+        net: net,
+        preview: None,
+        chunks: 0u64,
+    )
+    let config = lash.gateway.GatewayConfig(
+        root: root,
+        options: runner.triggers.law_options(),
+        factory: session_factory(),
+        max_sessions: 1u64,
+        idle_ms: IDLE_MS,
+        place_bytes: 67108864u64,
+        units: 1u64,
+        tasks: tasks,
+        clock: clock,
+        random: random,
+        net: net,
+        telemetry: telemetry,
+        seed: take seed,
+    )
     let g = match lash.gateway.gateway(take way, take config) {
         Ok(take made) => take made,
         Error(_) => return 1u64
@@ -468,13 +681,23 @@ pub fn law_wake_resumes_transcript(parent: Dir, clock: Clock, random: Random, ta
     let submit = runner.fixture.transact_entry(code.describe(submit_entry))
     let credential = lash.gateway.local_credential(random)
     // The decision continues the submission's stream on a new connection after the unload.
-    let resume = match call_routed(door, id, credential, None, submit,
-        lash.Submit(client_key: "k1", text: "bump it"), tasks, clock, random, net) {
+    let resume = match call_routed(
+        door,
+        id,
+        credential,
+        None,
+        submit,
+        lash.Submit(client_key: "k1", text: "bump it"),
+        tasks,
+        clock,
+        random,
+        net,
+    ) {
         Ok((Ok(Placed(_)), take next)) => take next,
         Error(n) => return n,
         _ => return 3u64,
     }
-    if !stopped(changes) {
+    if !stopped(door, root, clock, id, 0u64, true) {
         return 4u64
     }
     let session_dir = result.unwrap(std.dir.narrow(root, "s0"))
@@ -491,13 +714,23 @@ pub fn law_wake_resumes_transcript(parent: Dir, clock: Clock, random: Random, ta
     let key = lash.approval_key("bump", 1u64, Inline(string.into_bytes("{}")))
     let decide = runner.fixture.transact_entry(code.describe(decide_entry))
     let d = lash.Decision(run: 0u64, round: 0u64, ordinal: 0u64, key: take key, allow: true)
-    match call_routed(door, id, credential, Some(resume), decide, take d, tasks, clock, random,
-        net) {
+    match call_routed(
+        door,
+        id,
+        credential,
+        Some(resume),
+        decide,
+        take d,
+        tasks,
+        clock,
+        random,
+        net,
+    ) {
         Ok((Ok(Approved), _)) => (),
         Ok(_) => return 7u64,
         Error(n) => return n + 100u64,
     }
-    if !stopped(changes) {
+    if !stopped(door, root, clock, id, 1u64, true) {
         return 8u64
     }
     let _ = lash.gateway.stop(take g)
@@ -516,8 +749,14 @@ pub fn law_wake_resumes_transcript(parent: Dir, clock: Clock, random: Random, ta
 }
 
 @test
-fn test_wake_resumes_transcript(parent: Dir, clock: Clock, random: Random, tasks: Tasks, net: Net,
-    telemetry: Telemetry) -> Result[(), u64] waits {
+fn test_wake_resumes_transcript(
+    parent: Dir,
+    clock: Clock,
+    random: Random,
+    tasks: Tasks,
+    net: Net,
+    telemetry: Telemetry,
+) -> Result[(), u64] waits {
     let bad = law_wake_resumes_transcript(parent, clock, random, tasks, net, telemetry)
     if bad == 0u64 {
         Ok(())
@@ -539,29 +778,13 @@ fn same(got: List[Bytes], want: List[Bytes]) -> bool {
     true
 }
 
-// Waits until both sessions' places have stopped by themselves.
-fn both_stopped(changes: Receiver[platform.local.Change]) -> bool waits {
-    let mut parent_done = false
-    let mut child_done = false
-    while let Ok(c) = channel.receive(changes) {
-        if let Down(u) = c {
-            if let Ok(Stopped(_)) = u.ended {
-                if u.name == "s0" {
-                    parent_done = true
-                } else if u.name == "s1" {
-                    child_done = true
-                }
-            }
-        }
-        if parent_done && child_done {
-            return true
-        }
-    }
-    false
-}
-
-fn unload_task(take job: (lash.gateway.Door, u64, Sender[Result[platform.local.Unloaded,
-    lash.gateway.Refused]])) -> () waits {
+fn unload_task(
+    take job: (
+        lash.gateway.Door,
+        u64,
+        Sender[Result[platform.local.Unloaded, lash.gateway.Refused]],
+    ),
+) -> () waits {
     let (door, id, reply) = take job
     let _ = channel.send(reply, lash.gateway.unload(door, id))
 }
@@ -573,30 +796,69 @@ fn unload_task(take job: (lash.gateway.Door, u64, Sender[Result[platform.local.U
 // the cut place, the cut call settles InDoubt, tally ran exactly once, there are exactly
 // two sessions, and both logs are as the script says. Oracle: the hand-derived logs and
 // the test's own count of tally runs. The answer is the first check that failed, or 0.
-pub fn law_subagent_once(parent: Dir, clock: Clock, random: Random, tasks: Tasks, net: Net,
-    telemetry: Telemetry, crash_child: bool) -> u64 waits {
+pub fn law_subagent_once(
+    parent: Dir,
+    clock: Clock,
+    random: Random,
+    tasks: Tasks,
+    net: Net,
+    telemetry: Telemetry,
+    crash_child: bool,
+) -> u64 waits {
     let mut name = string.with_capacity(32u64)
     let root = result.unwrap(host.mkdtemp(parent, mut name))
-    let (asks, inbox): (Client[Client[()]], Inbox[Client[()]]) = result.unwrap(
-        conn.new(4u64, bytes 0u64))
+    let (
+        asks,
+        inbox,
+    ): (Client[Client[()]], Inbox[Client[()]]) = result.unwrap(conn.new(4u64, bytes 0u64))
     let modelling = task.spawn(tasks, bytes 1048576u64, take inbox, model_service)
-    let (tallies, held): (Client[Client[()]], Inbox[Client[()]]) = result.unwrap(
-        conn.new(4u64, bytes 0u64))
-    let (watch, changes): (Sender[platform.local.Change], Receiver[platform.local.Change]) =
-        channel.new(256u64)
+    let (
+        tallies,
+        held,
+    ): (Client[Client[()]], Inbox[Client[()]]) = result.unwrap(conn.new(4u64, bytes 0u64))
     let way: lash.gateway.Doorway = lash.gateway.doorway(lash.declare_tables)
     let door = lash.gateway.door_of(way)
-    let (subagents, child_calls): (Client[ChildAsk], Inbox[ChildAsk]) = result.unwrap(
-        conn.new(4u64, bytes 16384u64))
-    let relay = task.spawn(tasks, bytes 8388608u64, ChildRelay(inbox: take child_calls,
-        door: lash.gateway.copy_door(door), child: child_spec(tasks, clock, random, net)),
-        relay_child)
-    let seed = Services(model: take asks, tallies: take tallies, subagents: Some(take subagents),
-        name: "", tasks: tasks, clock: clock, random: random, net: net, preview: None, chunks: 0u64)
-    let config = lash.gateway.GatewayConfig(root: root, options: runner.triggers.law_options(),
-        factory: session_factory(), max_sessions: 2u64, idle_ms: IDLE_MS, place_bytes: 134217728u64,
-        units: 1u64, tasks: tasks, clock: clock, random: random, net: net, telemetry: telemetry,
-        watch: Some(take watch), seed: take seed)
+    let (
+        subagents,
+        child_calls,
+    ): (Client[ChildAsk], Inbox[ChildAsk]) = result.unwrap(conn.new(4u64, bytes 16384u64))
+    let relay = task.spawn(
+        tasks,
+        bytes 8388608u64,
+        ChildRelay(
+            inbox: take child_calls,
+            door: lash.gateway.copy_door(door),
+            child: child_spec(tasks, clock, random, net),
+        ),
+        relay_child,
+    )
+    let seed = Services(
+        model: take asks,
+        tallies: take tallies,
+        subagents: Some(take subagents),
+        name: "",
+        tasks: tasks,
+        clock: clock,
+        random: random,
+        net: net,
+        preview: None,
+        chunks: 0u64,
+    )
+    let config = lash.gateway.GatewayConfig(
+        root: root,
+        options: runner.triggers.law_options(),
+        factory: session_factory(),
+        max_sessions: 2u64,
+        idle_ms: IDLE_MS,
+        place_bytes: 134217728u64,
+        units: 1u64,
+        tasks: tasks,
+        clock: clock,
+        random: random,
+        net: net,
+        telemetry: telemetry,
+        seed: take seed,
+    )
     let g = match lash.gateway.gateway(take way, take config) {
         Ok(take made) => take made,
         Error(_) => return 1u64
@@ -607,8 +869,18 @@ pub fn law_subagent_once(parent: Dir, clock: Clock, random: Random, tasks: Tasks
     }
     let submit = runner.fixture.transact_entry(code.describe(submit_entry))
     let credential = lash.gateway.local_credential(random)
-    match call_routed(door, id, credential, None, submit,
-        lash.Submit(client_key: "k1", text: "delegate it"), tasks, clock, random, net) {
+    match call_routed(
+        door,
+        id,
+        credential,
+        None,
+        submit,
+        lash.Submit(client_key: "k1", text: "delegate it"),
+        tasks,
+        clock,
+        random,
+        net,
+    ) {
         Ok((Ok(Placed(_)), _)) => (),
         Error(n) => return n,
         _ => return 3u64,
@@ -643,16 +915,35 @@ pub fn law_subagent_once(parent: Dir, clock: Clock, random: Random, tasks: Tasks
     let Ok(keys) = runner.fixture.entry_keys(code.describe(place)) else {
         return 16u64
     }
-    let Ok(take lingering) = runner.fixture.client_dial(tasks,
-        runner.client.worker_cost(SocketWorkers), dialer, clock, random, keys, clone(wire().socket),
-        Some(lash.gateway.bearer_token(lash.gateway.local_credential(random))), None) else {
+    let Ok(
+        take lingering,
+    ) = runner.fixture.client_dial(
+        tasks,
+        runner.client.worker_cost(SocketWorkers),
+        dialer,
+        clock,
+        random,
+        keys,
+        clone(wire().socket),
+        Some(lash.gateway.bearer_token(lash.gateway.local_credential(random))),
+        None,
+    ) else {
         return 17u64
     }
     let _ = take lease
-    let (unloaded, unload_answer): (Sender[Result[platform.local.Unloaded, lash.gateway.Refused]],
-        Receiver[Result[platform.local.Unloaded, lash.gateway.Refused]]) = channel.new(1u64)
-    let unloading = task.spawn(tasks, bytes 1048576u64, (lash.gateway.copy_door(door), cut,
-        take unloaded), unload_task)
+    let (
+        unloaded,
+        unload_answer,
+    ): (
+        Sender[Result[platform.local.Unloaded, lash.gateway.Refused]],
+        Receiver[Result[platform.local.Unloaded, lash.gateway.Refused]],
+    ) = channel.new(1u64)
+    let unloading = task.spawn(
+        tasks,
+        bytes 1048576u64,
+        (lash.gateway.copy_door(door), cut, take unloaded),
+        unload_task,
+    )
     let mut ended: Option[Result[platform.local.Unloaded, lash.gateway.Refused]] = None
     for i in 0u64 .. 50u64 {
         if let Ok(take got) = channel.try_receive(unload_answer) {
@@ -679,7 +970,30 @@ pub fn law_subagent_once(parent: Dir, clock: Clock, random: Random, tasks: Tasks
         Some(Error(_)) => return 7u64,
         None => return 63u64,
     }
-    if !both_stopped(changes) {
+    if !stopped(
+        door,
+        root,
+        clock,
+        id,
+        if crash_child {
+            0u64
+        } else {
+            1u64
+        },
+        false,
+    )
+        || !stopped(
+            door,
+            root,
+            clock,
+            child,
+            if crash_child {
+                1u64
+            } else {
+                0u64
+            },
+            false,
+        ) {
         return 8u64
     }
     let _ = lash.gateway.stop(take g)
@@ -693,16 +1007,22 @@ pub fn law_subagent_once(parent: Dir, clock: Clock, random: Random, tasks: Tasks
     }
     let parent_log = transcript_of(result.unwrap(std.dir.narrow(root, "s0")), clock, random, tasks)
     let child_log = transcript_of(result.unwrap(std.dir.narrow(root, "s1")), clock, random, tasks)
-    let parent_want = log_of("delegate", if crash_child {
-        Returned(Inline(string.into_bytes("done")))
-    } else {
-        InDoubt
-    })
-    let child_want = log_of("tally", if crash_child {
-        InDoubt
-    } else {
-        Returned(Inline(string.into_bytes("1")))
-    })
+    let parent_want = log_of(
+        "delegate",
+        if crash_child {
+            Returned(Inline(string.into_bytes("done")))
+        } else {
+            InDoubt
+        },
+    )
+    let child_want = log_of(
+        "tally",
+        if crash_child {
+            InDoubt
+        } else {
+            Returned(Inline(string.into_bytes("1")))
+        },
+    )
     result.unwrap(std.dir.remove_all(parent, name))
     if !same(parent_log, parent_want) {
         return 12u64
@@ -714,8 +1034,14 @@ pub fn law_subagent_once(parent: Dir, clock: Clock, random: Random, tasks: Tasks
 }
 
 @test
-fn test_subagent_once_child_crash(parent: Dir, clock: Clock, random: Random, tasks: Tasks, net: Net,
-    telemetry: Telemetry) -> Result[(), u64] waits {
+fn test_subagent_once_child_crash(
+    parent: Dir,
+    clock: Clock,
+    random: Random,
+    tasks: Tasks,
+    net: Net,
+    telemetry: Telemetry,
+) -> Result[(), u64] waits {
     let bad = law_subagent_once(parent, clock, random, tasks, net, telemetry, true)
     if bad == 0u64 {
         Ok(())
@@ -725,8 +1051,14 @@ fn test_subagent_once_child_crash(parent: Dir, clock: Clock, random: Random, tas
 }
 
 @test
-fn test_subagent_once_parent_crash(parent: Dir, clock: Clock, random: Random, tasks: Tasks,
-    net: Net, telemetry: Telemetry) -> Result[(), u64] waits {
+fn test_subagent_once_parent_crash(
+    parent: Dir,
+    clock: Clock,
+    random: Random,
+    tasks: Tasks,
+    net: Net,
+    telemetry: Telemetry,
+) -> Result[(), u64] waits {
     let bad = law_subagent_once(parent, clock, random, tasks, net, telemetry, false)
     if bad == 0u64 {
         Ok(())

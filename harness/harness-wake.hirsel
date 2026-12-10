@@ -1,7 +1,12 @@
 // Durable wake triggers carry only a ParkId. The application action lives in
 // the typed state table and may evolve independently of the trigger entry.
-fn arm_wake(mut tx: store.Tx, h: Handles, w: Wiring, wake: Wake, at: u64) -> Result[
-    runner.park.ParkId, Refused] {
+fn arm_wake(
+    mut tx: store.Tx,
+    h: Handles,
+    w: Wiring,
+    wake: Wake,
+    at: u64,
+) -> Result[runner.park.ParkId, Refused] {
     Ok(runner.park.until(mut tx, h.wakes, w.entries, w.advance, wake, at) ?=> |_| Storage)
 }
 
@@ -22,8 +27,13 @@ fn parked_id(phase: EffectPhase) -> Option[runner.park.ParkId] {
     }
 }
 
-pub fn advance_park[G: send, App: inert + send](mut tx: store.Tx, h: Handles, a: Agent[G, App],
-    w: Wiring, id: runner.park.ParkId) -> Result[(), Refused] {
+pub fn advance_park[G: send, App: inert + send](
+    mut tx: store.Tx,
+    h: Handles,
+    a: Agent[G, App],
+    w: Wiring,
+    id: runner.park.ParkId,
+) -> Result[(), Refused] {
     let Some(Due(take wake)) = kept(runner.park.take_wake(mut tx, h.wakes, id))? else {
         return Ok(())
     }

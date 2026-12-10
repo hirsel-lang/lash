@@ -45,20 +45,42 @@ pub fn declare_tables(mut d: store.Declare) -> Result[Tables, store.Error] {
 
 // The four Inside tools.
 pub fn add_tools[G: send, App: inert + send](mut a: lash.Agent[G, App]) {
-    list.push(mut a.tools, lash.inside("read_source", "Reads one source file of this lash.",
-        "{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\"}},\"required\":[\"path\"]}",
-        code.describe(read_source)))
-    list.push(mut a.tools, lash.inside("write_source",
-        "Writes one source file of this harness; empty text deletes it.",
-        "{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\"},\"text\":{\"type\":\"string\"}},\"required\":[\"path\",\"text\"]}",
-        code.describe(write_source)))
-    list.push(mut a.tools, lash.inside("list_source",
-        "Lists this harness's source files, one path per line.", "{\"type\":\"object\"}",
-        code.describe(list_source)))
-    list.push(mut a.tools, lash.inside("propose_release",
-        "Proposes the current source as this harness's next release; the result arrives when the host has decided.",
-        "{\"type\":\"object\",\"properties\":{\"summary\":{\"type\":\"string\"},\"package\":{\"type\":\"string\"},\"grants\":{\"type\":\"array\",\"items\":{\"type\":\"string\"}}},\"required\":[\"summary\"]}",
-        code.describe(propose_release)))
+    list.push(
+        mut a.tools,
+        lash.inside(
+            "read_source",
+            "Reads one source file of this lash.",
+            "{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\"}},\"required\":[\"path\"]}",
+            code.describe(read_source),
+        ),
+    )
+    list.push(
+        mut a.tools,
+        lash.inside(
+            "write_source",
+            "Writes one source file of this harness; empty text deletes it.",
+            "{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\"},\"text\":{\"type\":\"string\"}},\"required\":[\"path\",\"text\"]}",
+            code.describe(write_source),
+        ),
+    )
+    list.push(
+        mut a.tools,
+        lash.inside(
+            "list_source",
+            "Lists this harness's source files, one path per line.",
+            "{\"type\":\"object\"}",
+            code.describe(list_source),
+        ),
+    )
+    list.push(
+        mut a.tools,
+        lash.inside(
+            "propose_release",
+            "Proposes the current source as this harness's next release; the result arrives when the host has decided.",
+            "{\"type\":\"object\",\"properties\":{\"summary\":{\"type\":\"string\"},\"package\":{\"type\":\"string\"},\"grants\":{\"type\":\"array\",\"items\":{\"type\":\"string\"}}},\"required\":[\"summary\"]}",
+            code.describe(propose_release),
+        ),
+    )
 }
 
 fn arguments(args: Bytes) -> Result[mcp.rpc.Fields, lash.Fault] {
@@ -109,8 +131,12 @@ fn path_arg(args: Bytes) -> Result[String, lash.Fault] {
     Ok(path)
 }
 
-fn read_source[App: inert + send](mut tx: store.Tx, h: lash.Handles, app: App, inv: lash.Invoke) ->
-    Result[lash.Reply, lash.Fault] {
+fn read_source[App: inert + send](
+    mut tx: store.Tx,
+    h: lash.Handles,
+    app: App,
+    inv: lash.Invoke,
+) -> Result[lash.Reply, lash.Fault] {
     let t = view h.source
     let path = path_arg(inv.args)?
     match store.fetch(tx, t.files, path) {
@@ -120,8 +146,12 @@ fn read_source[App: inert + send](mut tx: store.Tx, h: lash.Handles, app: App, i
     }
 }
 
-fn write_source[App: inert + send](mut tx: store.Tx, h: lash.Handles, app: App, inv: lash.Invoke) ->
-    Result[lash.Reply, lash.Fault] {
+fn write_source[App: inert + send](
+    mut tx: store.Tx,
+    h: lash.Handles,
+    app: App,
+    inv: lash.Invoke,
+) -> Result[lash.Reply, lash.Fault] {
     let t = view h.source
     let path = path_arg(inv.args)?
     let text = arg(inv.args, "text")?
@@ -139,8 +169,12 @@ fn write_source[App: inert + send](mut tx: store.Tx, h: lash.Handles, app: App, 
     }
 }
 
-fn list_source[App: inert + send](mut tx: store.Tx, h: lash.Handles, app: App, inv: lash.Invoke) ->
-    Result[lash.Reply, lash.Fault] {
+fn list_source[App: inert + send](
+    mut tx: store.Tx,
+    h: lash.Handles,
+    app: App,
+    inv: lash.Invoke,
+) -> Result[lash.Reply, lash.Fault] {
     let t = view h.source
     let Ok(take cursor) = store.range(tx, t.files, Unbounded, Unbounded) else {
         return Error(Unavailable)
@@ -199,8 +233,12 @@ fn call_id(key: lash.EffectKey) -> Bytes {
 }
 
 // Files the current tree as a proposal and parks the call until the host settles it.
-fn propose_release[App: inert + send](mut tx: store.Tx, h: lash.Handles, app: App,
-    inv: lash.Invoke) -> Result[lash.Reply, lash.Fault] {
+fn propose_release[App: inert + send](
+    mut tx: store.Tx,
+    h: lash.Handles,
+    app: App,
+    inv: lash.Invoke,
+) -> Result[lash.Reply, lash.Fault] {
     let t = view h.source
     let fields = arguments(inv.args)?
     for (key, _) in fields {
@@ -222,8 +260,13 @@ fn propose_release[App: inert + send](mut tx: store.Tx, h: lash.Handles, app: Ap
     if n == 0u64 {
         return Error(Refused("there is no source to propose"))
     }
-    let p = Proposal(call: clone(inv.key), tree: take tree, summary: take summary,
-        build: take build, state: Filed)
+    let p = Proposal(
+        call: clone(inv.key),
+        tree: take tree,
+        summary: take summary,
+        build: take build,
+        state: Filed,
+    )
     match store.put(mut tx, t.proposals, call_id(inv.key), p) {
         Ok(_) => Ok(Later),
         Error(_) => Error(Unavailable),
@@ -231,8 +274,11 @@ fn propose_release[App: inert + send](mut tx: store.Tx, h: lash.Handles, app: Ap
 }
 
 // The host's read: every filed proposal, by its ID.
-pub fn pending(read_handle: store.Reader, snap: store.Snapshot, t: Tables) -> Result[List[(Bytes,
-    Proposal)], store.Error] waits {
+pub fn pending(
+    read_handle: store.Reader,
+    snap: store.Snapshot,
+    t: Tables,
+) -> Result[List[(Bytes, Proposal)], store.Error] waits {
     let mut rows = store.scan(read_handle, snap, t.proposals, Unbounded, Unbounded)?
     let mut out: List[(Bytes, Proposal)] = list.new()
     while let Some((take id, take p)) = store.next(read_handle, mut rows)? {
@@ -245,15 +291,21 @@ pub fn pending(read_handle: store.Reader, snap: store.Snapshot, t: Tables) -> Re
 
 // The source a proposal names, in path order, or None when the tree has changed since it
 // was filed: the host never publishes source the proposal did not name.
-pub fn source(read_handle: store.Reader, snap: store.Snapshot, t: Tables, tree: Bytes) -> Result[
-    Option[List[places.TreeFile]], store.Error] waits {
+pub fn source(
+    read_handle: store.Reader,
+    snap: store.Snapshot,
+    t: Tables,
+    tree: Bytes,
+) -> Result[Option[List[places.TreeFile]], store.Error] waits {
     let mut rows = store.scan(read_handle, snap, t.files, Unbounded, Unbounded)?
     let mut hash = std.sha256.start()
     let mut files: List[places.TreeFile] = list.new()
     while let Some((take path, take text)) = store.next(read_handle, mut rows)? {
         hash_file(mut hash, path, text)
-        list.push(mut files,
-            places.TreeFile(path: take path, content: string.into_bytes(take text)))
+        list.push(
+            mut files,
+            places.TreeFile(path: take path, content: string.into_bytes(take text)),
+        )
     }
     if tree_hash(take hash) != tree {
         return Ok(None)
@@ -282,8 +334,12 @@ pub fn proposal_slots() -> Result[runner.Slots[lash.Handles], runner.RegisterErr
     runner.table_slot("proposals", code.describe(proposal_table))
 }
 
-pub fn dev_proposals(tx: store.Tx, h: lash.Handles, caller: store.Caller, take unused: ()) ->
-    Result[runner.Answer[()], Capacity] {
+pub fn dev_proposals(
+    tx: store.Tx,
+    h: lash.Handles,
+    caller: store.Caller,
+    take unused: (),
+) -> Result[runner.Answer[()], Capacity] {
     let shape = view h.source.proposals
     if lash.reader_allowed(tx, h, caller)? {
         return runner.table_answer("proposals", shape, Unbounded, Unbounded)
@@ -291,9 +347,14 @@ pub fn dev_proposals(tx: store.Tx, h: lash.Handles, caller: store.Caller, take u
     runner.table_answer("proposals", shape, Included(list.new()), Excluded(list.new()))
 }
 
-pub fn dev_settle[G: send, App: inert + send](mut tx: store.Tx, h: lash.Handles,
-    caller: store.Caller, a: lash.Agent[G, App], w: lash.Wiring, take ask: DevSettlement) -> Result[
-    lash.Filed, lash.Refused] {
+pub fn dev_settle[G: send, App: inert + send](
+    mut tx: store.Tx,
+    h: lash.Handles,
+    caller: store.Caller,
+    a: lash.Agent[G, App],
+    w: lash.Wiring,
+    take ask: DevSettlement,
+) -> Result[lash.Filed, lash.Refused] {
     if !(lash.reader_allowed(tx, h, caller) ?=> |_| Storage) {
         return Error(NotAllowed)
     }
@@ -308,9 +369,15 @@ pub fn dev_settle[G: send, App: inert + send](mut tx: store.Tx, h: lash.Handles,
 // The Hub's decision on proposal `id`, given to its parked call. A proposal already settled, or
 // unknown, is Ignored; the proposal row records the decision even when the call has since
 // timed out.
-pub fn settle[G: send, App: inert + send](mut tx: store.Tx, h: lash.Handles, t: Tables,
-    a: lash.Agent[G, App], w: lash.Wiring, id: Bytes, take decided: State) -> Result[lash.Filed,
-    lash.Refused] {
+pub fn settle[G: send, App: inert + send](
+    mut tx: store.Tx,
+    h: lash.Handles,
+    t: Tables,
+    a: lash.Agent[G, App],
+    w: lash.Wiring,
+    id: Bytes,
+    take decided: State,
+) -> Result[lash.Filed, lash.Refused] {
     let Ok(found) = store.fetch(tx, t.proposals, id) else {
         return Error(Storage)
     }
@@ -338,6 +405,7 @@ pub fn settle[G: send, App: inert + send](mut tx: store.Tx, h: lash.Handles, t: 
 pub type Child: send {
     class: places.Places,
     key: Bytes,
+    expected: places.PlaceKey,
     required: List[platform.launcher.RequiredEntry]
 }
 
@@ -347,12 +415,18 @@ pub type Progress: send = Idle | Outstanding(Pending) | Decided(State)
 
 pub type PublishError: send = Store(store.Error) | Settlement(lash.Refused) | NotCommitted
 
-fn entry_contracts(description: runner.Describe, required: List[platform.launcher.RequiredEntry]) ->
-    bool {
+fn entry_contracts(
+    description: runner.Describe,
+    required: List[platform.launcher.RequiredEntry],
+) -> bool {
     let mut contracts: Map[Bytes, runner.Kind] = map.new()
     for entry in description.exported {
-        let key = runner.entry_key(entry.described.identity, entry.args_fp, entry.result_fp,
-            entry.described.recovery)
+        let key = runner.entry_key(
+            entry.described.identity,
+            entry.args_fp,
+            entry.result_fp,
+            entry.described.recovery,
+        )
         map.insert(mut contracts, take key, entry.described.kind)
     }
     for entry in required {
@@ -387,10 +461,17 @@ fn publish_refusal(take why: places.PublishRefused) -> Progress {
     }
 }
 
-fn publish_tree(build: Build, take files: List[places.TreeFile], child: Child,
-    fates: places.Fates) -> Progress waits {
-    let tree = places.Tree(package: string.from(build.package), grants: clone(build.grants),
-        files: take files)
+fn publish_tree(
+    build: Build,
+    take files: List[places.TreeFile],
+    child: Child,
+    fates: places.Fates,
+) -> Progress waits {
+    let tree = places.Tree(
+        package: string.from(build.package),
+        grants: clone(build.grants),
+        files: take files,
+    )
     let publication = match places.publish(child.class, tree) {
         Ok(take published) => take published,
         Error(take why) => return publish_refusal(take why),
@@ -401,7 +482,12 @@ fn publish_tree(build: Build, take files: List[places.TreeFile], child: Child,
     if !entry_contracts(description, child.required) {
         return Decided(Rejected("the published template changes a required Runner entry"))
     }
-    match places.upgrade(places.on(child.class, publication.template), child.key, fates) {
+    match places.upgrade(
+        places.on(child.class, publication.template),
+        child.key,
+        child.expected,
+        fates,
+    ) {
         Ok(_) => {
             let mut text = string.from("child on image ")
             std.hex.encode(mut text, description.digest)
@@ -417,11 +503,17 @@ fn publish_tree(build: Build, take files: List[places.TreeFile], child: Child,
 // Drive a selected proposal from the Hub's own store. Serialize attempts for
 // each child. On Unsettled the Hub can supply fates on its next call or reject
 // the proposal. Other outstanding calls can repeat the publication and move.
-pub fn publish_step[G: send, App: inert + send](mut db: store.Db, h: lash.Handles, a: lash.Agent[G,
-    App], w: lash.Wiring, id: Bytes, child: Child, fates: places.Fates) -> Result[Progress,
-    PublishError] waits {
+pub fn publish_step[G: send, App: inert + send](
+    mut db: store.Db,
+    h: lash.Handles,
+    a: lash.Agent[G, App],
+    w: lash.Wiring,
+    id: Bytes,
+    child: Child,
+    fates: places.Fates,
+) -> Result[Progress, PublishError] waits {
     let progress = {
-        let r = store.reader(db, 0u64) ?=> Store
+        let r = store.reader(db) ?=> Store
         let snap = store.snapshot(db)
         let Some(take proposal) = store.get(r, snap, h.source.proposals, id) ?=> Store else {
             return Ok(Idle)
@@ -436,14 +528,25 @@ pub fn publish_step[G: send, App: inert + send](mut db: store.Db, h: lash.Handle
         }
     }
     if let Decided(state) = progress {
-        let env = (store.copy_env(h), store.copy_env(a), store.copy_env(w), store.copy_env(id),
-            store.copy_env(state))
-        match store.run(mut db, Some(runner.DEFAULT_STEPS), take env, fn(mut tx, e) -> Result[
-            lash.Filed, lash.Refused] {
-            settle(mut tx, e.0, e.0.source, e.1, e.2, clone(e.3), clone(e.4))
-        }) ?=> Store {
-            Committed(store.Done(ticket: take ticket, ..)) => store.durable(mut db,
-                take ticket) ?=> Store,
+        let env = (
+            store.copy_env(h),
+            store.copy_env(a),
+            store.copy_env(w),
+            store.copy_env(id),
+            store.copy_env(state),
+        )
+        match store.run(
+            mut db,
+            Some(runner.DEFAULT_STEPS),
+            take env,
+            fn(mut tx, e) -> Result[lash.Filed, lash.Refused] {
+                settle(mut tx, e.0, e.0.source, e.1, e.2, clone(e.3), clone(e.4))
+            },
+        )
+            ?=> Store {
+            Committed(
+                store.Done(ticket: take ticket, ..),
+            ) => store.durable(mut db, take ticket) ?=> Store,
             Aborted(store.Undone(value: take why, ..)) => return Error(Settlement(take why)),
             _ => return Error(NotCommitted),
         }

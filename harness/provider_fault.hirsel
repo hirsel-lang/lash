@@ -41,11 +41,14 @@ fn clean_detail(message: String) -> Option[String] {
     }
     let mut line: Bytes = list.new()
     for byte in string.as_bytes(message) {
-        list.push(mut line, if byte < 32u8 || byte == 127u8 {
-            b' '
-        } else {
-            byte
-        })
+        list.push(
+            mut line,
+            if byte < 32u8 || byte == 127u8 {
+                b' '
+            } else {
+                byte
+            },
+        )
     }
     let Ok(clean) = string.from_utf8(take line) else {
         return None
@@ -83,29 +86,40 @@ fn classify(status: u16, delay: u64, x: std.json.Json) -> lash.ModelFault {
     }
     let why = error_text(status, detail)
     let numeric = u64_at(x, "/error/code")
-    if status == 429u16 || numeric == Some(429u64) || code == Some("rate_limit_exceeded") || kind ==
-        Some("rate_limit_error") {
+    if status == 429u16
+        || numeric == Some(429u64)
+        || code == Some("rate_limit_exceeded")
+        || kind == Some("rate_limit_error") {
         return Throttled(take why, delay)
     }
     let context = match message {
         Some(m) => {
             let mut lower = string.from(m)
             string.make_ascii_lower(mut lower)
-            string.find(lower, 0u64, "context length") != None || string.find(lower, 0u64,
-                "context window") != None || string.find(lower, 0u64, "prompt is too long") !=
-                None || string.find(lower, 0u64, "prompt too long") != None
+            string.find(lower, 0u64, "context length") != None
+                || string.find(lower, 0u64, "context window") != None
+                || string.find(lower, 0u64, "prompt is too long") != None
+                || string.find(lower, 0u64, "prompt too long") != None
         },
         None => false,
     }
-    if code == Some("context_length_exceeded") || kind == Some("context_length_exceeded") ||
-        (context && (status == 0u16 || status == 400u16 || status == 413u16 || status == 422u16)) {
+    if code == Some("context_length_exceeded")
+        || kind == Some("context_length_exceeded")
+        || (
+            context && (status == 0u16 || status == 400u16 || status == 413u16 || status == 422u16)
+        ) {
         return ContextExceeded(take why)
     }
     status_fault(status, delay, take why, kind, numeric)
 }
 
-fn status_fault(status: u16, delay: u64, take why: String, kind: Option[String], numeric: Option[
-    u64]) -> lash.ModelFault {
+fn status_fault(
+    status: u16,
+    delay: u64,
+    take why: String,
+    kind: Option[String],
+    numeric: Option[u64],
+) -> lash.ModelFault {
     if status == 429u16 {
         return Throttled(take why, delay)
     }
@@ -113,8 +127,12 @@ fn status_fault(status: u16, delay: u64, take why: String, kind: Option[String],
         Some(n) => n >= 500u64 && n < 600u64,
         None => false
     }
-    if (status >= 500u16 && status < 600u16) || status == 408u16 || status == 425u16 ||
-        server_error || kind == Some("overloaded_error") || kind == Some("api_error") {
+    if (status >= 500u16 && status < 600u16)
+        || status == 408u16
+        || status == 425u16
+        || server_error
+        || kind == Some("overloaded_error")
+        || kind == Some("api_error") {
         Transient(take why, delay)
     } else {
         Rejected(take why)

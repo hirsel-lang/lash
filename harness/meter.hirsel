@@ -20,20 +20,40 @@ type Meter: codec + send {
 
 fn declare_meters(mut d: store.Declare) -> Result[MeterTables, store.Error] {
     let codec: std.codec.Codec[Meter] = std.codec.of()
-    Ok(MeterTables(session: declare_table(mut d, "harness.meter", std.codec.key_u64(), codec)?,
-        steps: declare_table(mut d, "harness.step_receipts", effect_key(), std.codec.of_u64())?))
+    Ok(MeterTables(
+        session: declare_table(mut d, "harness.meter", std.codec.key_u64(), codec)?,
+        steps: declare_table(mut d, "harness.step_receipts", effect_key(), std.codec.of_u64())?,
+    ))
 }
 
 fn fresh_meter(identity: SessionIdentity) -> Meter {
-    Meter(identity: clone(identity), usage: UsageTotals(tokens: Usage(input: 0u64, output: 0u64,
-        cache_read: 0u64, cache_write: 0u64, reasoning: 0u64), tool_calls: 0u64, turns: 0u64,
-        wall_ms: 0u64, reported_steps: 0u64), active_since_ms: None)
+    Meter(
+        identity: clone(identity),
+        usage: UsageTotals(
+            tokens: Usage(
+                input: 0u64,
+                output: 0u64,
+                cache_read: 0u64,
+                cache_write: 0u64,
+                reasoning: 0u64,
+            ),
+            tool_calls: 0u64,
+            turns: 0u64,
+            wall_ms: 0u64,
+            reported_steps: 0u64,
+        ),
+        active_since_ms: None,
+    )
 }
 
 // Use the wire-bound Caller. An unknown session, wrong tenant and revoked reader are
 // indistinguishable. A Hub obtains a tenant total from that tenant's authorized children.
-pub fn local_usage(tx: store.Tx, h: Handles, caller: store.Caller, id: SessionIdentity) -> Result[
-    UsageTotals, Refused] {
+pub fn local_usage(
+    tx: store.Tx,
+    h: Handles,
+    caller: store.Caller,
+    id: SessionIdentity,
+) -> Result[UsageTotals, Refused] {
     if !(reader_allowed(tx, h, caller) ?=> |_| Storage) {
         return Error(NotAllowed)
     }
@@ -47,13 +67,20 @@ pub fn local_usage(tx: store.Tx, h: Handles, caller: store.Caller, id: SessionId
     Ok(take usage)
 }
 
-pub fn local_usage_query(tx: store.Tx, h: Handles, caller: store.Caller,
-    take id: SessionIdentity) -> Result[runner.Answer[Result[UsageTotals, Refused]], Capacity] {
+pub fn local_usage_query(
+    tx: store.Tx,
+    h: Handles,
+    caller: store.Caller,
+    take id: SessionIdentity,
+) -> Result[runner.Answer[Result[UsageTotals, Refused]], Capacity] {
     Ok(runner.Answer(value: local_usage(tx, h, caller, id), covers: runner.covers()))
 }
 
-pub fn register_local_usage[G: send](mut r: runner.Registry[G, Handles], bytes_limit: u64,
-    steps: u64) -> Result[(), runner.RegisterError] {
+pub fn register_local_usage[G: send](
+    mut r: runner.Registry[G, Handles],
+    bytes_limit: u64,
+    steps: u64,
+) -> Result[(), runner.RegisterError] {
     runner.query_as(mut r, code.describe(local_usage_query), runner.slots(), bytes_limit, steps)
 }
 
@@ -100,11 +127,15 @@ fn meter_model(mut tx: store.Tx, h: Handles, usage: Usage) -> Result[(), Refused
     if let Some(take meter) = kept(store.fetch(tx, h.meters.session, 0u64))? {
         let mut next = take meter
         let previous = next.usage.tokens
-        next.usage.tokens = Usage(input: add_usage(previous.input, usage.input)?,
+        next
+            .usage
+            .tokens = Usage(
+            input: add_usage(previous.input, usage.input)?,
             output: add_usage(previous.output, usage.output)?,
             cache_read: add_usage(previous.cache_read, usage.cache_read)?,
             cache_write: add_usage(previous.cache_write, usage.cache_write)?,
-            reasoning: add_usage(previous.reasoning, usage.reasoning)?)
+            reasoning: add_usage(previous.reasoning, usage.reasoning)?,
+        )
         kept(store.put(mut tx, h.meters.session, 0u64, next))?
     }
     Ok(())
@@ -112,8 +143,12 @@ fn meter_model(mut tx: store.Tx, h: Handles, usage: Usage) -> Result[(), Refused
 
 // The registered tool driver calls this in the transaction that finishes its effect.
 // A replay of the same receipt is free. The counter measures the tool's reported work.
-pub fn record_tool_steps(mut tx: store.Tx, h: Handles, key: EffectKey, steps: u64) -> Result[(),
-    Refused] {
+pub fn record_tool_steps(
+    mut tx: store.Tx,
+    h: Handles,
+    key: EffectKey,
+    steps: u64,
+) -> Result[(), Refused] {
     let Some(take meter) = kept(store.fetch(tx, h.meters.session, 0u64))? else {
         return Ok(())
     }

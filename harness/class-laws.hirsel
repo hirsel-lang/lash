@@ -25,11 +25,19 @@ fn test_class_session_lifecycle(class: places.Places) -> Result[(), String] wait
     if list.len(listed) != 1u64 || listed[0u64].reach.place != first.place {
         return Error("tenant boundary")
     }
-    lash.remove_class_session(class, a) ?=> |_| "remove first child"
-    if let Error(Gone) = lash.ensure_class_session(class, a, seed) {
-        ()
-    } else {
-        return Error("removed key was reused")
+    lash.remove_class_session(class, a, first.place) ?=> |_| "remove first child"
+    let Ok(Created(reborn)) = lash.ensure_class_session(class, a, seed) else {
+        return Error("session was not recreated")
+    }
+    if reborn.place == first.place {
+        return Error("reused birth identity")
+    }
+    lash.remove_class_session(class, a, first.place) ?=> |_| "retry old removal"
+    let Ok(Exists(still_live)) = lash.ensure_class_session(class, a, seed) else {
+        return Error("stale removal retired the replacement")
+    }
+    if still_live.place != reborn.place {
+        return Error("replacement identity changed")
     }
     let remaining = lash.list_class_sessions(class, b.tenant, None, 4u32) ?=> |_| "other listing"
     if list.len(remaining) != 1u64 || remaining[0u64].reach.place != other.place {
@@ -38,14 +46,23 @@ fn test_class_session_lifecycle(class: places.Places) -> Result[(), String] wait
     Ok(())
 }
 
-fn read_local_meter(reader: store.Reader, snap: store.Snapshot, h: lash.Handles,
-    id: lash.SessionIdentity, caller: store.Caller) -> Result[lash.UsageTotals,
-    lash.Refused] waits {
-    let looked = store.look(reader, snap, Some(runner.DEFAULT_STEPS), (store.copy_env(h),
-        store.copy_env(caller), store.copy_env(id)), fn(tx, env) -> Result[lash.UsageTotals,
-        lash.Refused] {
-        lash.local_usage(tx, env.0, env.1, env.2)
-    }) ?=> |_| Storage
+fn read_local_meter(
+    reader: store.Reader,
+    snap: store.Snapshot,
+    h: lash.Handles,
+    id: lash.SessionIdentity,
+    caller: store.Caller,
+) -> Result[lash.UsageTotals, lash.Refused] waits {
+    let looked = store.look(
+        reader,
+        snap,
+        Some(runner.DEFAULT_STEPS),
+        (store.copy_env(h), store.copy_env(caller), store.copy_env(id)),
+        fn(tx, env) -> Result[lash.UsageTotals, lash.Refused] {
+            lash.local_usage(tx, env.0, env.1, env.2)
+        },
+    )
+        ?=> |_| Storage
     match take looked {
         Seen(store.Seen(value: take value, ..)) => take value,
         _ => Error(Storage),
@@ -53,25 +70,45 @@ fn read_local_meter(reader: store.Reader, snap: store.Snapshot, h: lash.Handles,
 }
 
 @test
-fn test_class_session_meter(parent: Dir, clock: Clock, random: Random, tasks: Tasks, net: Net,
-    telemetry: Telemetry, seed: places.Seed) -> Result[(), String] waits {
+fn test_class_session_meter(
+    parent: Dir,
+    clock: Clock,
+    random: Random,
+    tasks: Tasks,
+    net: Net,
+    telemetry: Telemetry,
+    seed: places.Seed,
+) -> Result[(), String] waits {
     let child = lash.class_session(seed) ?=> |_| "class seed did not decode"
     let owner = store.Caller(issuer: 1u8, subject: list.new())
     let mut name = string.with_capacity(32u64)
     let dir = host.mkdtemp(parent, mut name) ?=> |_| "session directory"
-    let mut db = store.open(tasks, dir, clock, random,
-        runner.triggers.law_options()) ?=> |_| "session store"
+    let mut db = store.open(tasks, dir, clock, random, runner.triggers.law_options())
+        ?=> |_| "session store"
     let h = store.bind_declaration(mut db, Migrate, lash.declare_tables) ?=> |_| "session schema"
     let wiring = wired() ?=> |_| "session wiring"
-    let seeded = store.run(mut db, None, (take child, store.copy_env(h), take wiring,
-        store.copy_env(owner)), fn(mut tx, args) -> Result[(), lash.Refused] {
-        lash.start_class_session(mut tx, args.1, args.0)?
-        lash.start_class_session(mut tx, args.1, args.0)?
-        let msg = lash.Submit(client_key: "meter", text: "bump it")
-        let _ = lash.submit(mut tx, args.1, crash_agent(), args.2, args.3, NextTurn, clone(msg))?
-        let _ = lash.submit(mut tx, args.1, crash_agent(), args.2, args.3, NextTurn, take msg)?
-        Ok(())
-    }) ?=> |_| "submit failed"
+    let seeded = store.run(
+        mut db,
+        None,
+        (take child, store.copy_env(h), take wiring, store.copy_env(owner)),
+        fn(mut tx, args) -> Result[(), lash.Refused] {
+            lash.start_class_session(mut tx, args.1, args.0)?
+            lash.start_class_session(mut tx, args.1, args.0)?
+            let msg = lash.Submit(client_key: "meter", text: "bump it")
+            let _ = lash.submit(
+                mut tx,
+                args.1,
+                crash_agent(),
+                args.2,
+                args.3,
+                NextTurn,
+                clone(msg),
+            )?
+            let _ = lash.submit(mut tx, args.1, crash_agent(), args.2, args.3, NextTurn, take msg)?
+            Ok(())
+        },
+    )
+        ?=> |_| "submit failed"
     let Committed(saved) = take seeded else {
         return Error("class session submit was refused")
     }
@@ -81,11 +118,21 @@ fn test_class_session_meter(parent: Dir, clock: Clock, random: Random, tasks: Ta
     let (tool, tool_in): (Sender[ToolAsk], Receiver[ToolAsk]) = channel.new(4u64)
     let (seen, _): (Sender[()], Receiver[()]) = channel.new(1u64)
     let models = task.spawn(tasks, bytes 65536u64, take model_in, model_service)
-    let tools = task.spawn(tasks, bytes 65536u64,
-        ToolSeed(inbox: take tool_in, seen: take seen, hold: 0u64), tool_service)
+    let tools = task.spawn(
+        tasks,
+        bytes 65536u64,
+        ToolSeed(inbox: take tool_in, seen: take seen, hold: 0u64),
+        tool_service,
+    )
     let services = Services(model: take model, tool: take tool, blobs: None)
-    let (running, stop, _) = launch(tasks,
-        settings(dir, clock, random, tasks, net, telemetry, copy_services(services), Some(IDLE_MS)))
+    let (
+        running,
+        stop,
+        _,
+    ) = launch(
+        tasks,
+        settings(dir, clock, random, tasks, net, telemetry, copy_services(services), Some(IDLE_MS)),
+    )
     let ended = task.join(take running)
     let _ = take stop
     let asks = model_asked(services)
@@ -98,12 +145,12 @@ fn test_class_session_meter(parent: Dir, clock: Clock, random: Random, tasks: Ta
         Ok(Error(problem)) => return Error(runner.start_text(problem)),
         _ => return Error("Runner did not stop cleanly"),
     }
-    let mut reopened = store.open(tasks, dir, clock, random,
-        runner.triggers.law_options()) ?=> |_| "reopen session"
-    let loaded = store.bind_declaration(mut reopened, Open,
-        lash.declare_tables) ?=> |_| "reopen schema"
+    let mut reopened = store.open(tasks, dir, clock, random, runner.triggers.law_options())
+        ?=> |_| "reopen session"
+    let loaded = store.bind_declaration(mut reopened, Open, lash.declare_tables)
+        ?=> |_| "reopen schema"
     let snap = store.snapshot(reopened)
-    let reader = store.reader(reopened, store.READER_PIN_MIN) ?=> |_| "usage reader"
+    let reader = store.reader(reopened) ?=> |_| "usage reader"
     let id = lash.SessionIdentity(tenant: b"tenant", session: b"session")
     let wrong = lash.SessionIdentity(tenant: b"other", session: b"session")
     let metered = read_local_meter(reader, snap, loaded, id, owner)
@@ -114,13 +161,22 @@ fn test_class_session_meter(parent: Dir, clock: Clock, random: Random, tasks: Ta
     let _ = take reader
     store.close(take reopened) ?=> |_| "close after meter read"
     std.dir.remove_all(parent, name) ?=> |_| "remove session directory"
-    let (Ok(m), Error(NotAllowed), Error(NotAllowed), Some(run)) = (metered, denied, outsider,
-        terminal) else {
+    let (
+        Ok(m),
+        Error(NotAllowed),
+        Error(NotAllowed),
+        Some(run),
+    ) = (metered, denied, outsider, terminal) else {
         return Error("usage authorization or run identity")
     }
     if let Finished(Answered) = run.phase {
-        if asks == 2u64 && calls == 1u64 && m.tokens.input == 20u64 && m.tokens.output == 10u64 &&
-            m.turns == 1u64 && m.tool_calls == calls && m.reported_steps == 0u64 {
+        if asks == 2u64
+            && calls == 1u64
+            && m.tokens.input == 20u64
+            && m.tokens.output == 10u64
+            && m.turns == 1u64
+            && m.tool_calls == calls
+            && m.reported_steps == 0u64 {
             return Ok(())
         }
     }

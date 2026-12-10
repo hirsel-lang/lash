@@ -11,14 +11,17 @@ pub fn worded(o: Outcome) -> Presented {
         },
         Returned(Blob(r)) => match r.excerpt {
             Some(text) => Presented(text: string.from(text), error: false),
-            None => Presented(text: "the tool returned a stored object of type \(r.mime)",
-                error: false),
+            None => Presented(
+                text: "the tool returned a stored object of type \(r.mime)",
+                error: false,
+            ),
         },
         Failed(why) => Presented(text: "the tool failed: \(why)", error: true),
         Denied(why) => Presented(text: "the call was not allowed: \(why)", error: true),
         InDoubt => Presented(
             text: "the call was interrupted and may or may not have taken effect; check before repeating it",
-            error: true),
+            error: true,
+        ),
         Gone => Presented(text: "this tool is no longer available", error: true),
     }
 }

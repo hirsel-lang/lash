@@ -79,17 +79,27 @@ fn args_are(c: lash.Call, pointer: String, want: String) -> bool {
 // {"location": "San Francisco, CA"}, stop reason tool_use, 472 input tokens
 // from message_start and 89 output tokens from the cumulative message_delta.
 fn anthropic_ok(a: lash.Answer) -> bool {
-    a.text == "Okay, let's check the weather for San Francisco, CA:" && list.len(a.calls) == 1u64 &&
-        a.calls[0].id == "toolu_01T1x1fJ34qAmk2tNTrN7Up6" && a.calls[0].name == "get_weather" &&
-        args_are(a.calls[0], "/location", "San Francisco, CA") && a.stop == "tool_use" &&
-        a.usage.input == 472u64 && a.usage.output == 89u64
+    a.text == "Okay, let's check the weather for San Francisco, CA:"
+        && list.len(a.calls) == 1u64
+        && a.calls[0].id == "toolu_01T1x1fJ34qAmk2tNTrN7Up6"
+        && a.calls[0].name == "get_weather"
+        && args_are(a.calls[0], "/location", "San Francisco, CA")
+        && a.stop == "tool_use"
+        && a.usage.input == 472u64
+        && a.usage.output == 89u64
 }
 
 fn openai_ok(a: lash.Answer) -> bool {
-    a.text == "Checking now." && list.len(a.calls) == 2u64 && a.calls[0].id == "call_abc" &&
-        a.calls[0].name == "get_weather" && args_are(a.calls[0], "/location", "Paris") &&
-        a.calls[1].id == "call_def" && a.calls[1].name == "get_time" && a.stop == "tool_calls" &&
-        a.usage.input == 31u64 && a.usage.output == 17u64
+    a.text == "Checking now."
+        && list.len(a.calls) == 2u64
+        && a.calls[0].id == "call_abc"
+        && a.calls[0].name == "get_weather"
+        && args_are(a.calls[0], "/location", "Paris")
+        && a.calls[1].id == "call_def"
+        && a.calls[1].name == "get_time"
+        && a.stop == "tool_calls"
+        && a.usage.input == 31u64
+        && a.usage.output == 17u64
 }
 
 // Law S1: a documented stream reads to the documented answer however the
@@ -154,25 +164,66 @@ fn test_answer_needs_terminator() -> Result[(), u64] {
 
 fn request() -> lash.Request {
     let mut calls: List[lash.Call] = list.new()
-    list.push(mut calls, lash.Call(id: "t1", name: "get_weather",
-        args: Inline(bytes_of("{\"location\":\"Paris\"}"))))
+    list.push(
+        mut calls,
+        lash.Call(
+            id: "t1",
+            name: "get_weather",
+            args: Inline(bytes_of("{\"location\":\"Paris\"}")),
+        ),
+    )
     list.push(mut calls, lash.Call(id: "t2", name: "get_time", args: Inline(bytes_of("{}"))))
     let mut messages: List[lash.Entry] = list.new()
     list.push(mut messages, User("weather and time in Paris?"))
-    list.push(mut messages, Assistant(lash.Answer(text: "", calls: take calls, stop: "tool_use",
-        usage: lash.Usage(input: 0u64, output: 0u64, cache_read: 0u64, cache_write: 0u64,
-        reasoning: 0u64))))
-    list.push(mut messages, ToolResult("t1", Returned(Inline(bytes_of("sunny"))),
-        lash.worded(Returned(Inline(bytes_of("sunny"))))))
-    list.push(mut messages,
-        ToolResult("t2", Failed("clock offline"), lash.worded(Failed("clock offline"))))
+    list.push(
+        mut messages,
+        Assistant(lash.Answer(
+            text: "",
+            calls: take calls,
+            stop: "tool_use",
+            usage: lash.Usage(
+                input: 0u64,
+                output: 0u64,
+                cache_read: 0u64,
+                cache_write: 0u64,
+                reasoning: 0u64,
+            ),
+        )),
+    )
+    list.push(
+        mut messages,
+        ToolResult(
+            "t1",
+            Returned(Inline(bytes_of("sunny"))),
+            lash.worded(Returned(Inline(bytes_of("sunny")))),
+        ),
+    )
+    list.push(
+        mut messages,
+        ToolResult("t2", Failed("clock offline"), lash.worded(Failed("clock offline"))),
+    )
     let mut tools: List[lash.ToolDef] = list.new()
-    list.push(mut tools, lash.ToolDef(name: "get_weather", about: "weather",
-        input: "{\"type\":\"object\"}", rev: 1u64, catalog: None))
+    list.push(
+        mut tools,
+        lash.ToolDef(
+            name: "get_weather",
+            about: "weather",
+            input: "{\"type\":\"object\"}",
+            rev: 1u64,
+            catalog: None,
+        ),
+    )
     let mut system: List[String] = list.new()
     list.push(mut system, "be brief")
-    lash.Request(route: "m", system: take system, tools: take tools, messages: take messages,
-        key: bytes_of("k"), stream: true, warm: false)
+    lash.Request(
+        route: "m",
+        system: take system,
+        tools: take tools,
+        messages: take messages,
+        key: bytes_of("k"),
+        stream: true,
+        warm: false,
+    )
 }
 
 fn str_is(x: std.json.Json, p: String, want: String) -> bool {
@@ -219,8 +270,12 @@ fn absent(x: std.json.Json, p: String) -> bool {
 // chunk can report spend. Answers the failing check, or 0.
 @test
 fn test_request_bodies_follow_wire_format() -> Result[(), u64] {
-    let anth = provider.Model(dialect: Anthropic, name: "claude-x", max_tokens: 1024u64,
-        cache_control: Off)
+    let anth = provider.Model(
+        dialect: Anthropic,
+        name: "claude-x",
+        max_tokens: 1024u64,
+        cache_control: Off,
+    )
     let Ok(take a) = provider.body(anth, request()) else {
         return Error(1u64)
     }
@@ -263,8 +318,12 @@ fn test_request_bodies_follow_wire_format() -> Result[(), u64] {
     if ok_a != 0u64 {
         return Error(ok_a)
     }
-    let oai = provider.Model(dialect: OpenAi, name: "gpt-x", max_tokens: 1024u64,
-        cache_control: Off)
+    let oai = provider.Model(
+        dialect: OpenAi,
+        name: "gpt-x",
+        max_tokens: 1024u64,
+        cache_control: Off,
+    )
     let Ok(take o) = provider.body(oai, request()) else {
         return Error(20u64)
     }
@@ -273,8 +332,11 @@ fn test_request_bodies_follow_wire_format() -> Result[(), u64] {
             Ok(x) => {
                 if !str_is(x, "/messages/0/role", "system") {
                     21u64
-                } else if !str_is(x, "/messages/2/tool_calls/0/function/arguments",
-                    "{\"location\":\"Paris\"}") {
+                } else if !str_is(
+                    x,
+                    "/messages/2/tool_calls/0/function/arguments",
+                    "{\"location\":\"Paris\"}",
+                ) {
                     22u64
                 } else if !str_is(x, "/messages/3/role", "tool") {
                     23u64
@@ -321,14 +383,23 @@ fn drive_clock(take input: std.sim.world.World) waits {
 }
 
 fn serve_link(take input: Link) waits {
-    let Link(tasks, net, port: take port, clock: clock, plan: take initial,
-        queue_bytes: queue_bytes) = take input
+    let Link(
+        tasks,
+        net,
+        port: take port,
+        clock: clock,
+        plan: take initial,
+        queue_bytes: queue_bytes,
+    ) = take input
     let mut plan = take initial
     let mut cfg = std.sim.net.defaults()
     cfg.queue_bytes = queue_bytes
     let mut link = std.sim.net.new(cfg)
-    std.sim.net.handshake_as(mut link, string.from(PEER), Ok(Handshake(protocol: Some(0), peer: (0,
-        0, 0, 0))))
+    std.sim.net.handshake_as(
+        mut link,
+        string.from(PEER),
+        Ok(Handshake(protocol: Some(0), peer: (0, 0, 0, 0))),
+    )
     let _ = std.sim.net.serve(tasks, net, link, mut plan, clock, take port)
 }
 
@@ -350,8 +421,13 @@ fn later(clock: Clock) -> Until {
 }
 
 fn scripted(take s: Script) -> () waits {
-    let Script(listener: take l, clock: clock, reply: take reply, expect: expect, heard: heard) =
-        take s
+    let Script(
+        listener: take l,
+        clock: clock,
+        reply: take reply,
+        expect: expect,
+        heard: heard,
+    ) = take s
     let mut listener = take l
     let Ok((socket, _)) = host.accept(mut listener, later(clock)) else {
         return ()
@@ -398,44 +474,75 @@ fn route(d: provider.Dialect, at: Addr) -> provider.Provider {
     string.push(mut uses, ")")
     provider.Provider(
         model: provider.Model(dialect: d, name: "m", max_tokens: 64u64, cache_control: Off),
-        endpoint: provider.Endpoint(address: at, authority: PEER, prefix: "",
-        security: Https(PEER, System)),
-        key: result.unwrap(secret.seal(bytes_of("sk-test-0001"), uses)), bounds: provider.bounds(),
-        deadline_ms: 5000u64)
+        endpoint: provider.Endpoint(
+            address: at,
+            authority: PEER,
+            prefix: "",
+            security: Https(PEER, System),
+        ),
+        key: result.unwrap(secret.seal(bytes_of("sk-test-0001"), uses)),
+        bounds: provider.bounds(),
+        deadline_ms: 5000u64,
+    )
 }
 
 fn simple_request() -> lash.Request {
     let mut messages: List[lash.Entry] = list.new()
     list.push(mut messages, User("weather in San Francisco?"))
-    lash.Request(route: "m", system: list.new(), tools: list.new(), messages: take messages,
-        key: bytes_of("k"), stream: true, warm: false)
+    lash.Request(
+        route: "m",
+        system: list.new(),
+        tools: list.new(),
+        messages: take messages,
+        key: bytes_of("k"),
+        stream: true,
+        warm: false,
+    )
 }
 
 // One exchange in a fresh simulated world. With `reply` = None nobody
 // listens; otherwise the peer reads the request and sends the reply. Answers
 // the result and the request bytes the peer heard.
-fn exchange(tasks: Tasks, seed: u64, d: provider.Dialect, take reply: Option[Bytes]) -> (Result[
-    lash.Answer, lash.ModelFault], String) waits {
+fn exchange(
+    tasks: Tasks,
+    seed: u64,
+    d: provider.Dialect,
+    take reply: Option[Bytes],
+) -> (Result[lash.Answer, lash.ModelFault], String) waits {
     exchange_with_bounds(tasks, seed, d, take reply, provider.bounds())
 }
 
-fn exchange_with_bounds(tasks: Tasks, seed: u64, d: provider.Dialect, take reply: Option[Bytes],
-    caps: provider.Bounds) -> (Result[lash.Answer, lash.ModelFault], String) waits {
+fn exchange_with_bounds(
+    tasks: Tasks,
+    seed: u64,
+    d: provider.Dialect,
+    take reply: Option[Bytes],
+    caps: provider.Bounds,
+) -> (Result[lash.Answer, lash.ModelFault], String) waits {
     let mut sink: Option[lash.preview.Source] = None
     exchange_preview(tasks, seed, d, take reply, caps, simple_request(), mut sink)
 }
 
-fn exchange_preview(tasks: Tasks, seed: u64, d: provider.Dialect, take reply: Option[Bytes],
-    caps: provider.Bounds, take req: lash.Request, mut sink: Option[lash.preview.Source]) -> (
-    Result[lash.Answer, lash.ModelFault], String) waits {
+fn exchange_preview(
+    tasks: Tasks,
+    seed: u64,
+    d: provider.Dialect,
+    take reply: Option[Bytes],
+    caps: provider.Bounds,
+    take req: lash.Request,
+    mut sink: Option[lash.preview.Source],
+) -> (Result[lash.Answer, lash.ModelFault], String) waits {
     let (initial, clock) = std.sim.world.new(seed, 0u64, 0u64)
     let mut world = take initial
     let plan = std.sim.world.detach(mut world)
     let timer = task.spawn(tasks, bytes 65536u64, take world, drive_clock)
     let (n, port) = provide.net(bytes 4096u64)
-    let link = task.spawn(tasks, bytes 4194304u64,
+    let link = task.spawn(
+        tasks,
+        bytes 4194304u64,
         Link(tasks, net: n, port: take port, clock: clock, plan: take plan, queue_bytes: 8u64),
-        serve_link)
+        serve_link,
+    )
     let (listener, at) = result.unwrap(host.listen(n, std.net.localhost(0u16), 1u16))
     let mut p = route(d, at)
     p.bounds = caps
@@ -451,8 +558,18 @@ fn exchange_preview(tasks: Tasks, seed: u64, d: provider.Dialect, take reply: Op
                 Ok(b) => string.byte_len(b),
                 Error(_) => 0u64
             }
-            let server = task.spawn(tasks, bytes 1048576u64, Script(listener: take listener,
-                clock: clock, reply: take bytes_out, expect: expect, heard: take heard), scripted)
+            let server = task.spawn(
+                tasks,
+                bytes 1048576u64,
+                Script(
+                    listener: take listener,
+                    clock: clock,
+                    reply: take bytes_out,
+                    expect: expect,
+                    heard: take heard,
+                ),
+                scripted,
+            )
             let answered = provider.ask_with_preview(n, clock, take p, take req, mut sink)
             if let Ok(take b) = channel.receive(hears) {
                 if let Ok(take s) = string.from_utf8(take b) {
@@ -490,8 +607,10 @@ fn test_doubt_only_after_send(tasks: Tasks, seed_grant: Env) -> Result[(), u64] 
         _ => return Error(2u64)
     }
     let sse = "text/event-stream"
-    let (whole, heard) = exchange(tasks, seed, Anthropic,
-        Some(reply_with("200 OK", sse, anthropic_docs())))
+    let (
+        whole,
+        heard,
+    ) = exchange(tasks, seed, Anthropic, Some(reply_with("200 OK", sse, anthropic_docs())))
     match whole {
         Ok(a) => if !anthropic_ok(a) {
             return Error(3u64)
@@ -501,8 +620,10 @@ fn test_doubt_only_after_send(tasks: Tasks, seed_grant: Env) -> Result[(), u64] 
     if !has(heard, "\"stream\":true") {
         return Error(5u64)
     }
-    let (cut, _) = exchange(tasks, seed, Anthropic,
-        Some(reply_with("200 OK", sse, anthropic_cut())))
+    let (
+        cut,
+        _,
+    ) = exchange(tasks, seed, Anthropic, Some(reply_with("200 OK", sse, anthropic_cut())))
     match cut {
         Error(StreamDropped(_)) => (),
         _ => return Error(8u64)
@@ -512,21 +633,44 @@ fn test_doubt_only_after_send(tasks: Tasks, seed_grant: Env) -> Result[(), u64] 
         Error(StreamDropped(_)) => (),
         _ => return Error(9u64)
     }
-    let (rejected, _) = exchange(tasks, seed, Anthropic, Some(reply_with("400 Bad Request",
-        "application/json",
-        "{\"type\":\"error\",\"error\":{\"type\":\"invalid_request_error\",\"message\":\"bad\"}}")))
+    let (
+        rejected,
+        _,
+    ) = exchange(
+        tasks,
+        seed,
+        Anthropic,
+        Some(reply_with(
+            "400 Bad Request",
+            "application/json",
+            "{\"type\":\"error\",\"error\":{\"type\":\"invalid_request_error\",\"message\":\"bad\"}}",
+        )),
+    )
     match rejected {
         Error(Rejected(why)) if why == "HTTP 400: bad" => (),
         _ => return Error(10u64)
     }
-    let (overloaded, _) = exchange(tasks, seed, OpenAi, Some(reply_with("503 Service Unavailable",
-        "application/json", "{\"error\":{\"message\":\"service warming up\"}}")))
+    let (
+        overloaded,
+        _,
+    ) = exchange(
+        tasks,
+        seed,
+        OpenAi,
+        Some(reply_with(
+            "503 Service Unavailable",
+            "application/json",
+            "{\"error\":{\"message\":\"service warming up\"}}",
+        )),
+    )
     match overloaded {
         Error(Transient(why, 2u64)) if why == "HTTP 503: service warming up" => (),
         _ => return Error(16u64)
     }
-    let (oai, oai_heard) = exchange(tasks, seed, OpenAi,
-        Some(reply_with("200 OK", sse, openai_tools())))
+    let (
+        oai,
+        oai_heard,
+    ) = exchange(tasks, seed, OpenAi, Some(reply_with("200 OK", sse, openai_tools())))
     match oai {
         Ok(a) => if !openai_ok(a) {
             return Error(11u64)
@@ -559,26 +703,45 @@ fn test_openrouter_body_and_event_bounds(tasks: Tasks, seed_grant: Env) -> Resul
     let mut caps = provider.bounds()
     caps.event_bytes = 800u64
     caps.body_bytes = 2048u64
-    let (got, _) = exchange_with_bounds(tasks, seed, OpenAi,
-        Some(reply_with("200 OK", "text/event-stream", openrouter_note())), caps)
+    let (
+        got,
+        _,
+    ) = exchange_with_bounds(
+        tasks,
+        seed,
+        OpenAi,
+        Some(reply_with("200 OK", "text/event-stream", openrouter_note())),
+        caps,
+    )
     let Ok(a) = got else {
         return Error(1u64)
     }
-    if a.text != "" || a.stop != "tool_calls" || a.usage.input != 327u64 || a.usage.output !=
-        44u64 {
+    if a.text != ""
+        || a.stop != "tool_calls"
+        || a.usage.input != 327u64
+        || a.usage.output != 44u64 {
         return Error(2u64)
     }
     if list.len(a.calls) != 1u64 {
         return Error(3u64)
     }
     let c = a.calls[0]
-    if c.id != "call_5a03597ee4034608bed14b02" || c.name != "note_add" || !args_are(c, "/text",
-        "The team meeting moved to Thursday.") {
+    if c.id != "call_5a03597ee4034608bed14b02"
+        || c.name != "note_add"
+        || !args_are(c, "/text", "The team meeting moved to Thursday.") {
         return Error(4u64)
     }
     caps.body_bytes = 800u64
-    let (too_large, _) = exchange_with_bounds(tasks, seed, OpenAi,
-        Some(reply_with("200 OK", "text/event-stream", openrouter_note())), caps)
+    let (
+        too_large,
+        _,
+    ) = exchange_with_bounds(
+        tasks,
+        seed,
+        OpenAi,
+        Some(reply_with("200 OK", "text/event-stream", openrouter_note())),
+        caps,
+    )
     match too_large {
         Error(Rejected(_)) => Ok(()),
         _ => Error(5u64)
@@ -588,8 +751,11 @@ fn test_openrouter_body_and_event_bounds(tasks: Tasks, seed_grant: Env) -> Resul
 // The provider sends reasoning and tool arguments alongside assistant text.
 // Only the literal assistant text is eligible for the gateway preview.
 @test
-fn test_preview_only_provider_text(tasks: Tasks, clock: Clock, seed_grant: Env) -> Result[(),
-    u64] waits {
+fn test_preview_only_provider_text(
+    tasks: Tasks,
+    clock: Clock,
+    seed_grant: Env,
+) -> Result[(), u64] waits {
     let seed = match std.sim.world.test_seed(seed_grant) {
         Some(n) => n,
         None => 0u64
@@ -599,17 +765,37 @@ fn test_preview_only_provider_text(tasks: Tasks, clock: Clock, seed_grant: Env) 
     let caller = store.Caller(issuer: 2u8, subject: bytes_of("owner"))
     let target = lash.preview.target(door, "s0", clock)
     let watch = option.unwrap(lash.preview.observe(door, "s0", caller))
-    let dispatch = runner.triggers.Id(store_hi: 1u64, store_lo: 2u64, branch: 0u32, version: 3u64,
-        index: 0u64)
-    let key = lash.preview.Key(dispatch: dispatch, run: 0u64, entry: 2u64, tool: None,
-        attempt: 1u64)
+    let dispatch = runner.triggers.Id(
+        store_hi: 1u64,
+        store_lo: 2u64,
+        branch: 0u32,
+        version: 3u64,
+        index: 0u64,
+    )
+    let key = lash.preview.Key(
+        dispatch: dispatch,
+        run: 0u64,
+        entry: 2u64,
+        tool: None,
+        attempt: 1u64,
+    )
     let mut sink = lash.preview.source(target, caller, key)
     let mut response = string.from(
-        "data: {\"choices\":[{\"delta\":{\"reasoning_content\":\"hidden reasoning\"}}]}\n\n")
+        "data: {\"choices\":[{\"delta\":{\"reasoning_content\":\"hidden reasoning\"}}]}\n\n",
+    )
     string.push(mut response, openai_tools())
-    let (answer, _) = exchange_preview(tasks, seed, OpenAi,
-        Some(reply_with("200 OK", "text/event-stream", response)), provider.bounds(),
-        simple_request(), mut sink)
+    let (
+        answer,
+        _,
+    ) = exchange_preview(
+        tasks,
+        seed,
+        OpenAi,
+        Some(reply_with("200 OK", "text/event-stream", response)),
+        provider.bounds(),
+        simple_request(),
+        mut sink,
+    )
     let Ok(got) = answer else {
         return Error(1u64)
     }
@@ -640,19 +826,30 @@ fn law_cache_usage() -> bool {
     let Ok(o) = read_in(OpenAi, openai, 2u64) else {
         return false
     }
-    if a.usage.input != 17u64 || a.usage.output != 3u64 || a.usage.cache_read != 120u64 ||
-        a.usage.cache_write != 250u64 {
+    if a.usage.input != 17u64
+        || a.usage.output != 3u64
+        || a.usage.cache_read != 120u64
+        || a.usage.cache_write != 250u64 {
         return false
     }
-    if o.usage.input != 129u64 || o.usage.output != 11u64 || o.usage.cache_read != 128u64 ||
-        o.usage.cache_write != 0u64 || o.usage.reasoning != 8u64 {
+    if o.usage.input != 129u64
+        || o.usage.output != 11u64
+        || o.usage.cache_read != 128u64
+        || o.usage.cache_write != 0u64
+        || o.usage.reasoning != 8u64 {
         return false
     }
-    let mut model = provider.Model(dialect: Anthropic, name: "claude-x", max_tokens: 32u64,
-        cache_control: Off)
+    let mut model = provider.Model(
+        dialect: Anthropic,
+        name: "claude-x",
+        max_tokens: 32u64,
+        cache_control: Off,
+    )
     let mut req = request()
-    list.push(mut req.tools,
-        lash.ToolDef(name: "get_time", about: "time", input: "{}", rev: 1u64, catalog: None))
+    list.push(
+        mut req.tools,
+        lash.ToolDef(name: "get_time", about: "time", input: "{}", rev: 1u64, catalog: None),
+    )
     list.push(mut req.messages, Note("not sent", list.new()))
     let Ok(off) = provider.body(model, req) else {
         return false
@@ -661,76 +858,127 @@ fn law_cache_usage() -> bool {
     let Ok(on) = provider.body(model, req) else {
         return false
     }
-    !has(off, "\"cache_control\"") && region r {
-        match std.json.parse(r, on) {
-            Ok(x) => str_is(x, "/system/0/cache_control/type", "ephemeral") && str_is(x,
-                "/system/0/text", "be brief") && str_is(x, "/tools/1/cache_control/type",
-                "ephemeral") && str_is(x, "/messages/2/content/1/cache_control/type",
-                "ephemeral") && absent(x, "/tools/0/cache_control") && absent(x,
-                "/messages/2/content/0/cache_control") && absent(x,
-                "/messages/1/content/1/cache_control") && absent(x,
-                "/messages/0/content/0/cache_control"),
-            Error(_) => false,
+    !has(off, "\"cache_control\"")
+        && region r {
+            match std.json.parse(r, on) {
+                Ok(
+                    x,
+                ) => str_is(x, "/system/0/cache_control/type", "ephemeral")
+                    && str_is(x, "/system/0/text", "be brief")
+                    && str_is(x, "/tools/1/cache_control/type", "ephemeral")
+                    && str_is(x, "/messages/2/content/1/cache_control/type", "ephemeral")
+                    && absent(x, "/tools/0/cache_control")
+                    && absent(x, "/messages/2/content/0/cache_control")
+                    && absent(x, "/messages/1/content/1/cache_control")
+                    && absent(x, "/messages/0/content/0/cache_control"),
+                Error(_) => false,
+            }
         }
-    }
 }
 
-fn retry_model(clock: Clock, take req: lash.Request, mut sink: Option[lash.preview.Source]) ->
-    Result[lash.Answer, lash.ModelFault] waits {
+fn retry_model(
+    clock: Clock,
+    take req: lash.Request,
+    mut sink: Option[lash.preview.Source],
+) -> Result[lash.Answer, lash.ModelFault] waits {
     std.clock.sleep_ns(clock, 0u64)
     Error(Rejected("test drives settlement"))
 }
 
-fn retry_entry(clock: Clock, caller: store.Caller, take key: lash.EffectKey) -> Result[(),
-    Capacity] waits {
+fn retry_entry(
+    clock: Clock,
+    caller: store.Caller,
+    take key: lash.EffectKey,
+) -> Result[(), Capacity] waits {
     std.clock.sleep_ns(clock, 0u64)
     Ok(())
 }
 
-fn retry_advance(mut tx: store.Tx, h: lash.Handles, caller: store.Caller,
-    take wake: runner.park.ParkId) -> Result[(), lash.Refused] {
+fn retry_advance(
+    mut tx: store.Tx,
+    h: lash.Handles,
+    caller: store.Caller,
+    take wake: runner.park.ParkId,
+) -> Result[(), lash.Refused] {
     Ok(())
 }
 
 fn retry_effect(db: store.Db, h: lash.Handles, key: lash.EffectKey) -> lash.Effect waits {
-    option.unwrap(result.unwrap(
-        store.get(result.unwrap(store.reader(db, 0u64)), store.snapshot(db), h.effects, key)))
+    option
+        .unwrap(result
+        .unwrap(store.get(result.unwrap(store.reader(db)), store.snapshot(db), h.effects, key)))
 }
 
-fn retry_pending(db: store.Db, h: lash.Handles, id: runner.triggers.Id) -> Option[
-    runner.triggers.Pending] waits {
-    result.unwrap(runner.triggers.next_pending(result.unwrap(store.reader(db, 0u64)),
-        store.snapshot(db), h.triggers, scoped fn(other) {
-        other != id
-    }))
+fn retry_pending(
+    db: store.Db,
+    h: lash.Handles,
+    id: runner.triggers.Id,
+) -> Option[runner.triggers.Pending] waits {
+    result
+        .unwrap(runner.triggers.next_pending(
+        result.unwrap(store.reader(db)),
+        store.snapshot(db),
+        h.triggers,
+        scoped fn(other) {
+            other != id
+        },
+    ))
 }
 
-fn file_fault(mut db: store.Db, h: lash.Handles, a: lash.Agent[Clock, ()], w: lash.Wiring,
-    key: lash.EffectKey, p: runner.triggers.Pending, take fault: lash.ModelFault) -> u64 waits {
-    let ran = store.run(mut db, None, (store.copy_env(a), store.copy_env(fault), store.copy_env(h),
-        store.copy_env(key), store.copy_env(p), store.copy_env(w)), fn(mut tx, call_env) -> Result[
-        lash.Filed, store.Error] {
-        let started = runner.triggers.start(mut tx, call_env.2.triggers, call_env.4,
-            b"revision") ?=> |err| {
-            match err {
-                NotDue => Missing("retry trigger is not due"),
-                StaleAttempt => Missing("stale retry trigger"),
-                _ => Missing("retry trigger failed to start"),
+fn file_fault(
+    mut db: store.Db,
+    h: lash.Handles,
+    a: lash.Agent[Clock, ()],
+    w: lash.Wiring,
+    key: lash.EffectKey,
+    p: runner.triggers.Pending,
+    take fault: lash.ModelFault,
+) -> u64 waits {
+    let ran = store.run(
+        mut db,
+        None,
+        (
+            store.copy_env(a),
+            store.copy_env(fault),
+            store.copy_env(h),
+            store.copy_env(key),
+            store.copy_env(p),
+            store.copy_env(w),
+        ),
+        fn(mut tx, call_env) -> Result[lash.Filed, store.Error] {
+            let started = runner.triggers.start(
+                mut tx,
+                call_env.2.triggers,
+                call_env.4,
+                b"revision",
+            )
+                ?=> |err| {
+                    match err {
+                        NotDue => Missing("retry trigger is not due"),
+                        StaleAttempt => Missing("stale retry trigger"),
+                        _ => Missing("retry trigger failed to start"),
+                    }
+                }
+            let Body(attempt) = started else {
+                return Error(Missing("started trigger"))
             }
-        }
-        let Body(attempt) = started else {
-            return Error(Missing("started trigger"))
-        }
-        let Some(take saved) = store.fetch(tx, call_env.2.effects, call_env.3)? else {
-            return Error(Missing("model effect"))
-        }
-        let mut e = take saved
-        e.phase = Dispatched(runner.triggers.number(attempt))
-        e.dispatches += 1u64
-        store.put(mut tx, call_env.2.effects, call_env.3, e)?
-        lash.settle(mut tx, call_env.2, call_env.0, call_env.5, attempt,
-            lash.Settle(key: call_env.3, receipt: Some(ModelFailed(clone(call_env.1)))))
-    })
+            let Some(take saved) = store.fetch(tx, call_env.2.effects, call_env.3)? else {
+                return Error(Missing("model effect"))
+            }
+            let mut e = take saved
+            e.phase = Dispatched(runner.triggers.number(attempt))
+            e.dispatches += 1u64
+            store.put(mut tx, call_env.2.effects, call_env.3, e)?
+            lash.settle(
+                mut tx,
+                call_env.2,
+                call_env.0,
+                call_env.5,
+                attempt,
+                lash.Settle(key: call_env.3, receipt: Some(ModelFailed(clone(call_env.1)))),
+            )
+        },
+    )
     match take ran {
         Ok(Committed(store.Done(value: Recorded, info: info, ..))) => option.unwrap(info).at,
         Ok(Committed(_)) => fail("model fault was ignored"),
@@ -741,7 +989,8 @@ fn file_fault(mut db: store.Db, h: lash.Handles, a: lash.Agent[Clock, ()], w: la
 
 fn law_typed_retry(tasks: Tasks, random: Random, seed: u64) -> bool waits {
     let throttled = bytes_of(
-        "HTTP/1.1 429 Too Many Requests\r\nRetry-After: 7\r\nConnection: close\r\n\r\n{\"error\":{\"message\":\"slow down\"}}")
+        "HTTP/1.1 429 Too Many Requests\r\nRetry-After: 7\r\nConnection: close\r\n\r\n{\"error\":{\"message\":\"slow down\"}}",
+    )
     let (limited, _) = exchange(tasks, seed, Anthropic, Some(take throttled))
     let Error(take throttle) = take limited else {
         return false
@@ -754,18 +1003,33 @@ fn law_typed_retry(tasks: Tasks, random: Random, seed: u64) -> bool waits {
         return false
     }
     let date = bytes_of(
-        "HTTP/1.1 503 Unavailable\r\nRetry-After: Thu, 01 Jan 1970 00:00:07 GMT\r\nConnection: close\r\n\r\n")
+        "HTTP/1.1 503 Unavailable\r\nRetry-After: Thu, 01 Jan 1970 00:00:07 GMT\r\nConnection: close\r\n\r\n",
+    )
     let (dated, _) = exchange(tasks, seed, OpenAi, Some(take date))
     let Error(Transient(_, 7u64)) = dated else {
         return false
     }
-    let (context, _) = exchange(tasks, seed, OpenAi, Some(reply_with("400 Bad Request",
-        "application/json", "{\"error\":{\"code\":\"context_length_exceeded\"}}")))
+    let (
+        context,
+        _,
+    ) = exchange(
+        tasks,
+        seed,
+        OpenAi,
+        Some(reply_with(
+            "400 Bad Request",
+            "application/json",
+            "{\"error\":{\"code\":\"context_length_exceeded\"}}",
+        )),
+    )
     let Error(ContextExceeded(_)) = context else {
         return false
     }
-    let cut = reply_with("200 OK", "text/event-stream",
-        "data: {\"choices\":[{\"delta\":{\"content\":\"partial\"}}]}\n\ndata: {\"choices\":[")
+    let cut = reply_with(
+        "200 OK",
+        "text/event-stream",
+        "data: {\"choices\":[{\"delta\":{\"content\":\"partial\"}}]}\n\ndata: {\"choices\":[",
+    )
     let (dropped, streamed) = exchange(tasks, seed, OpenAi, Some(take cut))
     let Error(take drop_fault) = take dropped else {
         return false
@@ -792,13 +1056,24 @@ fn law_typed_retry(tasks: Tasks, random: Random, seed: u64) -> bool waits {
     let mut a = lash.agent("retry", "m", code.describe(retry_model), ())
     a.charge = BoundedDuplicate(5u64)
     let caller = store.Caller(issuer: 1u8, subject: b"test")
-    let prepared = store.run(mut db, None, (store.copy_env(h), store.copy_env(w), store.copy_env(a),
-        store.copy_env(caller)), fn(mut tx, call_env) -> Result[(), lash.Refused] {
-        lash.open_session(mut tx, call_env.0, "m", All)?
-        let _ = lash.submit(mut tx, call_env.0, call_env.2, call_env.1, call_env.3, NextTurn,
-            lash.Submit(client_key: "key", text: "weather in San Francisco?"))?
-        lash.advance(mut tx, call_env.0, call_env.2, call_env.1, Kick)
-    })
+    let prepared = store.run(
+        mut db,
+        None,
+        (store.copy_env(h), store.copy_env(w), store.copy_env(a), store.copy_env(caller)),
+        fn(mut tx, call_env) -> Result[(), lash.Refused] {
+            lash.open_session(mut tx, call_env.0, "m", All)?
+            let _ = lash.submit(
+                mut tx,
+                call_env.0,
+                call_env.2,
+                call_env.1,
+                call_env.3,
+                NextTurn,
+                lash.Submit(client_key: "key", text: "weather in San Francisco?"),
+            )?
+            lash.advance(mut tx, call_env.0, call_env.2, call_env.1, Kick)
+        },
+    )
     let Ok(Committed(_)) = prepared else {
         fail("retry setup did not commit")
     }
@@ -809,8 +1084,9 @@ fn law_typed_retry(tasks: Tasks, random: Random, seed: u64) -> bool waits {
     let waiting = retry_effect(db, h, key)
     let second_id = option.unwrap(waiting.trigger)
     let delayed = option.unwrap(retry_pending(db, h, second_id))
-    if first.trigger == waiting.trigger || runner.triggers.due_time(delayed) != at + 7000u64 ||
-        !waiting.stream {
+    if first.trigger == waiting.trigger
+        || runner.triggers.due_time(delayed) != at + 7000u64
+        || !waiting.stream {
         return false
     }
     clock.set_wall(mut hand, at + 7000u64)
@@ -821,18 +1097,32 @@ fn law_typed_retry(tasks: Tasks, random: Random, seed: u64) -> bool waits {
     if fallback.stream || fallback_id == second_id || runner.triggers.due_time(next) != drop_at {
         return false
     }
-    let req = result.unwrap(
-        lash.request(result.unwrap(store.reader(db, 0u64)), store.snapshot(db), h, key, fallback))
+    let req = result
+        .unwrap(lash.request(result.unwrap(store.reader(db)), store.snapshot(db), h, key, fallback))
     let mut sink: Option[lash.preview.Source] = None
-    let reply = reply_with("200 OK", "application/json",
-        "{\"choices\":[{\"message\":{\"content\":\"complete\"},\"finish_reason\":\"stop\"}],\"usage\":{\"prompt_tokens\":5,\"completion_tokens\":2}}")
-    let (completed, heard) = exchange_preview(tasks, seed, OpenAi, Some(take reply),
-        provider.bounds(), take req, mut sink)
+    let reply = reply_with(
+        "200 OK",
+        "application/json",
+        "{\"choices\":[{\"message\":{\"content\":\"complete\"},\"finish_reason\":\"stop\"}],\"usage\":{\"prompt_tokens\":5,\"completion_tokens\":2}}",
+    )
+    let (
+        completed,
+        heard,
+    ) = exchange_preview(
+        tasks,
+        seed,
+        OpenAi,
+        Some(take reply),
+        provider.bounds(),
+        take req,
+        mut sink,
+    )
     let Ok(answer) = completed else {
         return false
     }
-    if answer.text != "complete" || !has(heard, "\"stream\":false") || has(heard,
-        "stream_options") {
+    if answer.text != "complete"
+        || !has(heard, "\"stream\":false")
+        || has(heard, "stream_options") {
         return false
     }
     let _ = file_fault(mut db, h, a, w, key, next, StreamDropped("fallback cut too"))
@@ -857,8 +1147,12 @@ fn law_blob_excerpt() -> bool {
     if lash.truncate_middle(text, 26u64) != want {
         return false
     }
-    let ref = lash.BlobRef(digest: list.new(), len: 34u64, mime: "text/plain",
-        excerpt: Some(clone(excerpt)))
+    let ref = lash.BlobRef(
+        digest: list.new(),
+        len: 34u64,
+        mime: "text/plain",
+        excerpt: Some(clone(excerpt)),
+    )
     let mut req = simple_request()
     let shown = lash.worded(Returned(Blob(clone(ref))))
     list.push(mut req.messages, ToolResult("c", Returned(Blob(take ref)), take shown))
@@ -893,61 +1187,112 @@ fn test_harness_fixes(tasks: Tasks, random: Random, seed_grant: Env) -> Result[(
 }
 
 fn read_session(db: store.Db, h: lash.Handles) -> lash.Session waits {
-    option.unwrap(result.unwrap(
-        store.get(result.unwrap(store.reader(db, 0u64)), store.snapshot(db), h.session, 0u64)))
+    option
+        .unwrap(result
+        .unwrap(store.get(result.unwrap(store.reader(db)), store.snapshot(db), h.session, 0u64)))
 }
 
-fn pending_id(db: store.Db, h: lash.Handles, wanted: runner.triggers.Id) ->
-    runner.triggers.Pending waits {
-    option.unwrap(result.unwrap(runner.triggers.next_pending(result.unwrap(store.reader(db, 0u64)),
-        store.snapshot(db), h.triggers, scoped fn(id) {
-        id != wanted
-    })))
+fn pending_id(
+    db: store.Db,
+    h: lash.Handles,
+    wanted: runner.triggers.Id,
+) -> runner.triggers.Pending waits {
+    option
+        .unwrap(result
+        .unwrap(runner.triggers.next_pending(
+        result.unwrap(store.reader(db)),
+        store.snapshot(db),
+        h.triggers,
+        scoped fn(id) {
+            id != wanted
+        },
+    )))
 }
 
 fn warm_agent() -> lash.Agent[Clock, ()] {
     let mut a = lash.agent("warm", "m", code.describe(retry_model), ())
-    a.keep_warm = Some(
-        lash.KeepWarm(cache: Ephemeral, lifetime_ms: 5000u64, margin_ms: 1000u64, requests: 2u64))
+    a
+        .keep_warm = Some(lash.KeepWarm(
+        cache: Ephemeral,
+        lifetime_ms: 5000u64,
+        margin_ms: 1000u64,
+        requests: 2u64,
+    ))
     take a
 }
 
 fn warm_tick(mut db: store.Db, h: lash.Handles, w: lash.Wiring, wake: lash.Wake) waits {
-    let advanced = store.run(mut db, None,
-        (store.copy_env(h), store.copy_env(w), store.copy_env(wake)), fn(mut tx, call_env) ->
-        Result[(), lash.Refused] {
-        lash.advance(mut tx, call_env.0, warm_agent(), call_env.1, clone(call_env.2))
-    })
+    let advanced = store.run(
+        mut db,
+        None,
+        (store.copy_env(h), store.copy_env(w), store.copy_env(wake)),
+        fn(mut tx, call_env) -> Result[(), lash.Refused] {
+            lash.advance(mut tx, call_env.0, warm_agent(), call_env.1, clone(call_env.2))
+        },
+    )
     if let Ok(Committed(_)) = advanced {} else {
         fail("warm: advance refused")
     }
 }
 
-fn warm_answer(mut db: store.Db, h: lash.Handles, w: lash.Wiring, key: lash.EffectKey) ->
-    u64 waits {
+fn warm_answer(
+    mut db: store.Db,
+    h: lash.Handles,
+    w: lash.Wiring,
+    key: lash.EffectKey,
+) -> u64 waits {
     let e = retry_effect(db, h, key)
     let p = pending_id(db, h, option.unwrap(e.trigger))
-    let ran = store.run(mut db, None, (store.copy_env(h), store.copy_env(key), store.copy_env(w),
-        store.copy_env(e), store.copy_env(p)), fn(mut tx, call_env) -> Result[lash.Filed,
-        store.Error] {
-        let started = runner.triggers.start(mut tx, call_env.0.triggers, call_env.4,
-            b"revision") ?=> |_| Missing("warm trigger")
-        let Body(attempt) = started else {
-            return Error(Missing("warm attempt"))
-        }
-        let mut dispatched: lash.Effect = clone(call_env.3)
-        dispatched.phase = Dispatched(runner.triggers.number(attempt))
-        dispatched.dispatches = 1u64
-        store.put(mut tx, call_env.0.effects, call_env.1, dispatched)?
-        let answer = lash.Answer(text: "answered", calls: list.new(), stop: "stop",
-            usage: lash.Usage(input: 0u64, output: 0u64, cache_read: 0u64, cache_write: 0u64,
-            reasoning: 0u64))
-        let filed = lash.settle(mut tx, call_env.0, warm_agent(), call_env.2, attempt,
-            lash.Settle(key: call_env.1, receipt: Some(Model(take answer))))?
-        runner.triggers.finish(mut tx, call_env.0.triggers, attempt, Returned(b"")) ?=> |_| Missing(
-            "finish warm trigger")
-        Ok(filed)
-    })
+    let ran = store.run(
+        mut db,
+        None,
+        (
+            store.copy_env(h),
+            store.copy_env(key),
+            store.copy_env(w),
+            store.copy_env(e),
+            store.copy_env(p),
+        ),
+        fn(mut tx, call_env) -> Result[lash.Filed, store.Error] {
+            let started = runner.triggers.start(
+                mut tx,
+                call_env.0.triggers,
+                call_env.4,
+                b"revision",
+            )
+                ?=> |_| Missing("warm trigger")
+            let Body(attempt) = started else {
+                return Error(Missing("warm attempt"))
+            }
+            let mut dispatched: lash.Effect = clone(call_env.3)
+            dispatched.phase = Dispatched(runner.triggers.number(attempt))
+            dispatched.dispatches = 1u64
+            store.put(mut tx, call_env.0.effects, call_env.1, dispatched)?
+            let answer = lash.Answer(
+                text: "answered",
+                calls: list.new(),
+                stop: "stop",
+                usage: lash.Usage(
+                    input: 0u64,
+                    output: 0u64,
+                    cache_read: 0u64,
+                    cache_write: 0u64,
+                    reasoning: 0u64,
+                ),
+            )
+            let filed = lash.settle(
+                mut tx,
+                call_env.0,
+                warm_agent(),
+                call_env.2,
+                attempt,
+                lash.Settle(key: call_env.1, receipt: Some(Model(take answer))),
+            )?
+            runner.triggers.finish(mut tx, call_env.0.triggers, attempt, Returned(b""))
+                ?=> |_| Missing("finish warm trigger")
+            Ok(filed)
+        },
+    )
     match ran {
         Ok(Committed(store.Done(value: Recorded, info: info, ..))) => option.unwrap(info).at,
         _ => fail("warm: model answer did not settle"),
@@ -958,9 +1303,10 @@ fn warm_wait(db: store.Db, h: lash.Handles, due: u64) -> runner.triggers.Id wait
     let Some(Waiting(_, park, _)) = read_session(db, h).warm else {
         fail("warm: no timer")
     }
-    let reader = result.unwrap(store.reader(db, 0u64))
-    let id = option.unwrap(
-        result.unwrap(runner.park.pending_trigger(reader, store.snapshot(db), h.wakes, park)))
+    let reader = result.unwrap(store.reader(db))
+    let id = option
+        .unwrap(result
+        .unwrap(runner.park.pending_trigger(reader, store.snapshot(db), h.wakes, park)))
     if runner.triggers.due_time(pending_id(db, h, id)) != due {
         fail("warm: wrong due time")
     }
@@ -968,12 +1314,23 @@ fn warm_wait(db: store.Db, h: lash.Handles, due: u64) -> runner.triggers.Id wait
 }
 
 fn warm_submit(mut db: store.Db, h: lash.Handles, w: lash.Wiring, key: String) waits {
-    let ran = store.run(mut db, None, (store.copy_env(h), store.copy_env(key), store.copy_env(w)),
+    let ran = store.run(
+        mut db,
+        None,
+        (store.copy_env(h), store.copy_env(key), store.copy_env(w)),
         fn(mut tx, call_env) -> Result[lash.Disposition, lash.Refused] {
-        let caller = store.Caller(issuer: 1u8, subject: b"warm")
-        lash.submit(mut tx, call_env.0, warm_agent(), call_env.2, caller, NextTurn,
-            lash.Submit(client_key: clone(call_env.1), text: "keep this prefix"))
-    })
+            let caller = store.Caller(issuer: 1u8, subject: b"warm")
+            lash.submit(
+                mut tx,
+                call_env.0,
+                warm_agent(),
+                call_env.2,
+                caller,
+                NextTurn,
+                lash.Submit(client_key: clone(call_env.1), text: "keep this prefix"),
+            )
+        },
+    )
     if let Ok(Committed(_)) = ran {} else {
         fail("warm: submit refused")
     }
@@ -989,9 +1346,14 @@ fn law_warm_bounds(tasks: Tasks, random: Random, seed: Option[u64]) -> Result[()
     let mut db = result.unwrap(store.memory(time, random, take opening))
     let h = result.unwrap(store.bind_declaration(mut db, Migrate, lash.declare_tables))
     let w = result.unwrap(lash.wiring(code.describe(retry_advance), code.describe(retry_entry)))
-    let opened = store.run(mut db, None, h, fn(mut tx, call_env) -> Result[(), lash.Refused] {
-        lash.open_session(mut tx, call_env, "m", All)
-    })
+    let opened = store.run(
+        mut db,
+        None,
+        h,
+        fn(mut tx, call_env) -> Result[(), lash.Refused] {
+            lash.open_session(mut tx, call_env, "m", All)
+        },
+    )
     if let Ok(Committed(_)) = opened {} else {
         return Error(1u64)
     }
@@ -1006,8 +1368,12 @@ fn law_warm_bounds(tasks: Tasks, random: Random, seed: Option[u64]) -> Result[()
     warm_tick(mut db, h, w, Kick)
     let _ = warm_wait(db, h, answered + 4000u64)
     let before = read_session(db, h).next_pos
-    let p = lash.provider.Model(dialect: Anthropic, name: "m", max_tokens: 64u64,
-        cache_control: Ephemeral)
+    let p = lash.provider.Model(
+        dialect: Anthropic,
+        name: "m",
+        max_tokens: 64u64,
+        cache_control: Ephemeral,
+    )
     let mut due = answered + 4000u64
     if let Some(n) = seed {
         let mut plan = std.sim.world.plan(n)
@@ -1032,13 +1398,23 @@ fn law_warm_bounds(tasks: Tasks, random: Random, seed: Option[u64]) -> Result[()
         warm_tick(mut db, h, w, Warm(0u64))
         let key = lash.EffectKey(run: 0u64, round: 0u64, kind: lash.WARM, ordinal: ordinal)
         let refresh = retry_effect(db, h, key)
-        let req = result.unwrap(lash.request(result.unwrap(store.reader(db, 0u64)),
-            store.snapshot(db), h, key, refresh))
+        let req = result
+            .unwrap(lash.request(
+            result.unwrap(store.reader(db)),
+            store.snapshot(db),
+            h,
+            key,
+            refresh,
+        ))
         let wire = result.unwrap(provider.body(p, req))
-        if req.stream || !req.warm || list.len(req.messages) != 1u64 || !has(wire,
-            "\"max_tokens\":1") || !has(wire, "\"stream\":false") || !has(wire,
-            "keep this prefix") || has(wire, "answered") || refresh.cutoff.tail_pos != retry_effect(
-            db, h, model).cutoff.tail_pos {
+        if req.stream
+            || !req.warm
+            || list.len(req.messages) != 1u64
+            || !has(wire, "\"max_tokens\":1")
+            || !has(wire, "\"stream\":false")
+            || !has(wire, "keep this prefix")
+            || has(wire, "answered")
+            || refresh.cutoff.tail_pos != retry_effect(db, h, model).cutoff.tail_pos {
             return Error(5u64)
         }
         let at = warm_answer(mut db, h, w, key)
@@ -1076,13 +1452,22 @@ fn law_warm_bounds(tasks: Tasks, random: Random, seed: Option[u64]) -> Result[()
     }
     let third = lash.EffectKey(run: 2u64, round: 0u64, kind: lash.MODEL, ordinal: 0u64)
     let _ = warm_answer(mut db, h, w, third)
-    let off = store.run(mut db, None, (store.copy_env(h), store.copy_env(w)), fn(mut tx,
-        call_env) -> Result[(), lash.Refused] {
-        let mut a = warm_agent()
-        a.keep_warm = Some(
-            lash.KeepWarm(cache: Off, lifetime_ms: 5000u64, margin_ms: 1000u64, requests: 2u64))
-        lash.advance(mut tx, call_env.0, a, call_env.1, Kick)
-    })
+    let off = store.run(
+        mut db,
+        None,
+        (store.copy_env(h), store.copy_env(w)),
+        fn(mut tx, call_env) -> Result[(), lash.Refused] {
+            let mut a = warm_agent()
+            a
+                .keep_warm = Some(lash.KeepWarm(
+                cache: Off,
+                lifetime_ms: 5000u64,
+                margin_ms: 1000u64,
+                requests: 2u64,
+            ))
+            lash.advance(mut tx, call_env.0, a, call_env.1, Kick)
+        },
+    )
     if let Ok(Committed(_)) = off {} else {
         return Error(11u64)
     }

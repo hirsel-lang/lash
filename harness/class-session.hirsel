@@ -27,21 +27,31 @@ fn class_key(id: SessionIdentity) -> Bytes {
 }
 
 // The Hub supplies its authenticated tenant and the session's initial reader.
-pub fn ensure_class_session(class: places.Places, id: SessionIdentity, seed: ClassSessionSeed) ->
-    Result[places.Ensured, places.Refused] waits {
+pub fn ensure_class_session(
+    class: places.Places,
+    id: SessionIdentity,
+    seed: ClassSessionSeed,
+) -> Result[places.Ensured, places.Refused] waits {
     let Some(raw) = encoded(seed) else {
         return Error(Denied)
     }
     places.ensure(class, class_key(id), raw)
 }
 
-pub fn remove_class_session(class: places.Places, id: SessionIdentity) -> Result[(),
-    places.Refused] waits {
-    places.remove(class, class_key(id))
+pub fn remove_class_session(
+    class: places.Places,
+    id: SessionIdentity,
+    expected: places.PlaceKey,
+) -> Result[(), places.Refused] waits {
+    places.remove(class, class_key(id), expected)
 }
 
-pub fn list_class_sessions(class: places.Places, tenant: Bytes, after: Option[places.PlaceKey],
-    limit: u32) -> Result[List[places.Child], places.Refused] waits {
+pub fn list_class_sessions(
+    class: places.Places,
+    tenant: Bytes,
+    after: Option[places.PlaceKey],
+    limit: u32,
+) -> Result[List[places.Child], places.Refused] waits {
     places.list(places.within(class, tenant_prefix(tenant)), after, limit)
 }
 
@@ -54,16 +64,21 @@ pub fn class_session(seed: places.Seed) -> Result[ClassSession, Refused] {
     let mut at = 0u64
     let tenant = std.codec.take_key_bytes(key, mut at) ?=> |_| Malformed("class session key")
     let session: Bytes = clone(list.slice(key, at, list.len(key)))
-    Ok(ClassSession(identity: SessionIdentity(tenant: take tenant, session: take session),
-        seed: take config))
+    Ok(ClassSession(
+        identity: SessionIdentity(tenant: take tenant, session: take session),
+        seed: take config,
+    ))
 }
 
 // Call from the child's initialization transaction. Only genesis grants the initial reader.
-pub fn start_class_session(mut tx: store.Tx, h: Handles, child: ClassSession) -> Result[(),
-    Refused] {
+pub fn start_class_session(
+    mut tx: store.Tx,
+    h: Handles,
+    child: ClassSession,
+) -> Result[(), Refused] {
     if let Some(row) = kept(store.fetch(tx, h.meters.session, 0u64))? {
-        if row.identity.tenant == child.identity.tenant && row.identity.session ==
-            child.identity.session {
+        if row.identity.tenant == child.identity.tenant
+            && row.identity.session == child.identity.session {
             return Ok(())
         }
         return Error(Conflict)

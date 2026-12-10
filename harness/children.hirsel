@@ -35,8 +35,9 @@ pub type ChildDelivery: codec + send {
 
 pub type ChildReceive: codec + send = Ready(ChildDelivery) | Waiting
 
-pub type InsideBody[App: inert + send] = fn(mut store.Tx, Handles, App, Invoke) -> Result[Reply,
-    Fault]
+pub type InsideBody[
+    App: inert + send,
+] = fn(mut store.Tx, Handles, App, Invoke) -> Result[Reply, Fault]
 
 pub opaque type Invocation: send {
     parent: EffectKey,
@@ -76,15 +77,19 @@ type ChildOwner: codec + send {
 pub fn declare_children(mut d: store.Declare, mut h: Handles) -> Result[(), store.Error] {
     let roots: std.codec.Codec[ChildRoot] = std.codec.of()
     let owners: std.codec.Codec[ChildOwner] = std.codec.of()
-    h.children = Some(ChildTables(
+    h
+        .children = Some(ChildTables(
         roots: declare_table(mut d, "harness.child_roots", effect_key(), roots)?,
         owners: declare_table(mut d, "harness.child_owners", effect_key(), owners)?,
-        next: declare_table(mut d, "harness.child_next", effect_key(), std.codec.of_u64())?))
+        next: declare_table(mut d, "harness.child_next", effect_key(), std.codec.of_u64())?,
+    ))
     Ok(())
 }
 
-pub fn allow_child_driver(mut w: Wiring, entry: runner.triggers.Entry[EffectKey]) -> Result[(),
-    Refused] {
+pub fn allow_child_driver(
+    mut w: Wiring,
+    entry: runner.triggers.Entry[EffectKey],
+) -> Result[(), Refused] {
     runner.triggers.allow(mut w.entries, entry) ?=> |_| Storage
     Ok(())
 }
@@ -111,22 +116,44 @@ fn child_round(key: EffectKey) -> EffectKey {
     EffectKey(run: key.run, round: key.round, kind: MODEL, ordinal: 0u64)
 }
 
-fn child_driver(mut tx: store.Tx, h: Handles, w: Wiring, parent: EffectKey, mut root: ChildRoot) ->
-    Result[(), Refused] {
+fn child_driver(
+    mut tx: store.Tx,
+    h: Handles,
+    w: Wiring,
+    parent: EffectKey,
+    mut root: ChildRoot,
+) -> Result[(), Refused] {
     if root.driver == None {
-        let entry: runner.triggers.Entry[EffectKey] = runner.triggers.saved_entry(
-            root.destination) ?=> |_| Storage
-        root.driver = Some(armed(
-            runner.triggers.write(mut tx, h.triggers, w.entries, entry, parent, AfterCommit))?)
+        let entry: runner.triggers.Entry[
+            EffectKey,
+        ] = runner.triggers.saved_entry(root.destination) ?=> |_| Storage
+        root
+            .driver = Some(
+            armed(runner.triggers.write(
+                mut tx,
+                h.triggers,
+                w.entries,
+                entry,
+                parent,
+                AfterCommit,
+            ))?,
+        )
     }
     Ok(())
 }
 
 // The registered Inside callback invokes this while writing its own start record.
-pub fn park_children(mut tx: store.Tx, h: Handles, w: Wiring, invocation: Invocation,
-    policy: ChildPolicy, driver: runner.triggers.Entry[EffectKey]) -> Result[(), Refused] {
-    if policy.running == 0u64 || policy.running > policy.calls || !same_store(invocation.store,
-        store.info(mut tx).id.store) {
+pub fn park_children(
+    mut tx: store.Tx,
+    h: Handles,
+    w: Wiring,
+    invocation: Invocation,
+    policy: ChildPolicy,
+    driver: runner.triggers.Entry[EffectKey],
+) -> Result[(), Refused] {
+    if policy.running == 0u64
+        || policy.running > policy.calls
+        || !same_store(invocation.store, store.info(mut tx).id.store) {
         return Error(NotAllowed)
     }
     let tables = child_tables(h)?
@@ -138,9 +165,14 @@ pub fn park_children(mut tx: store.Tx, h: Handles, w: Wiring, invocation: Invoca
         return Error(NotAllowed)
     }
     if let Pending = member.phase {
-        let mut root = ChildRoot(descriptor: clone(invocation.descriptor), policy: clone(policy),
-            destination: runner.triggers.destination(driver), driver: None, members: list.new(),
-            sequence: 0u64)
+        let mut root = ChildRoot(
+            descriptor: clone(invocation.descriptor),
+            policy: clone(policy),
+            destination: runner.triggers.destination(driver),
+            driver: None,
+            members: list.new(),
+            sequence: 0u64,
+        )
         child_driver(mut tx, h, w, parent, mut root)?
         return kept(store.put(mut tx, tables.roots, parent, root))
     }
@@ -168,8 +200,12 @@ fn parent_live(mut tx: store.Tx, h: Handles, parent: EffectKey) -> Result[Effect
     parent_reachable(tx, h, parent, Some(at))
 }
 
-fn parent_reachable(tx: store.Tx, h: Handles, parent: EffectKey, at: Option[u64]) -> Result[Effect,
-    Refused] {
+fn parent_reachable(
+    tx: store.Tx,
+    h: Handles,
+    parent: EffectKey,
+    at: Option[u64],
+) -> Result[Effect, Refused] {
     let r = child_run(tx, h, parent)?
     if !(reader_allowed(tx, h, r.caller) ?=> |_| Storage) {
         return Error(NotAllowed)
@@ -199,22 +235,32 @@ fn parent_reachable(tx: store.Tx, h: Handles, parent: EffectKey, at: Option[u64]
     Ok(take member)
 }
 
-fn authorize_child_dispatch[G: send, App: inert + send](reader: store.Reader, snap: store.Snapshot,
-    h: Handles, a: Agent[G, App], key: EffectKey) -> bool waits {
+fn authorize_child_dispatch[G: send, App: inert + send](
+    reader: store.Reader,
+    snap: store.Snapshot,
+    h: Handles,
+    a: Agent[G, App],
+    key: EffectKey,
+) -> bool waits {
     if let None = h.children {
         return true
     }
-    let ran = store.look(reader, snap, Some(a.limits.inside_steps), (store.copy_env(h),
-        store.copy_env(a), key), fn(tx, env) -> Result[bool, Refused] {
-        let Some(owner) = owning_child(tx, env.0, env.2)? else {
-            return Ok(true)
-        }
-        let parent = parent_reachable(tx, env.0, owner.parent, None)?
-        let Some(member) = kept(store.fetch(tx, env.0.effects, env.2))? else {
-            return Ok(false)
-        }
-        check_child_policy(tx, env.0, env.1, env.2, parent, member, owner, false)
-    })
+    let ran = store.look(
+        reader,
+        snap,
+        Some(a.limits.inside_steps),
+        (store.copy_env(h), store.copy_env(a), key),
+        fn(tx, env) -> Result[bool, Refused] {
+            let Some(owner) = owning_child(tx, env.0, env.2)? else {
+                return Ok(true)
+            }
+            let parent = parent_reachable(tx, env.0, owner.parent, None)?
+            let Some(member) = kept(store.fetch(tx, env.0.effects, env.2))? else {
+                return Ok(false)
+            }
+            check_child_policy(tx, env.0, env.1, env.2, parent, member, owner, false)
+        },
+    )
     match ran {
         Ok(Seen(store.Seen(value: Ok(true), ..))) => true,
         _ => false,
@@ -239,9 +285,13 @@ fn scope_root(mut tx: store.Tx, h: Handles, scope: ChildScope) -> Result[ChildRo
     Ok(take root)
 }
 
-pub fn open_children[App: inert + send](mut tx: store.Tx, h: Handles, parent: EffectKey,
-    attempt: runner.triggers.Attempt, binding: StaticFn[InsideBody[App]]) -> Result[ChildScope,
-    Refused] {
+pub fn open_children[App: inert + send](
+    mut tx: store.Tx,
+    h: Handles,
+    parent: EffectKey,
+    attempt: runner.triggers.Attempt,
+    binding: StaticFn[InsideBody[App]],
+) -> Result[ChildScope, Refused] {
     let s = ChildScope(parent: parent, store: store.info(mut tx).id.store, attempt: attempt)
     let root = scope_root(mut tx, h, s)?
     if root.descriptor != code.identity(binding) {
@@ -276,8 +326,12 @@ fn child_identity[G: send, App: inert + send](t: Tool[G, App]) -> Bytes {
     }
 }
 
-fn pinned_child(tx: store.Tx, h: Handles, cutoff: Cutoff, name: String) -> Result[Option[ToolDef],
-    Refused] {
+fn pinned_child(
+    tx: store.Tx,
+    h: Handles,
+    cutoff: Cutoff,
+    name: String,
+) -> Result[Option[ToolDef], Refused] {
     if let Some(pos) = cutoff.tools_pos {
         if let Some(System(patch)) = kept(store.fetch(tx, h.entries, pos))? {
             if let Some(defs) = patch.tools {
@@ -292,8 +346,14 @@ fn pinned_child(tx: store.Tx, h: Handles, cutoff: Cutoff, name: String) -> Resul
     Ok(None)
 }
 
-fn eligible_child[G: send, App: inert + send](tx: store.Tx, h: Handles, a: Agent[G, App],
-    parent: EffectKey, e: Effect, name: String) -> Result[Option[Tool[G, App]], Refused] {
+fn eligible_child[G: send, App: inert + send](
+    tx: store.Tx,
+    h: Handles,
+    a: Agent[G, App],
+    parent: EffectKey,
+    e: Effect,
+    name: String,
+) -> Result[Option[Tool[G, App]], Refused] {
     if name == TOOL_SEARCH || !narrowed(session_of(tx, h)?, name) {
         return Ok(None)
     }
@@ -325,8 +385,12 @@ fn eligible_child[G: send, App: inert + send](tx: store.Tx, h: Handles, a: Agent
     Ok(Some(take tool))
 }
 
-pub fn child_bindings[G: send, App: inert + send](mut tx: store.Tx, h: Handles, a: Agent[G, App],
-    scope: ChildScope) -> Result[List[String], Refused] {
+pub fn child_bindings[G: send, App: inert + send](
+    mut tx: store.Tx,
+    h: Handles,
+    a: Agent[G, App],
+    scope: ChildScope,
+) -> Result[List[String], Refused] {
     let _ = scope_root(mut tx, h, scope)?
     let e = parent_live(mut tx, h, scope.parent)?
     let mut names: List[String] = list.new()
@@ -344,8 +408,12 @@ pub fn child_bindings[G: send, App: inert + send](mut tx: store.Tx, h: Handles, 
     Ok(take names)
 }
 
-fn existing_child(tx: store.Tx, tables: ChildTables, root: ChildRoot, id: u64) -> Result[Option[(
-    EffectKey, ChildOwner)], Refused] {
+fn existing_child(
+    tx: store.Tx,
+    tables: ChildTables,
+    root: ChildRoot,
+    id: u64,
+) -> Result[Option[(EffectKey, ChildOwner)], Refused] {
     for key in root.members {
         let Some(take owner) = kept(store.fetch(tx, tables.owners, key))? else {
             return Error(Storage)
@@ -358,8 +426,14 @@ fn existing_child(tx: store.Tx, tables: ChildTables, root: ChildRoot, id: u64) -
 }
 
 // Every batch reserves all its new ordinals before any child can be dispatched.
-pub fn submit_children[G: send, App: inert + send](mut tx: store.Tx, h: Handles, a: Agent[G, App],
-    w: Wiring, scope: ChildScope, requests: List[ChildRequest]) -> Result[List[ChildId], Refused] {
+pub fn submit_children[G: send, App: inert + send](
+    mut tx: store.Tx,
+    h: Handles,
+    a: Agent[G, App],
+    w: Wiring,
+    scope: ChildScope,
+    requests: List[ChildRequest],
+) -> Result[List[ChildId], Refused] {
     let mut root = scope_root(mut tx, h, scope)?
     let parent = scope.parent
     let e = parent_live(mut tx, h, parent)?
@@ -388,16 +462,28 @@ pub fn submit_children[G: send, App: inert + send](mut tx: store.Tx, h: Handles,
             list.push(mut ids, ChildId(vm: intent.id, effect: key))
             continue
         }
-        if list.len(intent.args) > INLINE_LIMIT || next >= a.limits.calls || list.len(
-            root.members) + list.len(staged) >= root.policy.calls {
+        if list.len(intent.args) > INLINE_LIMIT
+            || next >= a.limits.calls
+            || list.len(root.members) + list.len(staged) >= root.policy.calls {
             return Error(TooLarge)
         }
         let Some(tool) = eligible_child(tx, h, a, parent, e, intent.name)? else {
             return Error(NotAllowed)
         }
         let key = EffectKey(run: parent.run, round: parent.round, kind: TOOL, ordinal: next)
-        list.push(mut staged, (key, ChildOwner(parent: parent, request: clone(intent),
-            tool_identity: child_identity(tool), started: false, delivery: None)))
+        list.push(
+            mut staged,
+            (
+                key,
+                ChildOwner(
+                    parent: parent,
+                    request: clone(intent),
+                    tool_identity: child_identity(tool),
+                    started: false,
+                    delivery: None,
+                ),
+            ),
+        )
         list.push(mut ids, ChildId(vm: intent.id, effect: key))
         next += 1u64
     }
@@ -414,8 +500,14 @@ pub fn submit_children[G: send, App: inert + send](mut tx: store.Tx, h: Handles,
     Ok(take ids)
 }
 
-pub fn submit_child[G: send, App: inert + send](mut tx: store.Tx, h: Handles, a: Agent[G, App],
-    w: Wiring, scope: ChildScope, take intent: ChildRequest) -> Result[ChildId, Refused] {
+pub fn submit_child[G: send, App: inert + send](
+    mut tx: store.Tx,
+    h: Handles,
+    a: Agent[G, App],
+    w: Wiring,
+    scope: ChildScope,
+    take intent: ChildRequest,
+) -> Result[ChildId, Refused] {
     let mut requests: List[ChildRequest] = list.new()
     list.push(mut requests, take intent)
     let mut ids = submit_children(mut tx, h, a, w, scope, requests)?
@@ -425,8 +517,13 @@ pub fn submit_child[G: send, App: inert + send](mut tx: store.Tx, h: Handles, a:
     Ok(id)
 }
 
-fn next_ordinal(tx: store.Tx, h: Handles, id: u64, round: u64, direct: u64) -> Result[u64,
-    Refused] {
+fn next_ordinal(
+    tx: store.Tx,
+    h: Handles,
+    id: u64,
+    round: u64,
+    direct: u64,
+) -> Result[u64, Refused] {
     if let Some(tables) = h.children {
         let key = EffectKey(run: id, round: round, kind: MODEL, ordinal: 0u64)
         if let Some(next) = kept(store.fetch(tx, tables.next, key))? {
@@ -451,8 +548,14 @@ fn can_start_child(tx: store.Tx, t: ChildTables, root: ChildRoot) -> Result[bool
     Ok(running < root.policy.running)
 }
 
-fn admit_queued_child[G: send, App: inert + send](mut tx: store.Tx, h: Handles, a: Agent[G, App],
-    w: Wiring, key: EffectKey, take pending: ChildOwner) -> Result[bool, Refused] {
+fn admit_queued_child[G: send, App: inert + send](
+    mut tx: store.Tx,
+    h: Handles,
+    a: Agent[G, App],
+    w: Wiring,
+    key: EffectKey,
+    take pending: ChildOwner,
+) -> Result[bool, Refused] {
     let mut owner = take pending
     if owner.started {
         return Ok(true)
@@ -471,35 +574,62 @@ fn admit_queued_child[G: send, App: inert + send](mut tx: store.Tx, h: Handles, 
         Error(take why) => return Error(take why),
     }
     let original = child_run(tx, h, key)?
-    let given = Call(id: "child/\(key.ordinal:d)", name: clone(owner.request.name),
-        args: Inline(clone(owner.request.args)))
+    let given = Call(
+        id: "child/\(key.ordinal:d)",
+        name: clone(owner.request.name),
+        args: Inline(clone(owner.request.args)),
+    )
     let tool = eligible_child(tx, h, a, parent, e, given.name)?
     let use_tool = match take tool {
-        Some(take selected) if child_identity(selected) == owner.tool_identity => Some(
-            take selected),
+        Some(
+            take selected,
+        ) if child_identity(selected) == owner.tool_identity => Some(take selected),
         _ => None,
     }
-    let member = admit_member(mut tx, h, a, w, key, e.cutoff, original.caller, take given,
-        take use_tool, Some(e.deadline))?
+    let member = admit_member(
+        mut tx,
+        h,
+        a,
+        w,
+        key,
+        e.cutoff,
+        original.caller,
+        take given,
+        take use_tool,
+        Some(e.deadline),
+    )?
     owner.started = true
     kept(store.put(mut tx, h.effects, key, member))?
     kept(store.put(mut tx, tables.owners, key, owner))?
     Ok(true)
 }
 
-fn approved_child(tx: store.Tx, h: Handles, key: EffectKey, expected: Bytes) -> Result[bool,
-    Refused] {
+fn approved_child(
+    tx: store.Tx,
+    h: Handles,
+    key: EffectKey,
+    expected: Bytes,
+) -> Result[bool, Refused] {
     let wait = WaitKey(run: key.run, slot: key.ordinal, kind: APPROVAL, generation: key.round)
     let decision = kept(store.fetch(tx, h.waits, wait))?
-    Ok(match decision {
-        Some(Decided(saved, true)) => saved == expected,
-        _ => false,
-    })
+    Ok(
+        match decision {
+            Some(Decided(saved, true)) => saved == expected,
+            _ => false,
+        },
+    )
 }
 
-fn check_child_policy[G: send, App: inert + send](tx: store.Tx, h: Handles, a: Agent[G, App],
-    key: EffectKey, parent: Effect, member: Effect, owner: ChildOwner, allow_hold: bool) -> Result[
-    bool, Refused] {
+fn check_child_policy[G: send, App: inert + send](
+    tx: store.Tx,
+    h: Handles,
+    a: Agent[G, App],
+    key: EffectKey,
+    parent: Effect,
+    member: Effect,
+    owner: ChildOwner,
+    allow_hold: bool,
+) -> Result[bool, Refused] {
     let Some(call) = view member.call else {
         return Ok(false)
     }
@@ -509,11 +639,16 @@ fn check_child_policy[G: send, App: inert + send](tx: store.Tx, h: Handles, a: A
     if child_identity(t) != owner.tool_identity {
         return Ok(false)
     }
-    let mut repaired_call = Call(id: clone(call.id), name: clone(call.name),
-        args: Inline(clone(owner.request.args)))
+    let mut repaired_call = Call(
+        id: clone(call.id),
+        name: clone(call.name),
+        args: Inline(clone(owner.request.args)),
+    )
     let repaired_ok = match repaired(t, a.limits, mut repaired_call) {
-        Ok(()) => same_args(repaired_call.args, call.args) && checked_arguments(t, a.limits,
-            repaired_call.args) == Ok(()),
+        Ok(
+            (),
+        ) => same_args(repaired_call.args, call.args)
+            && checked_arguments(t, a.limits, repaired_call.args) == Ok(()),
         Error(_) => false,
     }
     if !repaired_ok {
@@ -538,8 +673,14 @@ fn same_args(a: Payload, b: Payload) -> bool {
     }
 }
 
-fn child_grant[G: send, App: inert + send](mut tx: store.Tx, h: Handles, a: Agent[G, App],
-    key: EffectKey, member: Effect, allow_hold: bool) -> Result[bool, Refused] {
+fn child_grant[G: send, App: inert + send](
+    mut tx: store.Tx,
+    h: Handles,
+    a: Agent[G, App],
+    key: EffectKey,
+    member: Effect,
+    allow_hold: bool,
+) -> Result[bool, Refused] {
     let Some(owner) = owning_child(tx, h, key)? else {
         return Ok(true)
     }
@@ -550,8 +691,11 @@ fn child_grant[G: send, App: inert + send](mut tx: store.Tx, h: Handles, a: Agen
     }
 }
 
-fn child_projection[G: send, App: inert + send](a: Agent[G, App], call: Call, outcome: Outcome) ->
-    Option[Presented] {
+fn child_projection[G: send, App: inert + send](
+    a: Agent[G, App],
+    call: Call,
+    outcome: Outcome,
+) -> Option[Presented] {
     let Some(hook) = a.presenter else {
         return Some(worded(outcome))
     }
@@ -567,8 +711,14 @@ fn child_projection[G: send, App: inert + send](a: Agent[G, App], call: Call, ou
     }
 }
 
-fn child_receipt[G: send, App: inert + send](mut tx: store.Tx, h: Handles, a: Agent[G, App],
-    w: Wiring, key: EffectKey, e: Effect) -> Result[bool, Refused] {
+fn child_receipt[G: send, App: inert + send](
+    mut tx: store.Tx,
+    h: Handles,
+    a: Agent[G, App],
+    w: Wiring,
+    key: EffectKey,
+    e: Effect,
+) -> Result[bool, Refused] {
     let Some(take saved) = owning_child(tx, h, key)? else {
         return Ok(false)
     }
@@ -590,8 +740,9 @@ fn child_receipt[G: send, App: inert + send](mut tx: store.Tx, h: Handles, a: Ag
     let (child_status, take text) = match outcome {
         Returned(_) => if child_grant(mut tx, h, a, key, e, false)? {
             match child_projection(a, call, outcome) {
-                Some(Presented(text: take shown, error: false)) if string.byte_len(shown) <=
-                    CHILD_WIRE_LIMIT => (Succeeded, take shown),
+                Some(
+                    Presented(text: take shown, error: false),
+                ) if string.byte_len(shown) <= CHILD_WIRE_LIMIT => (Succeeded, take shown),
                 Some(p) if string.byte_len(p.text) > CHILD_WIRE_LIMIT => (WireLimit, string.new()),
                 _ => (Denied, string.from("Tool result was withheld.")),
             }
@@ -600,8 +751,9 @@ fn child_receipt[G: send, App: inert + send](mut tx: store.Tx, h: Handles, a: Ag
         },
         Failed(_) => if child_grant(mut tx, h, a, key, e, false)? {
             match child_projection(a, call, outcome) {
-                Some(Presented(text: take shown, ..)) if string.byte_len(shown) <=
-                    CHILD_WIRE_LIMIT => (Failed, take shown),
+                Some(
+                    Presented(text: take shown, ..),
+                ) if string.byte_len(shown) <= CHILD_WIRE_LIMIT => (Failed, take shown),
                 Some(_) => (WireLimit, string.new()),
                 None => (Denied, string.from("Tool result was withheld.")),
             }
@@ -613,9 +765,15 @@ fn child_receipt[G: send, App: inert + send](mut tx: store.Tx, h: Handles, a: Ag
         InDoubt => (InDoubt, string.from("The call may have taken effect.")),
     }
     root.sequence = add_usage(root.sequence, 1u64)?
-    owner.delivery = Some(ChildDelivery(id: ChildId(vm: owner.request.id, effect: key),
-        name: clone(owner.request.name), sequence: root.sequence, at_ms: now(mut tx),
-        status: child_status, text: take text))
+    owner
+        .delivery = Some(ChildDelivery(
+        id: ChildId(vm: owner.request.id, effect: key),
+        name: clone(owner.request.name),
+        sequence: root.sequence,
+        at_ms: now(mut tx),
+        status: child_status,
+        text: take text,
+    ))
     child_driver(mut tx, h, w, owner.parent, mut root)?
     kept(store.put(mut tx, tables.roots, owner.parent, root))?
     kept(store.put(mut tx, tables.owners, key, owner))?
@@ -624,8 +782,13 @@ fn child_receipt[G: send, App: inert + send](mut tx: store.Tx, h: Handles, a: Ag
 
 const CHILD_WIRE_LIMIT: u64 = 16384u64
 
-fn review_delivery[G: send, App: inert + send](mut tx: store.Tx, h: Handles, a: Agent[G, App],
-    key: EffectKey, delivery: ChildDelivery) -> Result[(), Refused] {
+fn review_delivery[G: send, App: inert + send](
+    mut tx: store.Tx,
+    h: Handles,
+    a: Agent[G, App],
+    key: EffectKey,
+    delivery: ChildDelivery,
+) -> Result[(), Refused] {
     match delivery.status {
         Revoked => Error(NotAllowed),
         Succeeded => check_disclosure(mut tx, h, a, key, delivery),
@@ -634,8 +797,13 @@ fn review_delivery[G: send, App: inert + send](mut tx: store.Tx, h: Handles, a: 
     }
 }
 
-fn check_disclosure[G: send, App: inert + send](mut tx: store.Tx, h: Handles, a: Agent[G, App],
-    key: EffectKey, expected: ChildDelivery) -> Result[(), Refused] {
+fn check_disclosure[G: send, App: inert + send](
+    mut tx: store.Tx,
+    h: Handles,
+    a: Agent[G, App],
+    key: EffectKey,
+    expected: ChildDelivery,
+) -> Result[(), Refused] {
     let Some(e) = kept(store.fetch(tx, h.effects, key))? else {
         return Error(Storage)
     }
@@ -660,8 +828,13 @@ fn check_disclosure[G: send, App: inert + send](mut tx: store.Tx, h: Handles, a:
     Error(NotAllowed)
 }
 
-pub fn receive_child[G: send, App: inert + send](mut tx: store.Tx, h: Handles, a: Agent[G, App],
-    scope: ChildScope, after: u64) -> Result[ChildReceive, Refused] {
+pub fn receive_child[G: send, App: inert + send](
+    mut tx: store.Tx,
+    h: Handles,
+    a: Agent[G, App],
+    scope: ChildScope,
+    after: u64,
+) -> Result[ChildReceive, Refused] {
     let mut root = scope_root(mut tx, h, scope)?
     let _ = parent_live(mut tx, h, scope.parent)?
     if after > root.sequence {
@@ -692,8 +865,12 @@ pub fn receive_child[G: send, App: inert + send](mut tx: store.Tx, h: Handles, a
     Ok(Waiting)
 }
 
-pub fn yield_children(mut tx: store.Tx, h: Handles, w: Wiring, scope: ChildScope) -> Result[(),
-    Refused] {
+pub fn yield_children(
+    mut tx: store.Tx,
+    h: Handles,
+    w: Wiring,
+    scope: ChildScope,
+) -> Result[(), Refused] {
     let mut root = scope_root(mut tx, h, scope)?
     let _ = parent_live(mut tx, h, scope.parent)?
     let tables = child_tables(h)?
@@ -702,9 +879,17 @@ pub fn yield_children(mut tx: store.Tx, h: Handles, w: Wiring, scope: ChildScope
     kept(store.put(mut tx, tables.roots, scope.parent, root))
 }
 
-pub fn finish_children[G: send, App: inert + send](mut tx: store.Tx, h: Handles, a: Agent[G, App],
-    w: Wiring, scope: ChildScope, consumed: u64, steps: u64, take outcome: Outcome,
-    revoked: StaticFn[fn() -> Outcome]) -> Result[Filed, Refused] {
+pub fn finish_children[G: send, App: inert + send](
+    mut tx: store.Tx,
+    h: Handles,
+    a: Agent[G, App],
+    w: Wiring,
+    scope: ChildScope,
+    consumed: u64,
+    steps: u64,
+    take outcome: Outcome,
+    revoked: StaticFn[fn() -> Outcome],
+) -> Result[Filed, Refused] {
     let root = scope_root(mut tx, h, scope)?
     let tables = child_tables(h)?
     let parent = scope.parent
@@ -734,11 +919,18 @@ pub fn finish_children[G: send, App: inert + send](mut tx: store.Tx, h: Handles,
         }
     }
     record_tool_steps(mut tx, h, parent, steps)?
-    resume_tool(mut tx, h, a, w, parent, if valid {
-        take outcome
-    } else {
-        (code.callable(revoked))()
-    })
+    resume_tool(
+        mut tx,
+        h,
+        a,
+        w,
+        parent,
+        if valid {
+            take outcome
+        } else {
+            (code.callable(revoked))()
+        },
+    )
 }
 
 fn close_children(mut tx: store.Tx, h: Handles, parent: EffectKey) -> Result[(), Refused] {
@@ -775,8 +967,13 @@ pub type ChildApproval: codec + send {
 }
 
 // Use the Caller bound to the approver's wire session.
-pub fn child_approval[G: send, App: inert + send](mut tx: store.Tx, h: Handles, a: Agent[G, App],
-    caller: store.Caller, key: EffectKey) -> Result[Option[ChildApproval], Refused] {
+pub fn child_approval[G: send, App: inert + send](
+    mut tx: store.Tx,
+    h: Handles,
+    a: Agent[G, App],
+    caller: store.Caller,
+    key: EffectKey,
+) -> Result[Option[ChildApproval], Refused] {
     let run = child_run(tx, h, key)?
     if caller.issuer != run.caller.issuer || caller.subject != run.caller.subject {
         return Error(NotAllowed)
@@ -790,8 +987,11 @@ pub fn child_approval[G: send, App: inert + send](mut tx: store.Tx, h: Handles, 
     if let Held = member.phase {
         if child_grant(mut tx, h, a, key, member, true)? {
             if let Some(Call(name: name, args: Inline(arguments), ..)) = view member.call {
-                return Ok(Some(ChildApproval(parent: owner.parent, name: clone(name),
-                    arguments: clone(arguments))))
+                return Ok(Some(ChildApproval(
+                    parent: owner.parent,
+                    name: clone(name),
+                    arguments: clone(arguments),
+                )))
             }
         }
     }

@@ -17,21 +17,59 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  check:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup-hirsel
+      - run: |
+          hirsel fetch harness --locked
+          hirsel fmt --check .
+          for member in harness harness/serve harness/ts-client/gateway notes; do
+            hirsel check "$member" --frozen
+            hirsel audit "$member" --locked
+          done
+          hirsel pack harness --frozen -o "$RUNNER_TEMP/lash.hpkg"
+      - name: Add Lash to a new consumer
+        working-directory: ${{ runner.temp }}
+        run: |
+          hirsel new consumer
+          cd consumer
+          hirsel add "github:$GITHUB_REPOSITORY/harness@$GITHUB_SHA" --allow Dir,Net,Clock,Random,Tasks,Secret,Cred,Places,Seed </dev/null
+
   laws:
-    uses: hirsel-lang/.github/.github/workflows/package-laws.yml@c80739d56db14466115377517ea348059ed8fb93
-    with:
-      allow: '{"harness":"Dir,Net,Clock,Random,Tasks,Secret,Cred,Places,Seed"}'
-      add-paths: |-
-        harness
-      paths: |-
-        harness
-        notes
-        harness/serve
-        harness/ts-client/gateway
-      tests: harness
-      checks: |
-        hirsel fmt --check .
-        hirsel audit --frozen
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        backend: [cranelift, llvm]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup-hirsel
+      - name: Run every listed law on the selected backend
+        env:
+          BACKEND: ${{ matrix.backend }}
+        run: |
+          hirsel fetch harness --locked
+          laws="$RUNNER_TEMP/list.json"
+          results="$RUNNER_TEMP/results.json"
+          hirsel test harness --frozen --list --json > "$laws"
+          status=0
+          hirsel test harness --frozen --rerun --backend "$BACKEND" -j 2 --test-timeout 300 --json > "$results" || status=$?
+          jq -r '.result.tests[]? | select(.passed != true) | [.definition, .failure.kind, .status] | @tsv' "$results"
+          test "$status" -eq 0
+          jq -se --arg backend "$BACKEND" '
+            def ids: map([.definition, .seed]) | sort;
+            .[0].result.tests as $expected | .[1].result.tests as $actual |
+            ($expected | length > 0) and
+            ($expected | ids | unique) == ($actual | ids) and
+            all($actual[]; .engine == $backend and .source == "executed" and .passed)
+          ' "$laws" "$results"
 
   scripted:
     runs-on: ubuntu-24.04
@@ -40,7 +78,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-      - uses: hirsel-lang/.github/.github/actions/setup-hirsel-github@9f1e88da356426563542c8826f11c91b276e7c18
+      - uses: ./.github/actions/setup-hirsel
       - uses: actions/setup-node@v4
         with:
           node-version: '24'

@@ -10,55 +10,162 @@ fn live(take life: Life) -> Result[runner.Ended, runner.StartError] waits {
     runner.operate(take config, take stop, status, None)
 }
 
-type Registered = StaticFn[fn(mut runner.Registry[Grants, lash.Handles]) -> Result[(),
-    runner.RegisterError]]
+type Registered = StaticFn[
+    fn(mut runner.Registry[Grants, lash.Handles]) -> Result[(), runner.RegisterError],
+]
 
-fn settings(dir: Dir, clock: Clock, random: Random, tasks: Tasks, net: Net, telemetry: Telemetry,
-    take s: Services, idle: Option[u64]) -> runner.PlaceConfig[Grants, lash.Handles, Services, ()] {
-    settings_of(code.describe(place), lash.entries(result.unwrap(wired())), dir, clock, random,
-        tasks, net, telemetry, take s, idle)
+fn settings(
+    dir: Dir,
+    clock: Clock,
+    random: Random,
+    tasks: Tasks,
+    net: Net,
+    telemetry: Telemetry,
+    take s: Services,
+    idle: Option[u64],
+) -> runner.PlaceConfig[Grants, lash.Handles, Services, ()] {
+    settings_of(
+        code.describe(place),
+        lash.entries(result.unwrap(wired())),
+        dir,
+        clock,
+        random,
+        tasks,
+        net,
+        telemetry,
+        take s,
+        idle,
+    )
 }
 
-fn settings_of(registered: Registered, take allowed: runner.triggers.Entries, dir: Dir,
-    clock: Clock, random: Random, tasks: Tasks, net: Net, telemetry: Telemetry, take s: Services,
-    idle: Option[u64]) -> runner.PlaceConfig[Grants, lash.Handles, Services, ()] {
-    place_settings(registered, take allowed, dir, clock, random, tasks, net, telemetry, take s,
-        idle, false)
+fn settings_of(
+    registered: Registered,
+    take allowed: runner.triggers.Entries,
+    dir: Dir,
+    clock: Clock,
+    random: Random,
+    tasks: Tasks,
+    net: Net,
+    telemetry: Telemetry,
+    take s: Services,
+    idle: Option[u64],
+) -> runner.PlaceConfig[Grants, lash.Handles, Services, ()] {
+    place_settings(
+        registered,
+        take allowed,
+        dir,
+        clock,
+        random,
+        tasks,
+        net,
+        telemetry,
+        take s,
+        idle,
+        false,
+    )
 }
 
 // `settings_of` with the loopback credential binding and the bind mint it needs.
-fn wired_settings_of(registered: Registered, take allowed: runner.triggers.Entries, dir: Dir,
-    clock: Clock, random: Random, tasks: Tasks, net: Net, telemetry: Telemetry, take s: Services,
-    idle: Option[u64]) -> runner.PlaceConfig[Grants, lash.Handles, Services, ()] {
-    place_settings(registered, take allowed, dir, clock, random, tasks, net, telemetry, take s,
-        idle, true)
+fn wired_settings_of(
+    registered: Registered,
+    take allowed: runner.triggers.Entries,
+    dir: Dir,
+    clock: Clock,
+    random: Random,
+    tasks: Tasks,
+    net: Net,
+    telemetry: Telemetry,
+    take s: Services,
+    idle: Option[u64],
+) -> runner.PlaceConfig[Grants, lash.Handles, Services, ()] {
+    place_settings(
+        registered,
+        take allowed,
+        dir,
+        clock,
+        random,
+        tasks,
+        net,
+        telemetry,
+        take s,
+        idle,
+        true,
+    )
 }
 
-fn place_settings(registered: Registered, take allowed: runner.triggers.Entries, dir: Dir,
-    clock: Clock, random: Random, tasks: Tasks, net: Net, telemetry: Telemetry, take s: Services,
-    idle: Option[u64], ingress: bool) -> runner.PlaceConfig[Grants, lash.Handles, Services, ()] {
-    let config = runner.TriggerConfig(entries: take allowed,
-        author: store.Caller(issuer: 0u8, subject: list.new()))
+fn place_settings(
+    registered: Registered,
+    take allowed: runner.triggers.Entries,
+    dir: Dir,
+    clock: Clock,
+    random: Random,
+    tasks: Tasks,
+    net: Net,
+    telemetry: Telemetry,
+    take s: Services,
+    idle: Option[u64],
+    ingress: bool,
+) -> runner.PlaceConfig[Grants, lash.Handles, Services, ()] {
+    let config = runner.TriggerConfig(
+        entries: take allowed,
+        author: store.Caller(issuer: 0u8, subject: list.new()),
+    )
     let (binding, bind_mint) = if ingress {
-        (Some(runner.wire(code.describe(bound_caller), 4096u64, 65536u64)), Some(runner.Mint(
-            seed: copy_services(s), mint: bind_grants, mint_bytes: 65536u64,
-            mint_steps: runner.DEFAULT_STEPS)))
+        (
+            Some(runner.wire(code.describe(bound_caller), 4096u64, 65536u64)),
+            Some(runner.Mint(
+                seed: copy_services(s),
+                mint: bind_grants,
+                mint_bytes: 65536u64,
+                mint_steps: runner.DEFAULT_STEPS,
+            )),
+        )
     } else {
         (None, None)
     }
-    let config_grants: runner.Grants[Grants, lash.Handles, Services] = runner.Grants(attempt: Some(
-        runner.Mint(seed: take s, mint: make_grants, mint_bytes: 65536u64,
-        mint_steps: runner.DEFAULT_STEPS)), call: None, claim: None, bind: take bind_mint)
+    let config_grants: runner.Grants[
+        Grants,
+        lash.Handles,
+        Services,
+    ] = runner.Grants(
+        attempt: Some(runner.Mint(
+            seed: take s,
+            mint: make_grants,
+            mint_bytes: 65536u64,
+            mint_steps: runner.DEFAULT_STEPS,
+        )),
+        call: None,
+        claim: None,
+        bind: take bind_mint,
+    )
     let mut wire = runner.wire_defaults(65536u64, std.http_origin.native_origin())
     wire.n_pool = 4194304u64
     let mut sizes = runner.triggers.law_options().settings
     sizes.checkpoint_bytes = Some(4194304u64)
-    runner.PlaceConfig(startup: None, backing: runner.disk_backing(dir), sizes: take sizes,
-        selection: Reopen, place: registered, n_place: PLACE_BYTES,
-        schema: code.describe(lash.declare_tables), session: wire, max_sessions: 1u64,
-        proxies: list.new(), publisher_bytes: Some(PLACE_BYTES),
-        listen: Network(std.net.localhost(0u16)), net: net, tasks: tasks, clock: clock,
-        random: random, telemetry: telemetry, stop: runner.Stop(lag_ms: 0u64, grace_ms: 200u64),
-        wire: take binding, grants: Some(take config_grants), triggers: Some(take config),
-        idle: idle, http: None, members: None)
+    runner.PlaceConfig(
+        startup: None,
+        backing: runner.disk_backing(dir),
+        sizes: take sizes,
+        selection: Reopen,
+        place: registered,
+        n_place: PLACE_BYTES,
+        schema: code.describe(lash.declare_tables),
+        session: wire,
+        max_sessions: 1u64,
+        proxies: list.new(),
+        publisher_bytes: Some(PLACE_BYTES),
+        listen: Network(std.net.localhost(0u16)),
+        net: net,
+        tasks: tasks,
+        clock: clock,
+        random: random,
+        telemetry: telemetry,
+        stop: runner.Stop(lag_ms: 0u64, grace_ms: 200u64),
+        wire: take binding,
+        grants: Some(take config_grants),
+        triggers: Some(take config),
+        idle: idle,
+        http: None,
+        members: None,
+    )
 }

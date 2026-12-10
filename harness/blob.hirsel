@@ -2,9 +2,13 @@
 // the granted worker that makes a sealed effect's one outside call and settles it.
 fn blob_key(hash: Bytes) -> String {
     let mut key = string.into_bytes("sha256/")
-    std.hex.append_from(mut key, list.len(hash), scoped fn(i: u64) -> u8 {
-        hash[i]
-    })
+    std.hex.append_from(
+        mut key,
+        list.len(hash),
+        scoped fn(i: u64) -> u8 {
+            hash[i]
+        },
+    )
     result.unwrap(string.from_utf8(take key))
 }
 
@@ -25,11 +29,13 @@ fn elision(dropped: u64) -> String {
 // UTF-8 boundary. A budget too small for the marker yields an empty excerpt.
 fn middle_excerpt(source: Bytes, max: u64) -> String {
     let n = list.len(source)
-    let mut out: Bytes = list.with_capacity(if max < n {
-        max
-    } else {
-        n
-    })
+    let mut out: Bytes = list.with_capacity(
+        if max < n {
+            max
+        } else {
+            n
+        },
+    )
     if n <= max {
         list.append(mut out, source)
     } else {
@@ -65,16 +71,27 @@ fn middle_excerpt(source: Bytes, max: u64) -> String {
 
 // Read through the same bucket and prefix used for the write. The caller
 // supplies its byte budget before the length in the reference can allocate.
-pub fn read_blob(mut client: s3.Client, reference: BlobRef, max_bytes: u64, deadline_ns: u64) ->
-    Result[Bytes, Fault] waits {
+pub fn read_blob(
+    mut client: s3.Client,
+    reference: BlobRef,
+    max_bytes: u64,
+    deadline_ns: u64,
+) -> Result[Bytes, Fault] waits {
     if reference.len > max_bytes {
         return Error(TooLarge)
     }
     if list.len(reference.digest) != 32u64 {
         return Error(Refused("invalid blob digest"))
     }
-    let (fetched, take body) = s3.fetch(mut client, blob_key(reference.digest),
-        list.with_capacity(reference.len), deadline_ns)
+    let (
+        fetched,
+        take body,
+    ) = s3.fetch(
+        mut client,
+        blob_key(reference.digest),
+        list.with_capacity(reference.len),
+        deadline_ns,
+    )
     if let Error(_) = fetched {
         return Error(Unavailable)
     }
@@ -86,8 +103,12 @@ pub fn read_blob(mut client: s3.Client, reference: BlobRef, max_bytes: u64, dead
 
 // Stage a payload before settling it. A pre-existing key can only be reused
 // after verifying its bytes. A crash before settle may leave an orphan.
-pub fn store_payload(mut client: s3.Client, take body: Bytes, take mime: String,
-    deadline_ns: u64) -> Result[Payload, Fault] waits {
+pub fn store_payload(
+    mut client: s3.Client,
+    take body: Bytes,
+    take mime: String,
+    deadline_ns: u64,
+) -> Result[Payload, Fault] waits {
     let size = list.len(body)
     if size <= INLINE_LIMIT {
         return Ok(Inline(take body))
@@ -97,8 +118,10 @@ pub fn store_payload(mut client: s3.Client, take body: Bytes, take mime: String,
         Error(_) => None,
     }
     let reference = BlobRef(digest: digest(body), len: size, mime: take mime, excerpt: take excerpt)
-    let (written, _) = s3.store_no_clobber(mut client, blob_key(reference.digest), take body,
-        deadline_ns)
+    let (
+        written,
+        _,
+    ) = s3.store_no_clobber(mut client, blob_key(reference.digest), take body, deadline_ns)
     match written {
         Ok(Created(_)) => (),
         Ok(Exists) => {
@@ -122,8 +145,11 @@ fn encoded[A: codec](a: A) -> Option[Bytes] {
     }
 }
 
-fn call_attempt[F, A: codec, R: codec](ctx: runner.TriggerContext, f: StaticFn[F], a: A) -> Option[
-    R] waits {
+fn call_attempt[F, A: codec, R: codec](
+    ctx: runner.TriggerContext,
+    f: StaticFn[F],
+    a: A,
+) -> Option[R] waits {
     let ca: std.codec.Codec[A] = std.codec.of()
     let cr: std.codec.Codec[R] = std.codec.of()
     let Ok(take key) = runner.attempt_key(f, ca, cr) else {
@@ -149,8 +175,15 @@ fn doubt[F](ctx: runner.TriggerContext, settle_entry: StaticFn[F], key: EffectKe
     }
 }
 
-fn remote_effect[G: send, App: inert + send](read_handle: store.Reader, snap: store.Snapshot,
-    h: Handles, e: Effect, c: Call, a: Agent[G, App], port: G) -> Outcome waits {
+fn remote_effect[G: send, App: inert + send](
+    read_handle: store.Reader,
+    snap: store.Snapshot,
+    h: Handles,
+    e: Effect,
+    c: Call,
+    a: Agent[G, App],
+    port: G,
+) -> Outcome waits {
     let Some(resolve) = a.mcp_peer else {
         return Gone
     }
@@ -185,8 +218,11 @@ fn remote_effect[G: send, App: inert + send](read_handle: store.Reader, snap: st
     tool_result(port, a, take reply)
 }
 
-fn tool_result[G: send, App: inert + send](port: G, a: Agent[G, App], take reply: Result[Bytes,
-    Fault]) -> Outcome waits {
+fn tool_result[G: send, App: inert + send](
+    port: G,
+    a: Agent[G, App],
+    take reply: Result[Bytes, Fault],
+) -> Outcome waits {
     let body = match take reply {
         Ok(take output) => take output,
         Error(Unavailable) => return InDoubt,
@@ -205,8 +241,12 @@ fn tool_result[G: send, App: inert + send](port: G, a: Agent[G, App], take reply
     }
 }
 
-fn reconcile_tool[G: send, App: inert + send](port: G, a: Agent[G, App], key: EffectKey,
-    e: Effect) -> Option[Receipt] waits {
+fn reconcile_tool[G: send, App: inert + send](
+    port: G,
+    a: Agent[G, App],
+    key: EffectKey,
+    e: Effect,
+) -> Option[Receipt] waits {
     let Some(c) = view e.call else {
         return None
     }
@@ -224,9 +264,15 @@ fn reconcile_tool[G: send, App: inert + send](port: G, a: Agent[G, App], key: Ef
 // The body of the app's granted effect entry: begin, read the sealed cutoff
 // through the fenced snapshot, make the one outside call, settle.
 // A target streams the model's draft and each tool's progress to the preview hub.
-pub fn effect[G: send, App: inert + send, F](ctx: runner.TriggerContext, h: Handles, port: G,
-    take key: EffectKey, a: Agent[G, App], settle_entry: StaticFn[F], target: Option[
-    preview.Target]) -> Result[Worked, Capacity] waits {
+pub fn effect[G: send, App: inert + send, F](
+    ctx: runner.TriggerContext,
+    h: Handles,
+    port: G,
+    take key: EffectKey,
+    a: Agent[G, App],
+    settle_entry: StaticFn[F],
+    target: Option[preview.Target],
+) -> Result[Worked, Capacity] waits {
     let permit: Option[Permit] = call_attempt(ctx, code.describe(begin), key)
     let (recover, dispatches) = match permit {
         Some(Go(n)) => (false, n),
@@ -241,8 +287,8 @@ pub fn effect[G: send, App: inert + send, F](ctx: runner.TriggerContext, h: Hand
     let Ok(Some(take e)) = store.get(read_handle, snap, h.effects, key) else {
         return Ok(Lost)
     }
-    let receipt: Receipt = if key.kind == TOOL && !authorize_child_dispatch(read_handle, snap, h, a,
-        key) {
+    let receipt: Receipt = if key.kind == TOOL
+        && !authorize_child_dispatch(read_handle, snap, h, a, key) {
         Tool(Gone)
     } else if recover {
         let Some(take recovered) = reconcile_tool(port, a, key, e) else {
@@ -265,8 +311,16 @@ pub fn effect[G: send, App: inert + send, F](ctx: runner.TriggerContext, h: Hand
         let answered = match race {
             Some(f) => {
                 let call = code.callable(f)
-                call(port, take asked, mut sink, Hedge(context: runner.share_trigger_context(ctx),
-                    key: key, dispatches: dispatches))
+                call(
+                    port,
+                    take asked,
+                    mut sink,
+                    Hedge(
+                        context: runner.share_trigger_context(ctx),
+                        key: key,
+                        dispatches: dispatches,
+                    ),
+                )
             },
             None => {
                 let call = code.callable(a.model)
@@ -297,16 +351,23 @@ pub fn effect[G: send, App: inert + send, F](ctx: runner.TriggerContext, h: Hand
         let _ = take progress
         take outcome
     }
-    let done: Option[Filed] = call_attempt(ctx, settle_entry,
-        Settle(key: key, receipt: Some(take receipt)))
+    let done: Option[
+        Filed,
+    ] = call_attempt(ctx, settle_entry, Settle(key: key, receipt: Some(take receipt)))
     match done {
         Some(_) => Ok(Sent),
         None => Ok(Lost)
     }
 }
 
-fn effect_preview(read_handle: store.Reader, target: Option[preview.Target], snap: store.Snapshot,
-    h: Handles, ctx: runner.TriggerContext, key: EffectKey) -> Option[preview.Source] waits {
+fn effect_preview(
+    read_handle: store.Reader,
+    target: Option[preview.Target],
+    snap: store.Snapshot,
+    h: Handles,
+    ctx: runner.TriggerContext,
+    key: EffectKey,
+) -> Option[preview.Source] waits {
     let Some(t) = view target else {
         return None
     }
@@ -324,11 +385,18 @@ fn effect_preview(read_handle: store.Reader, target: Option[preview.Target], sna
     } else {
         Some(key.ordinal)
     }
-    let key_with_attempt = preview.Key(dispatch: runner.triggers.run_id(a), run: key.run,
-        entry: s.next_pos, tool: tool, attempt: runner.triggers.number(a))
-    match (bound bytes 16384u64 {
-        preview.source(t, r.caller, key_with_attempt)
-    }) {
+    let key_with_attempt = preview.Key(
+        dispatch: runner.triggers.run_id(a),
+        run: key.run,
+        entry: s.next_pos,
+        tool: tool,
+        attempt: runner.triggers.number(a),
+    )
+    match (
+        bound bytes 16384u64 {
+            preview.source(t, r.caller, key_with_attempt)
+        }
+    ) {
         Ok(take result) => take result,
         Error(_) => None,
     }

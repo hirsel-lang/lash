@@ -1,11 +1,30 @@
 // ---- law H1: the front holds a session's stream, not its place ----
 // One request to the front, answered with its status and body; 0 when it failed.
-fn http(net: Net, clock: Clock, port: u16, method: String, target: String, take headers: List[
-    std.http_client.Header], take payload: Bytes) -> (u16, Bytes) waits {
-    let req = std.http_client.Request(method: string.from(method), target: string.from(target),
-        headers: take headers, body: Fixed(list.len(payload)))
-    let Ok(take opened) = std.http_client.dial(net, std.net.localhost(port), "127.0.0.1", clock,
-        req, std.clock.deadline_after_ms(host.mono_ns(clock), WITHIN_MS)) else {
+fn http(
+    net: Net,
+    clock: Clock,
+    port: u16,
+    method: String,
+    target: String,
+    take headers: List[std.http_client.Header],
+    take payload: Bytes,
+) -> (u16, Bytes) waits {
+    let req = std.http_client.Request(
+        method: string.from(method),
+        target: string.from(target),
+        headers: take headers,
+        body: Fixed(list.len(payload)),
+    )
+    let Ok(
+        take opened,
+    ) = std.http_client.dial(
+        net,
+        std.net.localhost(port),
+        "127.0.0.1",
+        clock,
+        req,
+        std.clock.deadline_after_ms(host.mono_ns(clock), WITHIN_MS),
+    ) else {
         return (0u16, list.new())
     }
     let mut c = take opened
@@ -35,8 +54,10 @@ fn person(credential: Bytes) -> List[std.http_client.Header] {
     let mut auth = string.from("Bearer ")
     std.base64.encode(mut auth, credential)
     let mut out: List[std.http_client.Header] = list.new()
-    list.push(mut out,
-        std.http_client.Header(name: "Authorization", value: Public(string.into_bytes(take auth))))
+    list.push(
+        mut out,
+        std.http_client.Header(name: "Authorization", value: Public(string.into_bytes(take auth))),
+    )
     out
 }
 
@@ -57,13 +78,15 @@ fn posting(credential: Bytes, s: store.StreamId, p: u64) -> List[std.http_client
     string.push_u64(mut key, p)
     string.push(mut key, "\"")
     let mut out = person(credential)
-    list.push(mut out,
-        std.http_client.Header(name: "Idempotency-Key", value: Public(string.into_bytes(take key))))
+    list.push(
+        mut out,
+        std.http_client.Header(name: "Idempotency-Key", value: Public(string.into_bytes(take key))),
+    )
     out
 }
 
 fn json[V: codec](v: V) -> Bytes {
-    let format: std.json.Format[V] = result.unwrap(std.json.interop())
+    let format: std.json.Format[V] = result.unwrap(std.json.interop(IgnoreUnknown))
     let mut text = string.new()
     let mut scratch: Bytes = list.new()
     result.unwrap(std.json.push_typed(mut text, format, v, mut scratch))
@@ -72,14 +95,25 @@ fn json[V: codec](v: V) -> Bytes {
 
 // Reads the stream until a row shows status `until`, folding each event into `rows` by
 // position; false when the stream ended first.
-fn read_until(mut c: std.http_client.Connection, mut decoder: std.sse.Decoder, mut rows: List[(u64,
-    Bytes)], until: String) -> bool waits {
+fn read_until(
+    mut c: std.http_client.Connection,
+    mut decoder: std.sse.Decoder,
+    mut rows: List[(u64, Bytes)],
+    until: String,
+) -> bool waits {
     read_until_row(mut c, mut decoder, mut rows, until, 0u64)
 }
 
-fn read_until_row(mut c: std.http_client.Connection, mut decoder: std.sse.Decoder, mut rows: List[(
-    u64, Bytes)], until: String, at: u64) -> bool waits {
-    let format: std.json.Format[lash.gateway_http.Shown] = result.unwrap(std.json.interop())
+fn read_until_row(
+    mut c: std.http_client.Connection,
+    mut decoder: std.sse.Decoder,
+    mut rows: List[(u64, Bytes)],
+    until: String,
+    at: u64,
+) -> bool waits {
+    let format: std.json.Format[
+        lash.gateway_http.Shown,
+    ] = result.unwrap(std.json.interop(IgnoreUnknown))
     let mut chunk: Bytes = list.with_capacity(8192u64)
     let mut reached = false
     let mut present = false
@@ -94,30 +128,35 @@ fn read_until_row(mut c: std.http_client.Connection, mut decoder: std.sse.Decode
             Ok(_) => (),
             Error(_) => return false
         }
-        let fed = std.sse.feed(mut decoder, chunk, fn(name: Bytes, data: Bytes, event_id: Bytes) ->
-            std.sse.FeedControl[()] {
-            if name != b"message" {
-                return Continue
-            }
-            let Ok(row) = std.json.decode_typed(format, std.http.copy_bytes(data), 65536u64) else {
-                return Fail(())
-            }
-            if let Status(text) = row.line {
-                reached = text == until
-            }
-            if row.at == at {
-                present = true
-            }
-            let mut kept: List[(u64, Bytes)] = list.new()
-            while let Some((p, take old)) = list.pop(mut rows) {
-                if p != row.at {
-                    list.push(mut kept, (p, take old))
+        let fed = std.sse.feed(
+            mut decoder,
+            chunk,
+            fn(name: Bytes, data: Bytes, event_id: Bytes) -> std.sse.FeedControl[()] {
+                if name != b"message" {
+                    return Continue
                 }
-            }
-            list.push(mut kept, (row.at, bytes_of(row.line)))
-            rows = take kept
-            Continue
-        })
+                let Ok(
+                    row,
+                ) = std.json.decode_typed(format, std.http.copy_bytes(data), 65536u64) else {
+                    return Fail(())
+                }
+                if let Status(text) = row.line {
+                    reached = text == until
+                }
+                if row.at == at {
+                    present = true
+                }
+                let mut kept: List[(u64, Bytes)] = list.new()
+                while let Some((p, take old)) = list.pop(mut rows) {
+                    if p != row.at {
+                        list.push(mut kept, (p, take old))
+                    }
+                }
+                list.push(mut kept, (row.at, bytes_of(row.line)))
+                rows = take kept
+                Continue
+            },
+        )
         if let Error(_) = fed {
             return false
         }
@@ -165,8 +204,11 @@ fn same_rows(got: List[(u64, Bytes)], want: List[(u64, Bytes)]) -> bool {
 }
 
 // Waits up to five seconds for the session's place to be down, as the gateway saw it.
-fn down_within(door: lash.gateway.Door, id: u64, clock: Clock) -> Option[
-    platform.local.Marks] waits {
+fn down_within(
+    door: lash.gateway.Door,
+    id: u64,
+    clock: Clock,
+) -> Option[platform.local.Marks] waits {
     for i in 0u64 .. 100u64 {
         let m = lash.gateway.marks(door, id)
         if m.downs >= 1u64 && m.ups == m.downs {
@@ -184,16 +226,28 @@ fn down_within(door: lash.gateway.Door, id: u64, clock: Clock) -> Option[
 // stop in a quiet second (more than three idle times). With fork, the run is then forked
 // and the fork's history read (fork_history). The answer is the first check that failed,
 // or 0.
-fn tool_stream(parent: Dir, clock: Clock, random: Random, tasks: Tasks, net: Net,
-    telemetry: Telemetry, enabled: bool, fork: bool) -> u64 waits {
+fn tool_stream(
+    parent: Dir,
+    clock: Clock,
+    random: Random,
+    tasks: Tasks,
+    net: Net,
+    telemetry: Telemetry,
+    enabled: bool,
+    fork: bool,
+) -> u64 waits {
     let mut name = string.with_capacity(32u64)
     let root = result.unwrap(host.mkdtemp(parent, mut name))
-    let (asks, inbox): (Client[Client[()]], Inbox[Client[()]]) = result.unwrap(
-        conn.new(4u64, bytes 0u64))
+    let (
+        asks,
+        inbox,
+    ): (Client[Client[()]], Inbox[Client[()]]) = result.unwrap(conn.new(4u64, bytes 0u64))
     let modelling = task.spawn(tasks, bytes 1048576u64, take inbox, model_service)
     let hub = lash.preview.start(tasks, 1048576u64, 4096u64)
-    let (tallies, held): (Client[Client[()]], Inbox[Client[()]]) = result.unwrap(
-        conn.new(4u64, bytes 0u64))
+    let (
+        tallies,
+        held,
+    ): (Client[Client[()]], Inbox[Client[()]]) = result.unwrap(conn.new(4u64, bytes 0u64))
     let way: lash.gateway.Doorway = lash.gateway.doorway(lash.declare_tables)
     let door = lash.gateway.door_of(way)
     let worker_port = if enabled {
@@ -201,16 +255,37 @@ fn tool_stream(parent: Dir, clock: Clock, random: Random, tasks: Tasks, net: Net
     } else {
         None
     }
-    let seed = Services(model: take asks, tallies: take tallies, subagents: None, name: "",
-        tasks: tasks, clock: clock, random: random, net: net, preview: take worker_port,
-        chunks: 0u64)
-    let config = lash.gateway.GatewayConfig(root: root, options: runner.triggers.law_options(),
-        factory: session_factory(), max_sessions: if fork {
-        2u64
-    } else {
-        1u64
-    }, idle_ms: IDLE_MS, place_bytes: 67108864u64, units: 1u64, tasks: tasks, clock: clock,
-        random: random, net: net, telemetry: telemetry, watch: None, seed: take seed)
+    let seed = Services(
+        model: take asks,
+        tallies: take tallies,
+        subagents: None,
+        name: "",
+        tasks: tasks,
+        clock: clock,
+        random: random,
+        net: net,
+        preview: take worker_port,
+        chunks: 0u64,
+    )
+    let config = lash.gateway.GatewayConfig(
+        root: root,
+        options: runner.triggers.law_options(),
+        factory: session_factory(),
+        max_sessions: if fork {
+            2u64
+        } else {
+            1u64
+        },
+        idle_ms: IDLE_MS,
+        place_bytes: 67108864u64,
+        units: 1u64,
+        tasks: tasks,
+        clock: clock,
+        random: random,
+        net: net,
+        telemetry: telemetry,
+        seed: take seed,
+    )
     let g = match lash.gateway.gateway(take way, take config) {
         Ok(take made) => take made,
         Error(_) => return 1u64
@@ -221,31 +296,61 @@ fn tool_stream(parent: Dir, clock: Clock, random: Random, tasks: Tasks, net: Net
     } else {
         None
     }
-    let front = lash.gateway_http.Front(bind: code.describe(lash.gateway.local_caller),
-        bind_bytes: 4096u64, bind_steps: 65536u64, authority: string.into_bytes("localhost"),
+    let front = lash.gateway_http.Front(
+        bind: code.describe(lash.gateway.local_caller),
+        bind_bytes: 4096u64,
+        bind_steps: 65536u64,
+        authority: string.into_bytes("localhost"),
         submit: runner.client.transact_entry(code.describe(submit_entry)),
-        decide: runner.client.transact_entry(code.describe(decide_entry)), settle: None,
+        decide: runner.client.transact_entry(code.describe(decide_entry)),
+        settle: None,
         keys: result.unwrap(runner.client.entry_keys(code.describe(place))),
-        socket: clone(wire().socket), agent: "scripted", narrow: All, preview: take front_port,
-        tasks: tasks, clock: clock, random: random, net: net, tail_lines: 64u64,
-        within_ms: WITHIN_MS, beat_ms: 200u64, conn_bytes: EFFECT_GRANT, conns_max: 4u64,
-        head_max: 8192u64, body_max: 65536u64)
+        socket: clone(wire().socket),
+        agent: "scripted",
+        narrow: All,
+        preview: take front_port,
+        tasks: tasks,
+        clock: clock,
+        random: random,
+        net: net,
+        tail_lines: 64u64,
+        within_ms: WITHIN_MS,
+        beat_ms: 200u64,
+        conn_bytes: EFFECT_GRANT,
+        conns_max: 4u64,
+        head_max: 8192u64,
+        body_max: 65536u64,
+    )
     let served = lash.gateway_http.serve(door, take front, take listener)
     let port = at.port
     let me = lash.gateway.local_credential(random)
     let s = law_stream(clock, 1u64)
-    let (created, made) = http(net, clock, port, "POST", "/sessions", person(me),
-        string.into_bytes("first"))
+    let (
+        created,
+        made,
+    ) = http(net, clock, port, "POST", "/sessions", person(me), string.into_bytes("first"))
     if created != 201u16 {
         return 1u64
     }
     if made != b"0" {
         return 2u64
     }
-    let events = std.http_client.Request(method: "GET", target: "/sessions/0/events",
-        headers: person(me), body: Fixed(0u64))
-    let Ok(take opened) = std.http_client.dial(net, std.net.localhost(port), "127.0.0.1", clock,
-        events, std.clock.deadline_after_ms(host.mono_ns(clock), 30000u64)) else {
+    let events = std.http_client.Request(
+        method: "GET",
+        target: "/sessions/0/events",
+        headers: person(me),
+        body: Fixed(0u64),
+    )
+    let Ok(
+        take opened,
+    ) = std.http_client.dial(
+        net,
+        std.net.localhost(port),
+        "127.0.0.1",
+        clock,
+        events,
+        std.clock.deadline_after_ms(host.mono_ns(clock), 30000u64),
+    ) else {
         return 3u64
     }
     let mut stream = take opened
@@ -257,8 +362,18 @@ fn tool_stream(parent: Dir, clock: Clock, random: Random, tasks: Tasks, net: Net
     }
     let mut decoder = std.sse.decoder(65536u64)
     let mut rows: List[(u64, Bytes)] = list.new()
-    let (posted, _) = http(net, clock, port, "POST", "/sessions/0/messages", posting(me, s, 0u64),
-        json(lash.Submit(client_key: "k1", text: "bump it")))
+    let (
+        posted,
+        _,
+    ) = http(
+        net,
+        clock,
+        port,
+        "POST",
+        "/sessions/0/messages",
+        posting(me, s, 0u64),
+        json(lash.Submit(client_key: "k1", text: "bump it")),
+    )
     if posted != 202u16 {
         return 6u64
     }
@@ -278,9 +393,18 @@ fn tool_stream(parent: Dir, clock: Clock, random: Random, tasks: Tasks, net: Net
         return 10u64
     }
     let key = lash.approval_key("bump", 1u64, Inline(string.into_bytes("{}")))
-    let (ruled, ruling) = http(net, clock, port, "POST", "/sessions/0/decisions",
+    let (
+        ruled,
+        ruling,
+    ) = http(
+        net,
+        clock,
+        port,
+        "POST",
+        "/sessions/0/decisions",
         posting(me, s, 1u64),
-        json(lash.Decision(run: 0u64, round: 0u64, ordinal: 0u64, key: take key, allow: true)))
+        json(lash.Decision(run: 0u64, round: 0u64, ordinal: 0u64, key: take key, allow: true)),
+    )
     if ruled != 200u16 {
         return 11u64
     }
@@ -291,8 +415,10 @@ fn tool_stream(parent: Dir, clock: Clock, random: Random, tasks: Tasks, net: Net
         let Some(tool) = first_draft(mut stream, mut decoder) else {
             return 16u64
         }
-        if tool.key.run != 0u64 || tool.key.entry != 3u64 || tool.key.tool != Some(0u64) ||
-            tool.text != "running tool" {
+        if tool.key.run != 0u64
+            || tool.key.entry != 3u64
+            || tool.key.tool != Some(0u64)
+            || tool.text != "running tool" {
             return 17u64
         }
         let Ok(let_go) = conn.receive(held) else {
@@ -300,25 +426,51 @@ fn tool_stream(parent: Dir, clock: Clock, random: Random, tasks: Tasks, net: Net
         }
         // A read during the run: the open stream holds one of the place's wire sessions,
         // so the page needs another, and it must not wait for the held tool.
-        let (mid_run, _) = http(net, clock, port, "GET", "/sessions/0/history?before=4&lines=2",
-            person(me), list.new())
+        let (
+            mid_run,
+            _,
+        ) = http(
+            net,
+            clock,
+            port,
+            "GET",
+            "/sessions/0/history?before=4&lines=2",
+            person(me),
+            list.new(),
+        )
         if mid_run != 200u16 {
             return 19u64
         }
         // A message during the run is answered at once: it is queued in the session's
         // ingress (Queued at seq 1) and becomes the next turn when this one ends.
-        let (busy, said) = http(net, clock, port, "POST", "/sessions/0/messages",
-            posting(me, s, 2u64), json(lash.Submit(client_key: "k2", text: "again")))
+        let (
+            busy,
+            said,
+        ) = http(
+            net,
+            clock,
+            port,
+            "POST",
+            "/sessions/0/messages",
+            posting(me, s, 2u64),
+            json(lash.Submit(client_key: "k2", text: "again")),
+        )
         if busy != 202u16 || said != json((Queued(1u64) : lash.Disposition)) {
             return 20u64
         }
         let _ = conn.send(let_go, ())
     }
-    let r2 = read_until_row(mut stream, mut decoder, mut rows, "answered", if enabled {
-        7u64
-    } else {
-        5u64
-    })
+    let r2 = read_until_row(
+        mut stream,
+        mut decoder,
+        mut rows,
+        "answered",
+        if enabled {
+            7u64
+        } else {
+            5u64
+        },
+    )
     if !r2 {
         return 13u64
     }
@@ -363,15 +515,40 @@ fn tool_stream(parent: Dir, clock: Clock, random: Random, tasks: Tasks, net: Net
 // its turn, to stop first. A fork owns that pinned prefix even after the
 // source is deleted. Only its two new entries precede the first cut; paging
 // from the cut yields the source rows.
-fn fork_history(door: lash.gateway.Door, net: Net, clock: Clock, port: u16, me: Bytes) ->
-    u64 waits {
-    let (forked, fork_id) = http(net, clock, port, "POST", "/sessions/0/forks", person(me),
-        json(lash.gateway_http.ForkAsk(key: "fork", cut: 5u64)))
+fn fork_history(
+    door: lash.gateway.Door,
+    net: Net,
+    clock: Clock,
+    port: u16,
+    me: Bytes,
+) -> u64 waits {
+    let (
+        forked,
+        fork_id,
+    ) = http(
+        net,
+        clock,
+        port,
+        "POST",
+        "/sessions/0/forks",
+        person(me),
+        json(lash.gateway_http.ForkAsk(key: "fork", cut: 5u64)),
+    )
     if forked != 201u16 || fork_id != b"1" {
         return 2u64
     }
-    let (inside, _) = http(net, clock, port, "POST", "/sessions/0/forks", person(me),
-        json(lash.gateway_http.ForkAsk(key: "inside", cut: 3u64)))
+    let (
+        inside,
+        _,
+    ) = http(
+        net,
+        clock,
+        port,
+        "POST",
+        "/sessions/0/forks",
+        person(me),
+        json(lash.gateway_http.ForkAsk(key: "inside", cut: 3u64)),
+    )
     if inside != 422u16 {
         return 16u64
     }
@@ -379,8 +556,18 @@ fn fork_history(door: lash.gateway.Door, net: Net, clock: Clock, port: u16, me: 
         return 3u64
     }
     let s = law_stream(clock, 2u64)
-    let (posted, _) = http(net, clock, port, "POST", "/sessions/1/messages", posting(me, s, 0u64),
-        json(lash.Submit(client_key: "f1", text: "fork only")))
+    let (
+        posted,
+        _,
+    ) = http(
+        net,
+        clock,
+        port,
+        "POST",
+        "/sessions/1/messages",
+        posting(me, s, 0u64),
+        json(lash.Submit(client_key: "f1", text: "fork only")),
+    )
     if posted != 202u16 {
         return 4u64
     }
@@ -397,9 +584,21 @@ fn fork_history(door: lash.gateway.Door, net: Net, clock: Clock, port: u16, me: 
         return 6u64
     }
     let _ = take stream
-    let format: std.json.Format[lash.gateway_http.Page] = result.unwrap(std.json.interop())
-    let (newer, data) = http(net, clock, port, "GET", "/sessions/1/history?before=8&lines=7",
-        person(me), list.new())
+    let format: std.json.Format[
+        lash.gateway_http.Page,
+    ] = result.unwrap(std.json.interop(IgnoreUnknown))
+    let (
+        newer,
+        data,
+    ) = http(
+        net,
+        clock,
+        port,
+        "GET",
+        "/sessions/1/history?before=8&lines=7",
+        person(me),
+        list.new(),
+    )
     if newer != 200u16 {
         return 7u64
     }
@@ -410,8 +609,18 @@ fn fork_history(door: lash.gateway.Door, net: Net, clock: Clock, port: u16, me: 
         return 9u64
     }
     list.push(mut rows, (6u64, bytes_of(page.rows[0].line)))
-    let (older, prior_data) = http(net, clock, port, "GET", "/sessions/1/history?before=6&lines=7",
-        person(me), list.new())
+    let (
+        older,
+        prior_data,
+    ) = http(
+        net,
+        clock,
+        port,
+        "GET",
+        "/sessions/1/history?before=6&lines=7",
+        person(me),
+        list.new(),
+    )
     if older != 200u16 {
         return 10u64
     }
@@ -433,16 +642,22 @@ fn fork_history(door: lash.gateway.Door, net: Net, clock: Clock, port: u16, me: 
     let mut fresh = result.unwrap(browser_at(net, clock, port, me, "/sessions/1/events"))
     let mut fresh_decoder = std.sse.decoder(65536u64)
     let mut full: List[(u64, Bytes)] = list.new()
-    if !read_until_row(mut fresh, mut fresh_decoder, mut full, "answered", 8u64) || !same_rows(full,
-        expected) {
+    if !read_until_row(mut fresh, mut fresh_decoder, mut full, "answered", 8u64)
+        || !same_rows(full, expected) {
         return 14u64
     }
     0u64
 }
 
 @test
-fn test_front_fork_history(parent: Dir, clock: Clock, random: Random, tasks: Tasks, net: Net,
-    telemetry: Telemetry) -> Result[(), u64] waits {
+fn test_front_fork_history(
+    parent: Dir,
+    clock: Clock,
+    random: Random,
+    tasks: Tasks,
+    net: Net,
+    telemetry: Telemetry,
+) -> Result[(), u64] waits {
     let bad = tool_stream(parent, clock, random, tasks, net, telemetry, false, true)
     if bad == 0u64 {
         Ok(())
@@ -452,8 +667,14 @@ fn test_front_fork_history(parent: Dir, clock: Clock, random: Random, tasks: Tas
 }
 
 @test
-fn test_front_shows_tool_progress(parent: Dir, clock: Clock, random: Random, tasks: Tasks, net: Net,
-    telemetry: Telemetry) -> Result[(), u64] waits {
+fn test_front_shows_tool_progress(
+    parent: Dir,
+    clock: Clock,
+    random: Random,
+    tasks: Tasks,
+    net: Net,
+    telemetry: Telemetry,
+) -> Result[(), u64] waits {
     let bad = tool_stream(parent, clock, random, tasks, net, telemetry, true, false)
     if bad == 0u64 {
         Ok(())

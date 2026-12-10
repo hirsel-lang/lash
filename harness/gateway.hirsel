@@ -32,7 +32,6 @@ pub type GatewayConfig[T: cross]: send {
     random: Random,
     net: Net,
     telemetry: Telemetry,
-    watch: Option[Sender[platform.local.Change]],
     seed: T,
 }
 
@@ -74,24 +73,33 @@ fn mapped[A](take r: Result[A, platform.local.Refused]) -> Result[A, Refused] {
 }
 
 // Seeds a session's store with its harness session and, for a visible one, its reader.
-fn seeder(schema: Schema, take seeding: Seeding, take reader: Option[store.Caller]) ->
-    platform.local.Seed {
+fn seeder(
+    schema: Schema,
+    take seeding: Seeding,
+    take reader: Option[store.Caller],
+) -> platform.local.Seed {
     fn(mut db: store.Db) -> Result[(), String] waits {
         let Ok(h) = store.bind_declaration(mut db, Migrate, schema) else {
             return Error(string.from("harness schema"))
         }
-        let ran = store.run(mut db, None, (store.copy_env(reader), store.copy_env(seeding),
-            store.copy_env(h)), fn(mut tx, call_env) -> Result[(), lash.Refused] {
-            match call_env.1 {
-                Fresh(model, narrow) => lash.open_session(mut tx, call_env.2, clone(model),
-                    clone(narrow)),
-                Adopt(prefix) => lash.adopt(mut tx, call_env.2, clone(prefix)),
-            }?
-            if let Some(caller) = call_env.0 {
-                lash.set_reader(mut tx, call_env.2, caller, true)?
-            }
-            Ok(())
-        })
+        let ran = store.run(
+            mut db,
+            None,
+            (store.copy_env(reader), store.copy_env(seeding), store.copy_env(h)),
+            fn(mut tx, call_env) -> Result[(), lash.Refused] {
+                match call_env.1 {
+                    Fresh(
+                        model,
+                        narrow,
+                    ) => lash.open_session(mut tx, call_env.2, clone(model), clone(narrow)),
+                    Adopt(prefix) => lash.adopt(mut tx, call_env.2, clone(prefix)),
+                }?
+                if let Some(caller) = call_env.0 {
+                    lash.set_reader(mut tx, call_env.2, caller, true)?
+                }
+                Ok(())
+            },
+        )
         match take ran {
             Ok(Committed(done)) => match store.durable(mut db, done.ticket) {
                 Ok(()) => Ok(()),
@@ -116,24 +124,51 @@ pub fn copy_door(d: Door) -> Door {
     Door(host: platform.local.copy_door(d.host), schema: d.schema)
 }
 
-pub fn gateway[T: cross](take way: Doorway, take config: GatewayConfig[T]) -> Result[Gateway,
-    Refused] waits {
-    let GatewayConfig(root: root, options: take options, factory: take making,
-        max_sessions: max_sessions, idle_ms: idle_ms, place_bytes: place_bytes, units: units,
-        tasks: tasks, clock: clock, random: random, net: net, telemetry: telemetry,
-        watch: take watch, seed: take seed) = take config
+pub fn gateway[T: cross](
+    take way: Doorway,
+    take config: GatewayConfig[T],
+) -> Result[Gateway, Refused] waits {
+    let GatewayConfig(
+        root: root,
+        options: take options,
+        factory: take making,
+        max_sessions: max_sessions,
+        idle_ms: idle_ms,
+        place_bytes: place_bytes,
+        units: units,
+        tasks: tasks,
+        clock: clock,
+        random: random,
+        net: net,
+        telemetry: telemetry,
+        seed: take seed,
+    ) = take config
     let wire = runner.wire_defaults(65536u64, std.http_origin.native_origin())
     let front = runner.front_grant_bytes(PLACE_SESSIONS, 0u64, wire.socket.max_frame) ?=> |_| Full
     let Some(front_bytes) = int.checked_mul(front, order.max(max_sessions, units)) else {
         return Error(Full)
     }
-    let settings = platform.local.Settings(shards: None, backing: Some(DiskBacking),
-        place_bytes: Some(place_bytes), front_bytes: Some(front_bytes), units: Some(units),
-        sessions: Some(PLACE_SESSIONS), journal: Some(Standalone),
-        host: platform.settings(Some(max_sessions), Some(idle_ms)))
-    let lconfig = platform.local.Config(root: root, options: take options, factory: take making,
-        seed: take seed, tasks: tasks, clock: clock, random: random, net: net, telemetry: telemetry,
-        watch: take watch)
+    let settings = platform.local.Settings(
+        shards: None,
+        backing: Some(DiskBacking),
+        place_bytes: Some(place_bytes),
+        front_bytes: Some(front_bytes),
+        units: Some(units),
+        sessions: Some(PLACE_SESSIONS),
+        journal: Some(Standalone),
+        host: platform.settings(Some(max_sessions), Some(idle_ms)),
+    )
+    let lconfig = platform.local.Config(
+        root: root,
+        options: take options,
+        factory: take making,
+        seed: take seed,
+        tasks: tasks,
+        clock: clock,
+        random: random,
+        net: net,
+        telemetry: telemetry,
+    )
     let Doorway(way: take w, schema: schema) = take way
     match platform.local.local(take w, take settings, take lconfig) {
         Ok(take host) => Ok(Gateway(host: take host, schema: schema)),
@@ -150,8 +185,12 @@ pub fn create(d: Door, take key: Bytes, take seeding: Seeding) -> Result[u64, Re
 }
 
 // Seeds a private session and its initial reader before listing it.
-pub fn create_visible(d: Door, key: Bytes, take seeding: Seeding, take caller: store.Caller) ->
-    Result[u64, Refused] waits {
+pub fn create_visible(
+    d: Door,
+    key: Bytes,
+    take seeding: Seeding,
+    take caller: store.Caller,
+) -> Result[u64, Refused] waits {
     let mut scoped_key: Bytes = list.new()
     if let Error(_) = runner.caller_key(caller, mut scoped_key) {
         return Error(Place(Failed(string.from("reader identity"))))
@@ -160,15 +199,19 @@ pub fn create_visible(d: Door, key: Bytes, take seeding: Seeding, take caller: s
     create_with(d, take scoped_key, take seeding, Some(take caller))
 }
 
-fn create_with(d: Door, take key: Bytes, take seeding: Seeding, take reader: Option[
-    store.Caller]) -> Result[u64, Refused] waits {
+fn create_with(
+    d: Door,
+    take key: Bytes,
+    take seeding: Seeding,
+    take reader: Option[store.Caller],
+) -> Result[u64, Refused] waits {
     mapped(platform.local.create(d.host, take key, seeder(d.schema, take seeding, take reader)))
 }
 
 // Exports a cold session's prefix up to the cut `arg` encodes.
 fn export_cold(reader: store.ReadOnly, arg: Bytes) -> Result[Bytes, String] waits {
-    let read_handle = store.read_only_reader(reader, store.VALUE_LIMIT) ?=> |_| string.from(
-        "fork read")
+    let read_handle = store.read_only_reader(reader, store.VALUE_LIMIT)
+        ?=> |_| string.from("fork read")
     let c_cut: std.codec.Codec[u64] = std.codec.of()
     let Ok(upto) = std.codec.decode(c_cut, arg) else {
         return Error(string.from("fork cut"))
@@ -191,15 +234,23 @@ fn export_cold(reader: store.ReadOnly, arg: Bytes) -> Result[Bytes, String] wait
 
 // Forks `source` at `cut` into the visible session `key` names. The prefix is read from
 // the source's committed store once its place, if live, has stopped.
-pub fn fork(d: Door, source: u64, cut: u64, key: Bytes, take caller: store.Caller) -> Result[u64,
-    Refused] waits {
+pub fn fork(
+    d: Door,
+    source: u64,
+    cut: u64,
+    key: Bytes,
+    take caller: store.Caller,
+) -> Result[u64, Refused] waits {
     let c_cut: std.codec.Codec[u64] = std.codec.of()
     let mut arg: Bytes = list.new()
     if let Error(_) = std.codec.encode(c_cut, mut arg, cut) {
         return Error(Place(Failed(string.from("fork cut"))))
     }
-    let raw = mapped(platform.local.read_cold(d.host, source,
-        platform.local.ColdRead(arg: take arg, read: code.describe(export_cold))))?
+    let raw = mapped(platform.local.read_cold(
+        d.host,
+        source,
+        platform.local.ColdRead(arg: take arg, read: code.describe(export_cold)),
+    ))?
     let c_prefix: std.codec.Codec[lash.Prefix] = std.codec.of()
     let Ok(prefix) = std.codec.decode(c_prefix, raw) else {
         return Error(Place(Failed(string.from("fork prefix"))))
@@ -224,10 +275,16 @@ pub fn route(d: Door, id: u64) -> Result[platform.local.Lease, Refused] waits {
 
 // Enforces the session ACL before a cold wake. A returned lease still needs
 // the live query under the credential bound to its wire connection.
-pub fn access(d: Door, id: u64, caller: store.Caller, wake: bool) -> Result[Option[
-    platform.local.Lease], Refused] waits {
-    let check = platform.local.ColdCheck(caller: clone(caller),
-        check: code.describe(lash.cold_reader_allowed))
+pub fn access(
+    d: Door,
+    id: u64,
+    caller: store.Caller,
+    wake: bool,
+) -> Result[Option[platform.local.Lease], Refused] waits {
+    let check = platform.local.ColdCheck(
+        caller: clone(caller),
+        check: code.describe(lash.cold_reader_allowed),
+    )
     mapped(platform.local.access(d.host, id, take check, wake))
 }
 
@@ -243,13 +300,22 @@ pub fn unload(d: Door, id: u64) -> Result[platform.local.Unloaded, Refused] wait
 }
 
 // The operator's writer hook for a live session. Proofs name the captured snapshot version.
-pub fn set_pin(d: Door, id: u64, take name: String) -> Result[platform.local.PinProof,
-    Refused] waits {
+pub fn set_pin(
+    d: Door,
+    id: u64,
+    take name: String,
+) -> Result[platform.local.PinProof, Refused] waits {
     mapped(platform.local.set_pin(d.host, id, take name))
 }
 
-pub fn project_pin(d: Door, id: u64, take name: String, version: u64, budget: u64,
-    take read: platform.local.PinRead) -> Result[Bytes, Refused] waits {
+pub fn project_pin(
+    d: Door,
+    id: u64,
+    take name: String,
+    version: u64,
+    budget: u64,
+    take read: platform.local.PinRead,
+) -> Result[Bytes, Refused] waits {
     mapped(platform.local.project_pin(d.host, id, take name, Some(version), budget, take read))
 }
 
@@ -319,10 +385,12 @@ pub fn bearer_header(credential: Bytes) -> Bytes {
 
 // The loopback demo displays one private random credential per user. Binding keeps
 // its caller identity stable across HTTP and in-process connections.
-pub fn local_caller(_seed: (), supplied: Bytes) -> Result[runner.BindAnswer[runner.BoundCaller],
-    runner.BindRefusal] {
-    if list.len(supplied) <= 7u64 || !std.http1.equal_ascii(list.slice(supplied, 0u64, 7u64),
-        b"Bearer ") {
+pub fn local_caller(
+    _seed: (),
+    supplied: Bytes,
+) -> Result[runner.BindAnswer[runner.BoundCaller], runner.BindRefusal] {
+    if list.len(supplied) <= 7u64
+        || !std.http1.equal_ascii(list.slice(supplied, 0u64, 7u64), b"Bearer ") {
         return Error(Rejected)
     }
     let mut raw: Bytes = list.new()
@@ -390,8 +458,13 @@ type Seen: send = Busy(String, u64) | Ended(String, String)
 
 // One look at the child: its status and its last assistant line, read from one image
 // of its transcript query.
-fn look(d: Door, id: u64, c: Child, credential: Bytes, take submit: Option[lash.Submit]) -> Result[
-    Seen, lash.Fault] waits {
+fn look(
+    d: Door,
+    id: u64,
+    c: Child,
+    credential: Bytes,
+    take submit: Option[lash.Submit],
+) -> Result[Seen, lash.Fault] waits {
     let Ok(lease) = route(d, id) else {
         return Error(Unavailable)
     }
@@ -400,8 +473,19 @@ fn look(d: Door, id: u64, c: Child, credential: Bytes, take submit: Option[lash.
     }
     let source = credential_source(credential)
     let budget = runner.client.client_cost(source)
-    let Ok(take opened) = runner.client.client_dial(c.tasks, budget, dialer, c.clock, c.random,
-        c.keys, c.socket, take source, None) else {
+    let Ok(
+        take opened,
+    ) = runner.client.client_dial(
+        c.tasks,
+        budget,
+        dialer,
+        c.clock,
+        c.random,
+        c.keys,
+        c.socket,
+        take source,
+        None,
+    ) else {
         return Error(Unavailable)
     }
     let _ = take lease
@@ -458,8 +542,10 @@ fn look(d: Door, id: u64, c: Child, credential: Bytes, take submit: Option[lash.
     if status == "" {
         return Error(Unavailable)
     }
-    if status == "answered" || status == "out of rounds" || status == "cancelled" ||
-        string.starts_with(status, "stopped") {
+    if status == "answered"
+        || status == "out of rounds"
+        || status == "cancelled"
+        || string.starts_with(status, "stopped") {
         Ok(Ended(take status, take last))
     } else {
         Ok(Busy(take status, rows))
@@ -475,8 +561,13 @@ fn look(d: Door, id: u64, c: Child, credential: Bytes, take submit: Option[lash.
 // waiting on a person therefore costs one wake per outside wake, not a wake loop.
 // Starting is idempotent by key and the submit by the child's Caller and client key, so
 // a repeated attempt reaches the same child and the same run.
-pub fn ask(d: Door, take key: Bytes, take seeding: Seeding, c: Child, take text: String) -> Result[
-    Bytes, lash.Fault] waits {
+pub fn ask(
+    d: Door,
+    take key: Bytes,
+    take seeding: Seeding,
+    c: Child,
+    take text: String,
+) -> Result[Bytes, lash.Fault] waits {
     let credential = child_credential(key)
     let caller = match local_identity(credential) {
         Ok(take caller) => take caller,

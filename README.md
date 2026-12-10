@@ -12,14 +12,11 @@ repository root.
 
 ## The Hirsel toolchain
 
-These packages use `std`, `store`, `runner`, `platform` and `mcp` from the installed
-Hirsel toolchain. The harness pins Search by Git revision and content root.
-
-Install a release:
-
-```sh
-curl -fsSL https://hirsel.ai/install.sh | sh
-```
+The workspace requires Hirsel 0.5.0. CI uses the signed
+`v0.5.1-canary.20261210093147.g1a6f985` toolchain with package encoding 6 and
+Runner wire protocol `hirsel.13`. The toolchain provides `std`, `store`, `runner`
+and `platform`. The harness uses S3 from pkg.hirsel.ai and pins JSON Schema, MCP
+and Search by Git revision and content root.
 
 To use another installation, such as a toolchain you built from the Hirsel repository with
 `buck2 build //:hirsel-toolchain`, put its directory first on `PATH`; `hirsel` finds its

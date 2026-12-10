@@ -355,8 +355,10 @@ fn take_inbox_key(raw: Bytes, mut at: u64) -> Result[InboxKey, std.codec.DecodeE
     let issuer = std.codec.take_key_u8(raw, mut at)?
     let subject = std.codec.take_key_bytes(raw, mut at)?
     let client_key = std.codec.take_key_string(raw, mut at)?
-    Ok(InboxKey(caller: store.Caller(issuer: issuer, subject: take subject),
-        client_key: take client_key))
+    Ok(InboxKey(
+        caller: store.Caller(issuer: issuer, subject: take subject),
+        client_key: take client_key,
+    ))
 }
 
 fn inbox_schema(mut s: std.codec.Schema) -> Result[(), std.codec.EncodeError] {
@@ -368,8 +370,11 @@ fn inbox_schema(mut s: std.codec.Schema) -> Result[(), std.codec.EncodeError] {
 }
 
 fn inbox_key() -> std.codec.Key[InboxKey] {
-    std.codec.key_make(code.describe(put_inbox_key), code.describe(take_inbox_key),
-        code.describe(inbox_schema))
+    std.codec.key_make(
+        code.describe(put_inbox_key),
+        code.describe(take_inbox_key),
+        code.describe(inbox_schema),
+    )
 }
 
 fn put_effect_key(k: EffectKey, out: std.key_sink.Sink) {
@@ -397,8 +402,11 @@ fn quad_schema(mut s: std.codec.Schema) -> Result[(), std.codec.EncodeError] {
 }
 
 fn effect_key() -> std.codec.Key[EffectKey] {
-    std.codec.key_make(code.describe(put_effect_key), code.describe(take_effect_key),
-        code.describe(quad_schema))
+    std.codec.key_make(
+        code.describe(put_effect_key),
+        code.describe(take_effect_key),
+        code.describe(quad_schema),
+    )
 }
 
 fn put_wait_key(k: WaitKey, out: std.key_sink.Sink) {
@@ -417,14 +425,21 @@ pub fn take_wait_key(raw: Bytes, mut at: u64) -> Result[WaitKey, std.codec.Decod
 }
 
 pub fn wait_key() -> std.codec.Key[WaitKey] {
-    std.codec.key_make(code.describe(put_wait_key), code.describe(take_wait_key),
-        code.describe(quad_schema))
+    std.codec.key_make(
+        code.describe(put_wait_key),
+        code.describe(take_wait_key),
+        code.describe(quad_schema),
+    )
 }
 
 // Re-running the migration on a migrated store is a no-op, as for the
 // trigger tables, so a place reopens a store a host seeded.
-fn declare_table[K, V](mut d: store.Declare, name: String, key: std.codec.Key[K],
-    value: std.codec.Codec[V]) -> Result[store.Table[K, V], store.Error] {
+fn declare_table[K, V](
+    mut d: store.Declare,
+    name: String,
+    key: std.codec.Key[K],
+    value: std.codec.Codec[V],
+) -> Result[store.Table[K, V], store.Error] {
     let table = store.declare_table(mut d, name, key, value)?
     store.finish(mut d, take table)
 }
@@ -454,8 +469,12 @@ pub fn declare_tables(mut d: store.Declare) -> Result[Handles, store.Error] {
         wakes: runner.park.declare_tables(mut d, "harness.wakes", clone(trigger_tables))?,
         views: declare_table(mut d, views_name(), std.codec.key_u64(), c_shown)?,
         readers: declare_table(mut d, "harness.readers", std.codec.key_bytes(), c_reader)?,
-        fork_cuts: declare_table(mut d, "harness.fork_cuts", std.codec.key_u64(),
-            std.codec.of_u64())?,
+        fork_cuts: declare_table(
+            mut d,
+            "harness.fork_cuts",
+            std.codec.key_u64(),
+            std.codec.of_u64(),
+        )?,
         mcp_catalog: take mcp_catalog,
         triggers: take trigger_tables,
         source: release.declare_tables(mut d)?,
@@ -493,9 +512,15 @@ pub type Invoke: send {
 // place's reply), and the call stays parked until then.
 pub type Reply: codec + send = Now(Bytes) | Later
 
-pub type ToolRun[G: send, App: inert + send]: send =
-    Outside(StaticFn[fn(G, take Bytes) -> Result[Bytes, Fault] waits], Repeat, Option[StaticFn[fn(G,
-        EffectKey) -> Result[Option[Bytes], Fault] waits]])
+pub type ToolRun[
+    G: send,
+    App: inert + send,
+]: send =
+    Outside(
+        StaticFn[fn(G, take Bytes) -> Result[Bytes, Fault] waits],
+        Repeat,
+        Option[StaticFn[fn(G, EffectKey) -> Result[Option[Bytes], Fault] waits]],
+    )
     | Inside(StaticFn[fn(mut store.Tx, Handles, App, Invoke) -> Result[Reply, Fault]])
     | Mcp(Bytes)
 
@@ -575,12 +600,21 @@ pub type Agent[G: send, App: inert + send]: send {
     app: App,
     // The model gets a draft source when the effect has a preview target; it may
     // ignore it.
-    model: StaticFn[fn(G, take Request, mut Option[preview.Source]) -> Result[Answer,
-        ModelFault] waits],
+    model: StaticFn[
+        fn(G, take Request, mut Option[preview.Source]) -> Result[Answer, ModelFault] waits,
+    ],
     charge: ChargeSafety,
     keep_warm: Option[KeepWarm],
-    hedged_model: Option[StaticFn[fn(G, take Request, mut Option[preview.Source], Hedge) -> Result[
-        Answer, ModelFault] waits]],
+    hedged_model: Option[
+        StaticFn[
+            fn(
+                G,
+                take Request,
+                mut Option[preview.Source],
+                Hedge,
+            ) -> Result[Answer, ModelFault] waits,
+        ],
+    ],
     // Words a settled outcome for the model, once, in the transaction that
     // appends the result. Bounded like a gate; absent, failing, overrunning or
     // oversized, the standard `worded` text is recorded instead.
@@ -600,30 +634,81 @@ pub type Agent[G: send, App: inert + send]: send {
     limits: Limits,
 }
 
-pub fn agent[G: send, App: inert + send](take name: String, take route: String, model: StaticFn[fn(
-    G, take Request, mut Option[preview.Source]) -> Result[Answer, ModelFault] waits],
-    take app: App) -> Agent[G, App] {
-    Agent(name: take name, route: take route, app: take app, model: model, charge: RequireGuarantee,
-        keep_warm: None, hedged_model: None, presenter: None, pressure: None, prompt_view: None,
-        store_result: None, tools: list.new(), mcp_peer: None, gates: list.new(),
-        sections: list.new(), reactions: list.new(), limits: Limits(rounds: 8u64, calls: 8u64,
-        model_ms: 120000u64, tool_ms: 60000u64, model_reserve: 4096u64, inside_bytes: 65536u64,
-        inside_steps: 1000000u64, gate_bytes: 16384u64, gate_steps: 100000u64,
-        section_bytes: 16384u64, section_steps: 100000u64, hold_ms: 86400000u64, ingress: 16u64,
-        no_progress: Bounded(3u64)))
+pub fn agent[G: send, App: inert + send](
+    take name: String,
+    take route: String,
+    model: StaticFn[
+        fn(G, take Request, mut Option[preview.Source]) -> Result[Answer, ModelFault] waits,
+    ],
+    take app: App,
+) -> Agent[G, App] {
+    Agent(
+        name: take name,
+        route: take route,
+        app: take app,
+        model: model,
+        charge: RequireGuarantee,
+        keep_warm: None,
+        hedged_model: None,
+        presenter: None,
+        pressure: None,
+        prompt_view: None,
+        store_result: None,
+        tools: list.new(),
+        mcp_peer: None,
+        gates: list.new(),
+        sections: list.new(),
+        reactions: list.new(),
+        limits: Limits(
+            rounds: 8u64,
+            calls: 8u64,
+            model_ms: 120000u64,
+            tool_ms: 60000u64,
+            model_reserve: 4096u64,
+            inside_bytes: 65536u64,
+            inside_steps: 1000000u64,
+            gate_bytes: 16384u64,
+            gate_steps: 100000u64,
+            section_bytes: 16384u64,
+            section_steps: 100000u64,
+            hold_ms: 86400000u64,
+            ingress: 16u64,
+            no_progress: Bounded(3u64),
+        ),
+    )
 }
 
-pub fn outside[G: send, App: inert + send](take name: String, take about: String,
-    take input: String, repeat: Repeat, f: StaticFn[fn(G, take Bytes) -> Result[Bytes,
-    Fault] waits]) -> Tool[G, App] {
-    Tool(name: take name, about: take about, input: take input, rev: 1u64, repair: None,
-        run: Outside(f, repeat, None))
+pub fn outside[G: send, App: inert + send](
+    take name: String,
+    take about: String,
+    take input: String,
+    repeat: Repeat,
+    f: StaticFn[fn(G, take Bytes) -> Result[Bytes, Fault] waits],
+) -> Tool[G, App] {
+    Tool(
+        name: take name,
+        about: take about,
+        input: take input,
+        rev: 1u64,
+        repair: None,
+        run: Outside(f, repeat, None),
+    )
 }
 
-pub fn inside[G: send, App: inert + send](take name: String, take about: String, take input: String,
-    f: StaticFn[fn(mut store.Tx, Handles, App, Invoke) -> Result[Reply, Fault]]) -> Tool[G, App] {
-    Tool(name: take name, about: take about, input: take input, rev: 1u64, repair: None,
-        run: Inside(f))
+pub fn inside[G: send, App: inert + send](
+    take name: String,
+    take about: String,
+    take input: String,
+    f: StaticFn[fn(mut store.Tx, Handles, App, Invoke) -> Result[Reply, Fault]],
+) -> Tool[G, App] {
+    Tool(
+        name: take name,
+        about: take about,
+        input: take input,
+        rev: 1u64,
+        repair: None,
+        run: Inside(f),
+    )
 }
 
 // ---- wiring: the app's trigger targets, rebuilt in each transaction ----
@@ -637,9 +722,12 @@ pub opaque type Wiring {
     effect: runner.triggers.Entry[EffectKey]
 }
 
-pub fn wiring[H, G, R, E, W](advance_fn: StaticFn[fn(mut store.Tx, H, store.Caller,
-    take runner.park.ParkId) -> Result[R, E]], effect_fn: StaticFn[fn(G, store.Caller,
-    take EffectKey) -> Result[W, Capacity] waits]) -> Result[Wiring, Refused] {
+pub fn wiring[H, G, R, E, W](
+    advance_fn: StaticFn[
+        fn(mut store.Tx, H, store.Caller, take runner.park.ParkId) -> Result[R, E],
+    ],
+    effect_fn: StaticFn[fn(G, store.Caller, take EffectKey) -> Result[W, Capacity] waits],
+) -> Result[Wiring, Refused] {
     let a = runner.triggers.transact(advance_fn) ?=> |_| Malformed("advance target")
     let e = runner.triggers.granted(effect_fn) ?=> |_| Malformed("effect target")
     let mut allowed = runner.triggers.empty_entries()
@@ -660,8 +748,9 @@ fn kept[T](take r: Result[T, store.Error]) -> Result[T, Refused] {
     }
 }
 
-fn armed(take r: Result[runner.triggers.Id, runner.triggers.Error]) -> Result[runner.triggers.Id,
-    Refused] {
+fn armed(
+    take r: Result[runner.triggers.Id, runner.triggers.Error],
+) -> Result[runner.triggers.Id, Refused] {
     match take r {
         Ok(id) => Ok(id),
         Error(_) => Error(Storage)
@@ -676,15 +765,30 @@ fn session_of(tx: store.Tx, h: Handles) -> Result[Session, Refused] {
 }
 
 // Opens the singleton session. Idempotent: an existing session is kept.
-pub fn open_session(mut tx: store.Tx, h: Handles, take model: String, take narrow: Narrow) ->
-    Result[(), Refused] {
+pub fn open_session(
+    mut tx: store.Tx,
+    h: Handles,
+    take model: String,
+    take narrow: Narrow,
+) -> Result[(), Refused] {
     if let Some(_) = kept(store.fetch(tx, h.session, 0u64))? {
         return Ok(())
     }
-    let s = Session(model: take model, tools_narrow: take narrow, admitted: list.new(), frame: 0u64,
-        next_pos: 0u64, active_run: None, next_run: 0u64, next_seq: 0u64,
-        active_sections_hashes: list.new(), active_tools_hash: list.new(), active_tools_pos: None,
-        warm_left: 0u64, warm: None)
+    let s = Session(
+        model: take model,
+        tools_narrow: take narrow,
+        admitted: list.new(),
+        frame: 0u64,
+        next_pos: 0u64,
+        active_run: None,
+        next_run: 0u64,
+        next_seq: 0u64,
+        active_sections_hashes: list.new(),
+        active_tools_hash: list.new(),
+        active_tools_pos: None,
+        warm_left: 0u64,
+        warm: None,
+    )
     kept(store.put(mut tx, h.session, 0u64, s))?
     kept(store.put(mut tx, h.views, 0u64, Status("idle")))
 }
@@ -710,8 +814,12 @@ pub type Framed: codec + send {
 // Exports entries[0..upto) through a snapshot. A cut inside a tool round (an
 // Assistant whose calls do not all have results before `upto`) conflicts: the
 // fork's first request would carry calls with no results.
-pub fn export(read_handle: store.Reader, snap: store.Snapshot, h: Handles, upto: u64) -> Result[
-    Prefix, Refused] waits {
+pub fn export(
+    read_handle: store.Reader,
+    snap: store.Snapshot,
+    h: Handles,
+    upto: u64,
+) -> Result[Prefix, Refused] waits {
     let Some(s) = kept(store.get(read_handle, snap, h.session, 0u64))? else {
         return Error(Malformed("no session"))
     }
@@ -766,8 +874,14 @@ pub fn export(read_handle: store.Reader, snap: store.Snapshot, h: Handles, upto:
             frame = base
         }
     }
-    Ok(Prefix(model: clone(s.model), tools_narrow: clone(s.tools_narrow), frame: frame,
-        frames: take frames, entries: take log, cuts: take cuts))
+    Ok(Prefix(
+        model: clone(s.model),
+        tools_narrow: clone(s.tools_narrow),
+        frame: frame,
+        frames: take frames,
+        entries: take log,
+        cuts: take cuts,
+    ))
 }
 
 // Seeds an empty session from a prefix: its entries and their visible lines,
@@ -778,15 +892,32 @@ pub fn adopt(mut tx: store.Tx, h: Handles, take p: Prefix) -> Result[(), Refused
     if let Some(_) = kept(store.fetch(tx, h.session, 0u64))? {
         return Error(Conflict)
     }
-    let Prefix(model: take model, tools_narrow: take narrow, frame: frame, frames: take frames,
-        entries: take log, cuts: take cuts) = take p
+    let Prefix(
+        model: take model,
+        tools_narrow: take narrow,
+        frame: frame,
+        frames: take frames,
+        entries: take log,
+        cuts: take cuts,
+    ) = take p
     for f in frames {
         kept(store.put(mut tx, h.frames, f.base, clone(f.frame)))?
     }
-    let mut s = Session(model: take model, tools_narrow: take narrow, admitted: list.new(),
-        frame: frame, next_pos: 0u64, active_run: None, next_run: 0u64, next_seq: 0u64,
-        active_sections_hashes: list.new(), active_tools_hash: list.new(), active_tools_pos: None,
-        warm_left: 0u64, warm: None)
+    let mut s = Session(
+        model: take model,
+        tools_narrow: take narrow,
+        admitted: list.new(),
+        frame: frame,
+        next_pos: 0u64,
+        active_run: None,
+        next_run: 0u64,
+        next_seq: 0u64,
+        active_sections_hashes: list.new(),
+        active_tools_hash: list.new(),
+        active_tools_pos: None,
+        warm_left: 0u64,
+        warm: None,
+    )
     for e in log {
         let _ = put_entry(mut tx, h, mut s, e)?
     }

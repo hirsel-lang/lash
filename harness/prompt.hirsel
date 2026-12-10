@@ -2,8 +2,13 @@
 // built from a sealed cutoff's entries.
 type Shown = Text(String) | Absent | Kept
 
-fn render[App: inert + send](tx: store.Tx, h: Handles, app: App, sec: Section[App], l: Limits) ->
-    Shown {
+fn render[App: inert + send](
+    tx: store.Tx,
+    h: Handles,
+    app: App,
+    sec: Section[App],
+    l: Limits,
+) -> Shown {
     let go = code.callable(sec.render)
     let ran = bound bytes l.section_bytes {
         bound steps l.section_steps {
@@ -33,13 +38,20 @@ fn hash_of(list: List[SectionHash], key: String) -> Option[Bytes] {
 const TOOL_SEARCH: String = "tool_search"
 
 fn search_tool[G: send, App: inert + send]() -> Tool[G, App] {
-    inside(TOOL_SEARCH, "Search the MCP tool catalog and offer matching tools in the next request.",
+    inside(
+        TOOL_SEARCH,
+        "Search the MCP tool catalog and offer matching tools in the next request.",
         "{\"type\":\"object\",\"properties\":{\"query\":{\"type\":\"string\"}},\"required\":[\"query\"]}",
-        code.describe(tool_search))
+        code.describe(tool_search),
+    )
 }
 
-fn tool_search[App: inert + send](mut tx: store.Tx, h: Handles, app: App, inv: Invoke) -> Result[
-    Reply, Fault] {
+fn tool_search[App: inert + send](
+    mut tx: store.Tx,
+    h: Handles,
+    app: App,
+    inv: Invoke,
+) -> Result[Reply, Fault] {
     let Ok(args) = string.from_utf8(clone(inv.args)) else {
         return Error(BadArgs("tool_search expects a query string"))
     }
@@ -85,18 +97,31 @@ fn tool_search[App: inert + send](mut tx: store.Tx, h: Handles, app: App, inv: I
 }
 
 fn local_definition[G: send, App: inert + send](t: Tool[G, App]) -> ToolDef {
-    ToolDef(name: clone(t.name), about: clone(t.about), input: clone(t.input), rev: t.rev,
-        catalog: None)
+    ToolDef(
+        name: clone(t.name),
+        about: clone(t.about),
+        input: clone(t.input),
+        rev: t.rev,
+        catalog: None,
+    )
 }
 
 fn remote_definition(take name: String, r: mcp_tools.Remote) -> ToolDef {
-    ToolDef(name: take name, about: string.from(mcp_tools.about(r)),
-        input: string.from(mcp_tools.input(r)), rev: 0u64,
-        catalog: Some(clone(mcp_tools.fingerprint(r))))
+    ToolDef(
+        name: take name,
+        about: string.from(mcp_tools.about(r)),
+        input: string.from(mcp_tools.input(r)),
+        rev: 0u64,
+        catalog: Some(clone(mcp_tools.fingerprint(r))),
+    )
 }
 
-fn offered[G: send, App: inert + send](tx: store.Tx, h: Handles, a: Agent[G, App], s: Session) ->
-    Result[List[ToolDef], Refused] {
+fn offered[G: send, App: inert + send](
+    tx: store.Tx,
+    h: Handles,
+    a: Agent[G, App],
+    s: Session,
+) -> Result[List[ToolDef], Refused] {
     let mut defs: List[ToolDef] = list.new()
     let has_catalog = tool_search_enabled(a)
     let mut names: std.set.Set[String] = std.set.new()
@@ -145,8 +170,12 @@ fn offered[G: send, App: inert + send](tx: store.Tx, h: Handles, a: Agent[G, App
 // A patch whose order differs from the shown order is a baseline; a baseline
 // that would need a kept section's text, which only the log holds, is put off
 // to the next request and every section keeps its shown text.
-fn plan[G: send, App: inert + send](mut tx: store.Tx, h: Handles, a: Agent[G, App],
-    mut s: Session) -> Result[(), Refused] {
+fn plan[G: send, App: inert + send](
+    mut tx: store.Tx,
+    h: Handles,
+    a: Agent[G, App],
+    mut s: Session,
+) -> Result[(), Refused] {
     let first = list.len(s.active_tools_hash) == 0u64
     let mut shown: List[SectionHash] = list.new()
     let mut changes: List[Change] = list.new()
@@ -231,8 +260,13 @@ fn plan[G: send, App: inert + send](mut tx: store.Tx, h: Handles, a: Agent[G, Ap
 // the attempt's snapshot, so the advance transaction never carries the body.
 // System entries fold into `system` and `tools`; Notes are not sent. A frame's
 // seed is the first message, and the sealed omit ranges leave messages out.
-pub fn request(read_handle: store.Reader, snap: store.Snapshot, h: Handles, key: EffectKey,
-    e: Effect) -> Result[Request, store.Error] waits {
+pub fn request(
+    read_handle: store.Reader,
+    snap: store.Snapshot,
+    h: Handles,
+    key: EffectKey,
+    e: Effect,
+) -> Result[Request, store.Error] waits {
     let cutoff = view e.cutoff
     let mut messages: List[Entry] = list.new()
     let mut system: List[Change] = list.new()
@@ -268,8 +302,15 @@ pub fn request(read_handle: store.Reader, snap: store.Snapshot, h: Handles, key:
         list.push(mut stable, WARM)
         std.codec.put_u64(mut stable, key.ordinal)
     }
-    Ok(Request(route: clone(cutoff.route), system: take texts, tools: take tools,
-        messages: take messages, key: take stable, stream: e.stream, warm: key.kind == WARM))
+    Ok(Request(
+        route: clone(cutoff.route),
+        system: take texts,
+        tools: take tools,
+        messages: take messages,
+        key: take stable,
+        stream: e.stream,
+        warm: key.kind == WARM,
+    ))
 }
 
 fn fold(mut system: List[Change], mut tools: List[ToolDef], take p: Patch) {
