@@ -2382,6 +2382,8 @@ fn blob_fixture(
         holds: list.new(),
         exists_status: 412u16,
         fragment_bytes: 8192u64,
+        tail: None,
+        bandwidth: None,
         max_body: capacity,
     )
     let (
