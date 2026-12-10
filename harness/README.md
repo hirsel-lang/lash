@@ -124,7 +124,14 @@ is its `TriggerConfig.entries`.
   moves `Session.frame`; the next request starts with the frame's seed and
   folds a fresh baseline, and a repeated open of the same base is a no-op.
   `Agent.prompt_view` seals up to 8 omit ranges into the cutoff for one
-  request. `Compact(Some(cut))` schedules a summary of the active prefix before the exclusive cut. `Compact(None)` uses the tail at the turn boundary. The fenced summary effect opens the frame only on a complete text answer. Failed calls leave the previous frame active. An agent may supply its own summarizer model binding.
+  request. Before each model round, Lash estimates the request's JSON size and
+  reserves headroom against `Limits.context_window` (200,000 tokens by default).
+  Under pressure it summarizes a prefix that ends before the new input or the
+  latest completed tool round, then prepares the pending request again from the
+  new frame. `Compact(Some(cut))` requests an explicit summary before the
+  exclusive cut. `Compact(None)` uses the tail at the turn boundary. Both use
+  the main model unless `Agent.summarizer` is set. Only a complete text answer
+  opens the frame.
 - A tool result entry is `ToolResult(id, outcome, presented)`. `present`
   words each settled outcome once, with `Agent.presenter` (bounded like a
   gate) or the standard `lash.worded`, and records it in the same
@@ -284,7 +291,8 @@ committed. Its reads still count in the transaction's read set.
   counted as unresolved spend.
 - **Deadline.** If an effect is not settled by its deadline, its trigger is
   cancelled. A dispatched effect is recorded as in doubt; an undispatched one
-  is recorded as failed.
+  is recorded as failed. Settlement disarms the effect deadline in the same
+  transaction.
 - **Spend.** Spend is kept as `known` (settled usage), `reserved` (calls in
   flight) and `unresolved` (calls that may have been charged).
 
@@ -500,7 +508,7 @@ history headers. Denied requests leave a cold place asleep.
 | --- | --- | --- |
 | C1 `test_once_tool_crash` | A place stopped while a Once tool is in flight reopens without resending the tool. The tool result is InDoubt at once, the model answer is not bought again, and the run ends Answered. | The scripted services' own call counts, which outlive the place, plus the transcript and spend derived by hand from the script. |
 | M1 `test_crash_matrix` | Inject EIO at each filesystem operation of two runs and reopen the crash image. The second run includes a gate and approval, a reaction and prompt patch, and an Inside tool that parks and resumes. The runner exits after poison. Each Once effect dispatches at most once. | Service counts, approval and tool rows, and the transcript and spend derived from each script. |
-| D1 `test_deadline_races` | Model and tool replies race their deadlines. Run cancellation races approval, parked resume and model settlement. The first commit keeps its receipt. A resume at the parked deadline expires the call. | Service counts, durable receipts and spend derived from the scripted replies and transaction order. |
+| D1 `test_deadline_races` | Model and tool replies race their deadlines. Run cancellation races approval, parked resume and model settlement. The first commit keeps its receipt. A resume at the parked deadline expires the call. Settled effects leave no wake or pending trigger. | Service counts, durable receipts, spend and the Store version after reopening past the deadlines. |
 | G1 `test_gates_fold_by_maximum` | Over every sequence of 0 to 3 gates, the verdict is the greatest gate verdict under Pass < Hold < Deny. | The maximum of each sequence's ranks, computed from the sequence itself. |
 | G2 `test_approval_bound_to_arguments` | A held call is approved only by its run's caller and only under the key of the tool, revision and repaired arguments. Keys for the unrepaired arguments or another revision conflict, and a stranger is refused; the call is sealed only after the matching approval. A repeat approval returns Approved, and a later refusal conflicts. | Keys built by hand from the hand-repaired arguments, and the outcome each decision must have. |
 | I1 `test_inside_rolls_back_on_error` | An Inside tool's writes commit with its result, and a tool that returns an error leaves none of its writes while its failure commits. | The row each tool writes, by hand. |

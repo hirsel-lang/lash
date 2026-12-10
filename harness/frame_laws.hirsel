@@ -702,3 +702,280 @@ fn test_generated_compaction_prefix(
     }
     Ok(())
 }
+
+type WindowObserved: send {
+    requests: u64,
+    overflows: u64,
+    bad_pairs: u64,
+    summaries: u64,
+    between_rounds: u64,
+    resumed: u64,
+}
+
+fn context_peer(take inbox: Receiver[ModelAsk]) -> WindowObserved waits {
+    let model = provider.Model(
+        dialect: Anthropic,
+        name: "scripted",
+        max_tokens: 4096u64,
+        cache_control: Off,
+    )
+    let mut observed = WindowObserved(
+        requests: 0u64,
+        overflows: 0u64,
+        bad_pairs: 0u64,
+        summaries: 0u64,
+        between_rounds: 0u64,
+        resumed: 0u64,
+    )
+    let mut awaiting_seed = ""
+    while let Ok(take ask) = channel.receive(inbox) {
+        let Ask(take request, to) = take ask else {
+            continue
+        }
+        let mut at = 0u64
+        let run = result.unwrap(std.codec.take_u64(request.key, mut at))
+        let round = result.unwrap(std.codec.take_u64(request.key, mut at))
+        let summary = at < list.len(request.key)
+        observed.requests += 1u64
+        let raw = result.unwrap(provider.body(model, request))
+        if (string.byte_len(raw) + 3u64) / 4u64 + model.max_tokens > 200000u64 {
+            observed.overflows += 1u64
+            result.unwrap(channel.send(to, Error(ContextExceeded("fixture window"))))
+            continue
+        }
+        let mut waiting: Option[String] = None
+        let current_tool = "tool-\(run)"
+        let mut completed_round = false
+        let mut saw_fact = false
+        for message in request.messages {
+            match message {
+                Assistant(answer) if list.len(answer.calls) == 1u64 => {
+                    if waiting != None {
+                        observed.bad_pairs += 1u64
+                    }
+                    waiting = Some(clone(answer.calls[0].id))
+                },
+                ToolResult(id, _, _) => {
+                    if waiting != Some(clone(id)) {
+                        observed.bad_pairs += 1u64
+                    }
+                    if id == current_tool {
+                        completed_round = true
+                    }
+                    waiting = None
+                },
+                Inform(seed) if seed == "remember port 7" => {
+                    saw_fact = true
+                },
+                User("port is 7") => {
+                    saw_fact = true
+                },
+                _ => if waiting != None {
+                    observed.bad_pairs += 1u64
+                },
+            }
+        }
+        if waiting != None || (!summary && round > 0u64 && !completed_round) {
+            observed.bad_pairs += 1u64
+        }
+        let mut answer = scripted_answer(round > 0u64)
+        if summary {
+            observed.summaries += 1u64
+            if round > 0u64 {
+                observed.between_rounds += 1u64
+            }
+            awaiting_seed = if saw_fact {
+                "remember port 7"
+            } else {
+                "fact lost"
+            }
+            answer = lash.Answer(
+                text: clone(awaiting_seed),
+                calls: list.new(),
+                stop: "end",
+                usage: usage(),
+            )
+        } else {
+            if awaiting_seed != "" {
+                if awaiting_seed == "remember port 7" && seeded_with(request, awaiting_seed) {
+                    observed.resumed += 1u64
+                }
+                awaiting_seed = ""
+            }
+            if round == 0u64 {
+                answer.calls[0].id = clone(current_tool)
+            }
+        }
+        result.unwrap(channel.send(to, Ok(take answer)))
+    }
+    observed
+}
+
+fn context_tools(take seed: (Receiver[ToolAsk], u64)) -> u64 waits {
+    let (take inbox, size) = take seed
+    let body = string.into_bytes(repeated_text("r", size))
+    let mut calls = 0u64
+    while let Ok(take asked) = channel.receive(inbox) {
+        if let Run(_, to) = take asked {
+            calls += 1u64
+            result.unwrap(channel.send(to, clone(body)))
+        }
+    }
+    calls
+}
+
+fn context_place(mut r: runner.Registry[Grants, lash.Handles]) -> Result[(), runner.RegisterError] {
+    lash.register_standard(
+        mut r,
+        code.describe(advance),
+        code.describe(effect),
+        code.describe(settle),
+        lash.select_handles,
+        16777216u64,
+        16777216u64,
+    )
+}
+
+fn window_opening() -> store.Opening {
+    let mut options = runner.triggers.law_options()
+    options.settings.resident_limit = Some(16777216u64)
+    options.settings.pack_bytes = Some(4194304u64)
+    options.settings.checkpoint_bytes = Some(4194304u64)
+    options
+}
+
+fn window_submit(
+    mut db: store.Db,
+    h: lash.Handles,
+    turn: u64,
+    take text: String,
+) -> Result[(), String] waits {
+    let sent = store.run(
+        mut db,
+        None,
+        (store.copy_env(h), store.copy_env(turn), store.copy_env(text)),
+        fn(mut tx, env) -> Result[lash.Disposition, lash.Refused] {
+            if env.1 == 0u64 {
+                lash.open_session(mut tx, env.0, "scripted", All)?
+            }
+            lash.submit(
+                mut tx,
+                env.0,
+                crash_agent(),
+                wired()?,
+                alice(),
+                NextTurn,
+                lash.Submit(client_key: "window \(env.1)", text: clone(env.2)),
+            )
+        },
+    )
+    match take sent {
+        Ok(Committed(done)) => {
+            result.unwrap(store.durable(mut db, done.ticket))
+            if let Placed(run) = done.value {
+                if run == turn {
+                    return Ok(())
+                }
+            }
+            Error("window input \(turn) was not placed")
+        },
+        Ok(Aborted(_)) => Error("window input \(turn) aborted"),
+        Ok(Refused(_)) => Error("Store refused window input \(turn)"),
+        _ => Error("Store failed to submit window input \(turn)"),
+    }
+}
+
+@test
+fn test_default_window_compacts_at_tool_boundaries(
+    parent: Dir,
+    clock: Clock,
+    random: Random,
+    tasks: Tasks,
+    net: Net,
+    telemetry: Telemetry,
+) -> Result[(), String] waits {
+    for (
+        input_bytes,
+        tool_bytes,
+        between,
+    ) in [(52000u64, 32u64, false), (56000u64, 56000u64, true)] {
+        let mut name = string.with_capacity(32u64)
+        let dir = result.unwrap(host.mkdtemp(parent, mut name))
+        let (model, from): (Sender[ModelAsk], Receiver[ModelAsk]) = channel.new(4u64)
+        let (tool, tools_in): (Sender[ToolAsk], Receiver[ToolAsk]) = channel.new(4u64)
+        let models = task.spawn(tasks, bytes 16777216u64, take from, context_peer)
+        let tools = task.spawn(tasks, bytes 1048576u64, (take tools_in, tool_bytes), context_tools)
+        let peer = Services(model: take model, tool: take tool, blobs: None)
+        let turns = 30u64
+        for turn in 0u64 .. turns {
+            let text = if turn == 0u64 {
+                "port is 7"
+            } else {
+                repeated_text("u", input_bytes)
+            }
+            let mut db = result.unwrap(store.open(tasks, dir, clock, random, window_opening()))
+            let h = result.unwrap(store.bind_declaration(
+                mut db,
+                if turn == 0u64 {
+                    Migrate
+                } else {
+                    Open
+                },
+                lash.declare_tables,
+            ))
+            window_submit(mut db, h, turn, take text)?
+            result.unwrap(store.close(take db))
+            let mut config = settings_of(
+                code.describe(context_place),
+                lash.entries(result.unwrap(wired())),
+                dir,
+                clock,
+                random,
+                tasks,
+                net,
+                telemetry,
+                copy_services(peer),
+                Some(IDLE_MS),
+            )
+            config.sizes = window_opening().settings
+            let (life, _stop, _) = launch(tasks, take config)
+            let _ = result.unwrap(result.unwrap(task.join(take life)))
+        }
+        let mut db = result.unwrap(store.open(tasks, dir, clock, random, window_opening()))
+        let h = result.unwrap(store.bind_declaration(mut db, Open, lash.declare_tables))
+        let final_run = result
+            .unwrap(store.get(
+            result.unwrap(store.reader(db)),
+            store.snapshot(db),
+            h.runs,
+            turns - 1u64,
+        ))
+        let finished = match final_run {
+            Some(lash.Run(phase: Finished(Answered), ..)) => true,
+            _ => false,
+        }
+        let clean = no_deadlines(db, h)
+        let frames = list.len(frame_rows(mut db))
+        result.unwrap(store.close(take db))
+        drop(take peer)
+        let observed = result.unwrap(task.join(take models))
+        let ran = result.unwrap(task.join(take tools))
+        result.unwrap(std.dir.remove_all(parent, name))
+        if !finished
+            || !clean
+            || frames != observed.summaries
+            || observed.overflows != 0u64
+            || observed.bad_pairs != 0u64
+            || observed.summaries < 2u64
+            || observed.summaries != observed.resumed
+            || observed.requests != 2u64 * turns + observed.summaries
+            || ran != turns
+            || (between && observed.between_rounds == 0u64)
+            || (!between && observed.between_rounds == observed.summaries) {
+            return Error(
+                "window \(input_bytes)/\(tool_bytes): requests \(observed.requests), overflows \(observed.overflows), bad pairs \(observed.bad_pairs), summaries \(observed.summaries), between rounds \(observed.between_rounds), resumed \(observed.resumed), tools \(ran)",
+            )
+        }
+    }
+    Ok(())
+}

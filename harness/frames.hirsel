@@ -154,6 +154,206 @@ fn frame_cut(tx: store.Tx, h: Handles, s: Session, base: u64) -> Result[bool, Re
     Ok(true)
 }
 
+const AUTO_COMPACT: u64 = 1u64
+
+// Allow room for the tool results and the next output as the conversation grows.
+fn context_limit(limits: Limits, headroom: bool) -> u64 {
+    let reserve = if headroom {
+        order.max(limits.model_reserve, (limits.context_window / 200u64) * 33u64)
+    } else {
+        limits.model_reserve
+    }
+    int.saturating_mul(int.saturating_sub(limits.context_window, reserve), 4u64)
+}
+
+type ContextSize {
+    request: u64,
+    prefix: u64,
+    suffix: u64,
+    base: u64,
+}
+
+// Estimate provider JSON, including escaped strings, tool schemas, and framing.
+// Four serialized bytes per token is an estimate shared by both dialects.
+fn quoted_bytes(text: String) -> u64 {
+    let mut size = string.byte_len(text) + 2u64
+    for b in string.as_bytes(text) {
+        size += match b {
+            34u8 | 92u8 | 8u8 | 9u8 | 10u8 | 12u8 | 13u8 => 1u64,
+            _ if b < 32u8 => 5u64,
+            _ => 0u64,
+        }
+    }
+    size
+}
+
+fn message_bytes(entry: Entry) -> u64 {
+    match entry {
+        User(text) | Inform(text) => 64u64 + quoted_bytes(text),
+        Assistant(answer) => {
+            let mut size = 96u64 + quoted_bytes(answer.text)
+            for call in answer.calls {
+                let args = match call.args {
+                    Inline(raw) => match string.from_utf8(clone(raw)) {
+                        Ok(text) => quoted_bytes(text),
+                        Error(_) => list.len(raw)
+                    },
+                    Blob(_) => 0u64,
+                }
+                size += 96u64 + quoted_bytes(call.id) + quoted_bytes(call.name) + args
+            }
+            size
+        },
+        ToolResult(id, _, shown) => 128u64 + quoted_bytes(id) + quoted_bytes(shown.text),
+        _ => 0u64,
+    }
+}
+
+type ContextCut: codec + send {
+    base: u64,
+    before: u64,
+}
+
+// Memoizes the estimate for the append-only prefix of the current frame.
+// A view can omit a different range every round, so count those from the log.
+type ContextEstimate: codec + send {
+    frame: u64,
+    next: u64,
+    message_total: u64,
+    tools: u64,
+    system: List[(String, u64)],
+    input: ContextCut,
+    call: ContextCut,
+    in_input: bool,
+}
+
+fn context_start(tx: store.Tx, h: Handles, frame: u64) -> Result[ContextEstimate, Refused] {
+    let seed = if frame > 0u64 {
+        let Some(row) = kept(store.fetch(tx, h.frames, frame))? else {
+            return Error(Malformed("missing frame"))
+        }
+        64u64 + quoted_bytes(row.seed)
+    } else {
+        0u64
+    }
+    let cut = ContextCut(base: frame, before: seed)
+    Ok(ContextEstimate(
+        frame: frame,
+        next: frame,
+        message_total: seed,
+        tools: 0u64,
+        system: list.new(),
+        input: cut,
+        call: cut,
+        in_input: false,
+    ))
+}
+
+fn context_patch(mut estimate: ContextEstimate, patch: Patch) {
+    if patch.baseline {
+        estimate.system = list.new()
+    }
+    for change in patch.changes {
+        let mut sections: List[(String, u64)] = list.new()
+        for (key, width) in estimate.system {
+            if key != change.key {
+                list.push(mut sections, (clone(key), width))
+            }
+        }
+        if let Some(text) = view change.text {
+            list.push(mut sections, (clone(change.key), 8u64 + quoted_bytes(text)))
+        }
+        estimate.system = take sections
+    }
+    if let Some(definitions) = view patch.tools {
+        estimate.tools = 0u64
+        for tool in definitions {
+            estimate
+                .tools += 128u64
+                + quoted_bytes(tool.name)
+                + quoted_bytes(tool.about)
+                + string.byte_len(tool.input)
+        }
+    }
+}
+
+fn context_size(
+    mut tx: store.Tx,
+    h: Handles,
+    cutoff: Cutoff,
+    round: u64,
+) -> Result[ContextSize, Refused] {
+    let end = cutoff.tail_pos + 1u64
+    let has_view = list.len(cutoff.omit) > 0u64
+    let mut estimate = match kept(store.fetch(tx, h.context_size, 0u64))? {
+        Some(take e) if !has_view && e.frame == cutoff.frame && e.next <= end => take e,
+        _ => context_start(tx, h, cutoff.frame)?,
+    }
+    let mut omitted_bytes = 0u64
+    let mut omitted_prefix = 0u64
+    if estimate.next < end {
+        {
+            let mut rows = store.range(tx, h.entries, Included(estimate.next), Excluded(end))
+                ?=> |_| Storage
+            while let Some((pos, take entry)) = kept(store.next_in(tx, mut rows))? {
+                match take entry {
+                    System(patch) => context_patch(mut estimate, patch),
+                    Note(_, _) => (),
+                    take message => {
+                        let cut = ContextCut(base: pos, before: estimate.message_total)
+                        match message {
+                            User(_) => {
+                                if !estimate.in_input {
+                                    estimate.input = cut
+                                    if round == 0u64 {
+                                        omitted_prefix = omitted_bytes
+                                    }
+                                }
+                                estimate.in_input = true
+                            },
+                            Assistant(answer) => {
+                                if list.len(answer.calls) > 0u64 {
+                                    estimate.call = cut
+                                    if round > 0u64 {
+                                        omitted_prefix = omitted_bytes
+                                    }
+                                }
+                                estimate.in_input = false
+                            },
+                            _ => {
+                                estimate.in_input = false
+                            },
+                        }
+                        let width = message_bytes(message)
+                        estimate.message_total += width
+                        if omitted(cutoff.omit, pos) {
+                            omitted_bytes += width
+                        }
+                    },
+                }
+            }
+        }
+        estimate.next = end
+        kept(store.put(mut tx, h.context_size, 0u64, estimate))?
+    }
+    let envelope = 512u64 + quoted_bytes(cutoff.route)
+    let mut fixed = envelope + estimate.tools
+    for (_, width) in estimate.system {
+        fixed += width
+    }
+    let cut = if round == 0u64 {
+        estimate.input
+    } else {
+        estimate.call
+    }
+    Ok(ContextSize(
+        request: fixed + estimate.message_total - omitted_bytes,
+        prefix: envelope + cut.before,
+        suffix: fixed + (estimate.message_total - cut.before) - (omitted_bytes - omitted_prefix),
+        base: cut.base,
+    ))
+}
+
 fn summarize[G: send, App: inert + send](
     mut tx: store.Tx,
     h: Handles,
@@ -171,7 +371,7 @@ fn summarize[G: send, App: inert + send](
     s.next_run += 1u64
     s.active_run = Some(id)
     meter_start(mut tx, h)?
-    let mut run = Run(
+    let run = Run(
         caller: clone(caller),
         phase: Summarizing,
         round: 0u64,
@@ -183,10 +383,26 @@ fn summarize[G: send, App: inert + send](
     if !frame_cut(tx, h, s, base)? {
         return finish(mut tx, h, w, mut s, id, take run, Stopped("invalid compaction cut"), None)
     }
-    run.spend.reserved = a.limits.model_reserve
+    start_summary(mut tx, h, a, w, s, id, take run, base, 0u64)
+}
+
+fn start_summary[G: send, App: inert + send](
+    mut tx: store.Tx,
+    h: Handles,
+    a: Agent[G, App],
+    w: Wiring,
+    s: Session,
+    id: u64,
+    take r: Run,
+    base: u64,
+    policy: u64,
+) -> Result[(), Refused] {
+    let mut run = take r
+    run.phase = Summarizing
+    run.spend.reserved += a.limits.model_reserve
+    let key = EffectKey(run: id, round: run.round, kind: SUMMARY, ordinal: 0u64)
     kept(store.put(mut tx, h.runs, id, run))?
     kept(store.put(mut tx, h.session, 0u64, s))?
-    let key = EffectKey(run: id, round: 0u64, kind: SUMMARY, ordinal: 0u64)
     let deadline = now(mut tx) + a.limits.model_ms
     seal(
         mut tx,
@@ -198,7 +414,7 @@ fn summarize[G: send, App: inert + send](
                 frame: s.frame,
                 tail_pos: base - 1u64,
                 route: clone(a.route),
-                policy: 0u64,
+                policy: policy,
                 tools_pos: None,
                 omit: list.new(),
             ),

@@ -20,6 +20,62 @@ fn cancel_wake(mut tx: store.Tx, h: Handles, id: runner.park.ParkId) -> Result[(
     Ok(())
 }
 
+fn arm_deadline(
+    mut tx: store.Tx,
+    h: Handles,
+    w: Wiring,
+    key: EffectKey,
+    at: u64,
+) -> Result[runner.park.ParkId, Refused] {
+    // Runner allocates the first free trigger ID in this transaction's version.
+    // Park arms exactly one trigger. Keep that ID as well as the park's ID so
+    // settlement can consume the pending trigger and its due index immediately.
+    let origin = store.info(mut tx).id
+    let mut id = runner.triggers.Id(
+        store_hi: origin.store.hi,
+        store_lo: origin.store.lo,
+        branch: origin.branch,
+        version: origin.version,
+        index: 0u64,
+    )
+    while let Some(_) = kept(runner.triggers.fetch_pending(tx, h.triggers, id))? {
+        id.index = int.checked_add(id.index, 1u64) ?=> |_| Storage
+    }
+    let park = arm_wake(mut tx, h, w, EffectDue(key), at)?
+    let Some(pending) = kept(runner.triggers.fetch_pending(tx, h.triggers, id))? else {
+        return Error(Storage)
+    }
+    if runner.triggers.pending_due(pending) != At(at) || runner.triggers.is_granted(pending) {
+        return Error(Storage)
+    }
+    kept(store.put(mut tx, h.effect_deadlines, key, EffectDeadline(park: park, trigger: id)))?
+    Ok(park)
+}
+
+fn disarm_deadline(
+    mut tx: store.Tx,
+    h: Handles,
+    key: EffectKey,
+    phase: EffectPhase,
+) -> Result[(), Refused] {
+    if let Some(deadline) = kept(store.fetch(tx, h.effect_deadlines, key))? {
+        let _ = kept(store.delete(mut tx, h.effect_deadlines, key))?
+        // If the wake itself called us, take_wake has already claimed the park.
+        // Runner will settle its trigger when this transaction returns.
+        if runner.park.cancel(mut tx, h.wakes, deadline.park) ?=> |_| Storage {
+            if let Some(
+                pending,
+            ) = kept(runner.triggers.fetch_pending(tx, h.triggers, deadline.trigger))? {
+                runner.triggers.finish_transact(mut tx, h.triggers, pending, Cancelled)
+                    ?=> |_| Storage
+            }
+        }
+    } else if let Parked(id) = phase {
+        cancel_wake(mut tx, h, id)?
+    }
+    Ok(())
+}
+
 fn parked_id(phase: EffectPhase) -> Option[runner.park.ParkId] {
     match phase {
         Parked(id) => Some(id),

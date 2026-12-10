@@ -54,11 +54,13 @@ fn settle_in[G: send, App: inert + send](
         _ => return Ok(Ignored)
     }
     if key.kind == WARM {
+        disarm_deadline(mut tx, h, key, e.phase)?
         settle_warm(mut tx, h, a, w, key, receipt)?
         return Ok(Recorded)
     }
     match take receipt {
         None => {
+            disarm_deadline(mut tx, h, key, e.phase)?
             if charged_model(key.kind) {
                 e.phase = Doubted
                 let reserve = e.reserve
@@ -76,6 +78,7 @@ fn settle_in[G: send, App: inert + send](
                 return Ok(Ignored)
             }
             let mut run = take found_run
+            disarm_deadline(mut tx, h, key, e.phase)?
             meter_model(mut tx, h, answer.usage)?
             run.spend.reserved -= e.reserve
             run.spend.known += answer.usage.input + answer.usage.output
@@ -102,8 +105,13 @@ fn settle_in[G: send, App: inert + send](
                         ),
                     )?
                 }
+                let automatic = e.cutoff.policy == AUTO_COMPACT
                 e.phase = Settled(Model(take answer))
                 kept(store.put(mut tx, h.effects, key, e))?
+                if opened && automatic {
+                    prepare_request(mut tx, h, a, w, mut session, key.run, take run, false)?
+                    return Ok(Recorded)
+                }
                 finish(
                     mut tx,
                     h,
@@ -132,6 +140,7 @@ fn settle_in[G: send, App: inert + send](
         },
         Some(ModelFailed(take fault)) => settle_model_fault(mut tx, h, w, key, take e, take fault)?,
         Some(Tool(take outcome)) => {
+            disarm_deadline(mut tx, h, key, e.phase)?
             e.phase = Settled(Tool(take outcome))
             let _ = child_receipt(mut tx, h, a, w, key, e)?
             kept(store.put(mut tx, h.effects, key, e))?
@@ -193,6 +202,7 @@ fn settle_model_fault(
         }
     }
     let reserve = e.reserve
+    disarm_deadline(mut tx, h, key, e.phase)?
     e.phase = Settled(ModelFailed(take fault))
     kept(store.put(mut tx, h.effects, key, e))?
     model_closed(mut tx, h, w, key, reserve, dropped)

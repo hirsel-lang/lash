@@ -856,6 +856,32 @@ fn race_case(
             _ => (),
         }
     }
+    if late == SlowTool {
+        if !no_deadlines(db, h) {
+            fail("settled model or tool still owns a deadline")
+        }
+        let version = store.version(snap)
+        result.unwrap(store.close(take db))
+        std.clock.sleep_ns(clock, RACE_TOOL_MS * 1000000u64)
+        let config = settings_of(
+            code.describe(race_place),
+            lash.entries(result.unwrap(race_wired())),
+            dir,
+            clock,
+            random,
+            tasks,
+            net,
+            telemetry,
+            copy_services(services),
+            Some(IDLE_MS),
+        )
+        let (reopened, _stop_again, _) = launch(tasks, take config)
+        let _ = result.unwrap(result.unwrap(task.join(take reopened)))
+        db = result.unwrap(store.open(tasks, dir, clock, random, runner.triggers.law_options()))
+        if store.version(store.snapshot(db)) != version {
+            fail("reopening settled effects committed a stale deadline transaction")
+        }
+    }
     let raced = Raced(
         asked: asked,
         ran: ran,
@@ -873,6 +899,18 @@ fn race_case(
     let _ = task.join(take tools)
     result.unwrap(std.dir.remove_all(parent, name))
     take raced
+}
+
+fn no_deadlines(db: store.Db, h: lash.Handles) -> bool waits {
+    let reader = result.unwrap(store.reader(db))
+    let snap = store.snapshot(db)
+    let mut wakes = result
+        .unwrap(store.scan(reader, snap, runner.park.state_table(h.wakes), Unbounded, Unbounded))
+    let mut triggers = result.unwrap(runner.triggers.scan_pending(reader, snap, h.triggers))
+    if let Some(_) = result.unwrap(store.next(reader, mut wakes)) {
+        return false
+    }
+    option.is_none(result.unwrap(runner.triggers.next_scanned(reader, mut triggers)))
 }
 
 fn spent_as(r: Raced, known: u64, unresolved: u64) -> bool {
@@ -988,6 +1026,10 @@ fn cancel_park_race(
     )
     kick(mut db, a)
     kick(mut db, a)
+    if ordering == DeadlineFirst {
+        result.unwrap(store.close(take db))
+        db = result.unwrap(store.open(tasks, dir, clock, random, runner.triggers.law_options()))
+    }
     let h = result.unwrap(store.bind_declaration(mut db, Open, lash.declare_tables))
     let was_parked = match member(mut db) {
         Parked(_) => true,
@@ -1140,9 +1182,9 @@ fn cancel_model_race(
 //   unresolved.
 // - The Once tool's reply is held 4 s. Its result is InDoubt, the run goes
 //   on to "done", and the held "1" is never recorded.
-// - The tool's reply is held 2 s. The first answer's deadline fires at 1 s,
-//   after that answer settled and while the run is still active, and it
-//   changes nothing: the tool's "1" is Returned and the run is the plain one.
+// - The tool's reply is held 2 s, across the first answer's former deadline.
+//   Its "1" is Returned. No parked wake or pending trigger survives settlement,
+//   and reopening after the last deadline adds no Store versions.
 // Oracle: the services' own counts and the outcomes and spend derived by
 // hand from the script (10+5 tokens per answer).
 pub fn law_deadline_races(

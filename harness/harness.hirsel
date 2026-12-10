@@ -288,6 +288,11 @@ pub type Effect: codec + send {
     reserve: u64,
 }
 
+type EffectDeadline: codec + send {
+    park: runner.park.ParkId,
+    trigger: runner.triggers.Id,
+}
+
 pub type WaitKey: codec + key + send {
     run: u64,
     slot: u64,
@@ -322,8 +327,10 @@ pub type Handles: shareable + send {
     inbox: store.Table[InboxKey, Received],
     ingress: store.Table[u64, Lodged],
     frames: store.Table[u64, Frame],
+    context_size: store.Table[u64, ContextEstimate],
     runs: store.Table[u64, Run],
     effects: store.Table[EffectKey, Effect],
+    effect_deadlines: store.Table[EffectKey, EffectDeadline],
     waits: store.Table[WaitKey, Wait],
     wakes: runner.park.Tables[Wake],
     views: store.Table[u64, View],
@@ -487,8 +494,20 @@ pub fn declare_tables(mut d: store.Declare) -> Result[Handles, store.Error] {
         inbox: declare_table(mut d, inbox_name(), inbox_key(), c_received)?,
         ingress: declare_table(mut d, ingress_name(), std.codec.key_u64(), c_lodged)?,
         frames: declare_table(mut d, "harness.frames", std.codec.key_u64(), c_frame)?,
+        context_size: declare_table(
+            mut d,
+            "harness.context_size",
+            std.codec.key_u64(),
+            (std.codec.of() : std.codec.Codec[ContextEstimate]),
+        )?,
         runs: declare_table(mut d, runs_name(), std.codec.key_u64(), c_run)?,
         effects: declare_table(mut d, effects_name(), effect_key(), c_effect)?,
+        effect_deadlines: declare_table(
+            mut d,
+            "harness.effect_deadlines",
+            effect_key(),
+            (std.codec.of() : std.codec.Codec[EffectDeadline]),
+        )?,
         waits: declare_table(mut d, waits_name(), wait_key(), c_wait)?,
         wakes: runner.park.declare_tables(mut d, "harness.wakes", clone(trigger_tables))?,
         views: declare_table(mut d, views_name(), std.codec.key_u64(), c_shown)?,
@@ -606,6 +625,8 @@ pub type Limits: send {
     model_ms: u64,
     tool_ms: u64,
     model_reserve: u64,
+    // Input plus output tokens available on the configured model route.
+    context_window: u64,
     inside_bytes: u64,
     inside_steps: u64,
     gate_bytes: u64,
@@ -702,6 +723,7 @@ pub fn agent[G: send, App: inert + send](
             model_ms: 120000u64,
             tool_ms: 60000u64,
             model_reserve: 4096u64,
+            context_window: 200000u64,
             inside_bytes: 65536u64,
             inside_steps: 1000000u64,
             gate_bytes: 16384u64,

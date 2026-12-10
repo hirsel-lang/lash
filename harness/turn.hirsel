@@ -147,7 +147,7 @@ pub fn cancel(
             cancel_effect(
                 mut tx,
                 h,
-                EffectKey(run: id, round: 0u64, kind: SUMMARY, ordinal: 0u64),
+                EffectKey(run: id, round: run.round, kind: SUMMARY, ordinal: 0u64),
                 mut run.spend,
             )?
         },
@@ -183,10 +183,7 @@ fn cancel_effect(
     let dispatched = match e.phase {
         Settled(_) => return Ok(()),
         Doubted => return Ok(()),
-        Parked(id) => {
-            cancel_wake(mut tx, h, id)?
-            false
-        },
+        Parked(_) => false,
         Held => {
             let wait = WaitKey(
                 run: key.run,
@@ -203,6 +200,7 @@ fn cancel_effect(
         Dispatched(_) => true,
         _ => false,
     }
+    disarm_deadline(mut tx, h, key, e.phase)?
     cancel_trigger(mut tx, h, e.trigger)?
     e.phase = if charged_model(key.kind) {
         spend.reserved -= e.reserve
@@ -623,7 +621,7 @@ fn resume_tool[G: send, App: inert + send](
         return Ok(Ignored)
     }
     let mut e = take found
-    let Some(id) = parked_id(e.phase) else {
+    let Some(_) = parked_id(e.phase) else {
         return Ok(Ignored)
     }
     let s = session_of(tx, h)?
@@ -635,7 +633,7 @@ fn resume_tool[G: send, App: inert + send](
         return Ok(Ignored)
     }
     close_children(mut tx, h, key)?
-    cancel_wake(mut tx, h, id)?
+    disarm_deadline(mut tx, h, key, e.phase)?
     let shown = match take outcome {
         Returned(Inline(take b)) => if list.len(b) > INLINE_LIMIT {
             Failed("result too large")
@@ -696,7 +694,7 @@ fn seal(
         key,
         AfterCommit,
     ))?
-    let _ = arm_wake(mut tx, h, w, EffectDue(key), sealed.deadline)?
+    let _ = arm_deadline(mut tx, h, w, key, sealed.deadline)?
     sealed.trigger = Some(id)
     sealed.phase = Sealed
     kept(store.put(mut tx, h.effects, key, sealed))
@@ -706,10 +704,8 @@ fn now(mut tx: store.Tx) -> u64 {
     store.info(mut tx).at
 }
 
-// The one decision function. It reads the session row, the active run and at
-// most `limits.calls` effect rows of the current round, so its cost does not
-// depend on the length of the conversation. It runs at most one Inside tool
-// and schedules itself AfterCommit when more remain.
+// Advances the active run. It runs at most one Inside tool and schedules
+// itself AfterCommit when more remain.
 pub fn advance[G: send, App: inert + send](
     mut tx: store.Tx,
     h: Handles,
@@ -769,12 +765,25 @@ fn prepare[G: send, App: inert + send](
     id: u64,
     take r: Run,
 ) -> Result[(), Refused] {
-    let mut run = take r
-    if run.rounds_left == 0u64 {
-        return finish(mut tx, h, w, mut s, id, take run, OutOfRounds, None)
+    if r.rounds_left == 0u64 {
+        return finish(mut tx, h, w, mut s, id, take r, OutOfRounds, None)
     }
-    steer(mut tx, h, a, mut s, id, run.caller)?
-    pressed(mut tx, h, a, mut s, id, run.round)?
+    steer(mut tx, h, a, mut s, id, r.caller)?
+    pressed(mut tx, h, a, mut s, id, r.round)?
+    prepare_request(mut tx, h, a, w, mut s, id, take r, true)
+}
+
+fn prepare_request[G: send, App: inert + send](
+    mut tx: store.Tx,
+    h: Handles,
+    a: Agent[G, App],
+    w: Wiring,
+    mut s: Session,
+    id: u64,
+    take r: Run,
+    compact: bool,
+) -> Result[(), Refused] {
+    let mut run = take r
     plan(mut tx, h, a, mut s)?
     kept(store.put(mut tx, h.session, 0u64, clone(s)))?
     let omit = viewed(tx, h, a, s, id, run.round)?
@@ -788,7 +797,16 @@ fn prepare[G: send, App: inert + send](
         tools_pos: clone(s.active_tools_pos),
         omit: take omit,
     )
-    let e = Effect(
+    let size = context_size(mut tx, h, cutoff, run.round)?
+    let hard = context_limit(a.limits, false)
+    if compact
+        && size.request > context_limit(a.limits, true)
+        && size.prefix <= hard
+        && size.suffix < hard
+        && frame_cut(tx, h, s, size.base)? {
+        return start_summary(mut tx, h, a, w, s, id, take run, size.base, AUTO_COMPACT)
+    }
+    let mut e = Effect(
         cutoff: take cutoff,
         call: None,
         repeat: repeat_of(a.charge),
@@ -799,6 +817,12 @@ fn prepare[G: send, App: inert + send](
         stream: true,
         reserve: a.limits.model_reserve,
     )
+    if size.request > hard {
+        let why = "context window exceeded"
+        e.phase = Settled(ModelFailed(ContextExceeded(clone(why))))
+        kept(store.put(mut tx, h.effects, key, e))?
+        return finish(mut tx, h, w, mut s, id, take run, Stopped(take why), None)
+    }
     seal(mut tx, h, w, key, take e)?
     run.spend.reserved += a.limits.model_reserve
     run.phase = AwaitingModel(run.round)
@@ -1078,7 +1102,7 @@ fn step_round[G: send, App: inert + send](
                     Parks => {
                         open = true
                         e.deadline = tool_deadline(now(mut tx), a.limits.tool_ms, e.deadline)
-                        let park = arm_wake(mut tx, h, w, EffectDue(key), e.deadline)?
+                        let park = arm_deadline(mut tx, h, w, key, e.deadline)?
                         Parked(park)
                     },
                 }
@@ -1098,7 +1122,7 @@ fn step_round[G: send, App: inert + send](
                     Ok(()) => {
                         open = true
                         e.deadline = tool_deadline(now(mut tx), a.limits.tool_ms, e.deadline)
-                        e.phase = Parked(arm_wake(mut tx, h, w, EffectDue(key), e.deadline)?)
+                        e.phase = Parked(arm_deadline(mut tx, h, w, key, e.deadline)?)
                     },
                     Error(Storage) => return Error(Storage),
                     Error(Malformed(take why)) => {
@@ -1270,6 +1294,7 @@ fn inspect[G: send, App: inert + send](
         },
         _ => return Ok(()),
     }
+    disarm_deadline(mut tx, h, key, e.phase)?
     cancel_trigger(mut tx, h, e.trigger)?
     e.phase = if charged_model(key.kind) {
         if dispatched {

@@ -36,6 +36,7 @@ fn cancel_warm(mut tx: store.Tx, h: Handles, mut s: Session) -> Result[(), Refus
         Some(Waiting(_, id, _)) => cancel_wake(mut tx, h, id)?,
         Some(Warming(key)) => {
             if let Some(e) = kept(store.fetch(tx, h.effects, key))? {
+                disarm_deadline(mut tx, h, key, e.phase)?
                 cancel_trigger(mut tx, h, e.trigger)?
                 let _ = kept(store.delete(mut tx, h.effects, key))?
             }
