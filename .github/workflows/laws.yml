@@ -73,7 +73,7 @@ jobs:
 
   fleet-openwebui:
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    timeout-minutes: ${{ matrix.backend == 'llvm' && 75 || 30 }}
     strategy:
       fail-fast: false
       matrix:

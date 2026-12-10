@@ -6,7 +6,7 @@ pkg_v1.Stack(members: [
                 Net(Connect(cidr: "127.0.0.0/8", first_port: 1, last_port: 65535)),
                 Secret(parameter: "gateway_token", source: Sealed("lash_gateway_token"), policy: "mac"),
                 Secret(parameter: "jwt_secret", source: Sealed("lash_jwt"), policy: "verify")]))),
-            deploy: Some(Deploy(serve: Some([Http(["lash.localhost"])]), memory_bytes: Some(1073741824),
+            deploy: Some(Deploy(memory_bytes: Some(1073741824),
                 places: [Class(param: "sessions", code: Pinned("lash-session"), children: 256,
                     memory_bytes: Some(536870912), retire: Keep, room: Some(Process), fork: Some(true))]))))),
     ("lash-session", StackMember(role: Template, recipe: Some("SESSION_RECIPE"),

@@ -194,7 +194,7 @@ fn http(
         streams_max: 4u64,
         state_max: 4096u64,
         reads_max: 0u64,
-        heartbeat_ms: 0u64,
+        heartbeat_ms: 1000u64,
         lease: std.stream.DEFAULT_LEASE,
     )
     let mut serving = runner.PlaceHttp(

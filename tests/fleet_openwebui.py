@@ -305,8 +305,9 @@ def law_edit_and_regenerate_forks_cleanly(fleet):
     tree = fleet.get(fleet.session_path(first.place, "tree"), jwt)
     edges = {(edge["parent"], edge["cut"], edge["child"]) for edge in tree}
     # History positions include the leading status slot. A cut is an entry position.
-    edit_cut = next(at - 1 for at, row in original if row == ("user", RECALL))
-    regenerate_cut = next(at - 1 for at, row in edit_history if row == ("user", REMEMBER))
+    edit_cut = next((at - 1 for at, row in original if row == ("user", RECALL)), None)
+    regenerate_cut = next((at - 1 for at, row in edit_history if row == ("user", REMEMBER)), None)
+    require(edit_cut is not None and regenerate_cut is not None, "fork history lacks the divergent user entries")
     require(edges == {(first.place, edit_cut, edited.place), (edited.place, regenerate_cut, regenerated.place)},
             "Fleet fork parent or pre-divergence cut is wrong")
 
@@ -386,7 +387,8 @@ def law_midstream_disconnect_cancels_lash_run(fleet):
     while time.monotonic() < disconnected_at + 20:
         child = fleet.operator("status", "--group", seen.place)
         if child["health"] == "Cold":
-            require(child["last_exit"]["status"] == {"code": 0}, "cancelled child exited without a clean stop")
+            last_exit = child["last_exit"]
+            require(last_exit and last_exit["status"] == {"code": 0}, "cancelled child exited without a clean stop")
             return
         time.sleep(0.1)
     raise AssertionError("child did not unload while the scripted model would still be waiting")
@@ -423,7 +425,9 @@ def run_laws(fleet, selected):
         try:
             LAWS[name](fleet)
             print(f"PASS {name}", flush=True)
-        except (AssertionError, KeyError, ValueError, OSError, http.client.HTTPException, subprocess.TimeoutExpired) as error:
+        except (
+            AssertionError, KeyError, TypeError, ValueError, OSError, http.client.HTTPException, subprocess.TimeoutExpired,
+        ) as error:
             print(f"FAIL {name}: {fleet.redact(str(error))}", flush=True)
             failures += 1
     return int(failures != 0)

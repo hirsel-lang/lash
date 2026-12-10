@@ -50,4 +50,35 @@ python3 tests/run_fleet_openwebui.py --backend llvm
 recipes under `OUT/code`. The Stack binds the Hub to a process-isolated class of
 up to 256 sessions and permits forks. Its sealed secret names are
 `lash_gateway_token` and `lash_jwt` for the Hub and `lash_api_key` for the
-session template. OpenWebUI connects to the Hub’s loopback listener at `/v1`.
+session template. Set the Hub’s listen address when planning the deployment.
+
+For a single-box Fleet, generate a launcher helper from the selected Hirsel
+installation. It starts the installed `local_bucket` with a 16 MiB request handler
+to admit the Stack’s recipes. Set `HIRSEL_LOCAL_BUCKET_BIN` in the Fleet launcher’s
+environment to the absolute path of the generated executable.
+
+```sh
+deployment/configure-local-bucket.sh OUT/local-bucket
+hirsel store custody-init --state FLEET_STATE --deployment dep/lash-openwebui --tenant lash-hub
+```
+
+Initialize custody after creating the host seal and before starting the launcher.
+Allow the `lash-hub` tenant to fork by allocating capture and reseal bytes, a
+per-job capture and reseal quota, and at least one fork worker.
+
+```sh
+hirsel deploy OUT/stack.hcfg --code-store OUT/code --plan \
+  --set deploy.listen.lash-hub=127.0.0.1:18083
+```
+
+Approve the creation and admission plans through the pinned operator context.
+Submit the admission approval in the command’s default nonblocking mode. When
+`hirsel op get` reports `awaiting_store`, place the Hub on the founder.
+Use a free Fleet Place number, such as 1 on a fresh Fleet.
+
+```sh
+python3 deployment/place-hub.py --context local --place 1 DEPLOY_OPERATION
+hirsel op get DEPLOY_OPERATION --context local --wait
+```
+
+OpenWebUI connects to the Hub’s loopback listener at `/v1`.

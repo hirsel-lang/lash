@@ -17,7 +17,7 @@ from fleet_openwebui import Fleet, LAWS, require, run_laws
 
 
 ROOT = Path(__file__).resolve().parents[1]
-OPERATOR_WAIT = 300
+ADMISSION_SECONDS = {"cranelift": 600, "llvm": 1800}
 
 
 def addresses():
@@ -33,6 +33,7 @@ class LocalFleet:
         self.work = work
         self.hirsel = args.hirsel
         self.backend = args.backend
+        self.admission_seconds = ADMISSION_SECONDS[args.backend]
         self.control, self.http = addresses()
         runtime = work if runtime is None else runtime
         self.state = runtime / "host"
@@ -57,7 +58,7 @@ class LocalFleet:
         return run.stdout
 
     def receipt(self, name, *args, data=None, codes=(0,)):
-        raw = self.command(*args, "--json", data=data, codes=codes, timeout=OPERATOR_WAIT + 10,
+        raw = self.command(*args, "--json", data=data, codes=codes, timeout=self.admission_seconds + 60,
                            receipt=self.work / f"{name}.json")
         return json.loads(raw)
 
@@ -80,13 +81,21 @@ class LocalFleet:
             ("lash_jwt", self.credentials["LASH_OPENWEBUI_JWT_SECRET"]),
         ):
             self.command("secret", "set", name, "--state", self.state, data=value.encode())
+        self.receipt("custody", "store", "custody-init", "--state", self.state,
+                     "--deployment", "dep/lash-openwebui", "--tenant", "lash-hub")
 
     def start(self):
+        if not self.env.get("HIRSEL_LOCAL_BUCKET_BIN"):
+            helper = self.work / "local-bucket"
+            subprocess.run([ROOT / "deployment/configure-local-bucket.sh", helper],
+                           cwd=ROOT, env=self.env, timeout=30, check=True)
+            self.env["HIRSEL_LOCAL_BUCKET_BIN"] = str(helper)
         with (self.work / "launcher.log").open("ab") as log:
             self.process = subprocess.Popen([
                 self.hirsel, "dev", "launcher", "--control", str(self.state / "launcher.sock"),
                 "--state", str(self.state), "--operator-listen", str(self.state / "operator.sock"),
                 "--set", f"host.control_listen={self.control}",
+                "--set", f"host.operator.admission_ms={self.admission_seconds * 1000}",
             ], cwd=ROOT, env=self.env, stdin=subprocess.DEVNULL, stdout=log, stderr=log)
         self.command("host", "ready", "--state", self.state, timeout=60)
         self.command("login", self.state, "--local")
@@ -111,7 +120,13 @@ class LocalFleet:
 
     def deploy(self):
         print("Deploying the scripted Hub and process-isolated session class", flush=True)
-        wait = f"--wait={OPERATOR_WAIT}s"
+        self.receipt(
+            "quota", "host", "quota", "set", "lash-hub", "--groups", 257, "--live", 257,
+            "--fork-capture-bytes", 134217728, "--fork-reseal-bytes", 134217728,
+            "--fork-job-capture-bytes", 134217728, "--fork-job-reseal-bytes", 134217728,
+            "--fork-workers", 1,
+        )
+        wait = f"--wait={self.admission_seconds + 30}s"
         plan = self.receipt(
             "stack-plan", "deploy", self.work / "image/stack.hcfg", "--code-store", self.work / "image/code",
             "--set", f"deploy.listen.lash-hub={self.http}",
@@ -124,28 +139,54 @@ class LocalFleet:
         for stage in ("creation", "admission"):
             observed = self.receipt(f"{stage}-plan", "op", "get", operation, wait, codes=(0, 75))
             facts = observed["result"]
-            require(facts["facts"]["stage"] == stage, f"expected the {stage} plan")
+            require(facts.get("facts", {}).get("stage") == stage,
+                    f"expected the {stage} plan, got {facts.get('detail') or facts.get('phase')}")
             digest = json.dumps(facts["plan_digest"])
             decision = f"host_v1.Decision(plan_digest: {digest}, verdict: Approve, entries: [])"
-            approved = self.receipt(f"{stage}-approval", "op", "decide", operation,
-                                    "--decision", "-", wait, data=decision.encode(), codes=(0, 75))
-        if approved["result"]["phase"] != "installed":
-            approved = self.receipt("installation", "op", "get", operation, wait, codes=(0, 75))
+            options = [wait] if stage == "creation" else []
+            self.receipt(f"{stage}-approval", "op", "decide", operation,
+                         "--decision", "-", *options, data=decision.encode(), codes=(0, 75))
+
+        deadline = time.monotonic() + self.admission_seconds + 30
+        while time.monotonic() < deadline:
+            observed = self.receipt("store-acceptance", "op", "get", operation)
+            if observed["outcome"].get("effect") == "awaiting_store":
+                break
+            phase = observed["result"].get("phase")
+            if phase in {"failed", "installed", "retired"}:
+                detail = observed["result"].get("detail") or observed["outcome"]["kind"]
+                raise RuntimeError(f"Hub admission reached {phase} before Store acceptance ({detail})")
+            time.sleep(1)
+        else:
+            raise RuntimeError("Hub admission did not reach Store acceptance")
+
+        with (self.work / "placement.json").open("w") as receipt:
+            subprocess.run([
+                ROOT / "deployment/place-hub.py", "--hirsel", self.hirsel,
+                "--context", "local", "--place", "1", operation,
+            ], cwd=ROOT, env=self.env, stdout=receipt, timeout=60, check=True)
+        approved = self.receipt("installation", "op", "get", operation, wait, codes=(0, 75))
         require(approved["result"]["phase"] == "installed", "scripted Hub approval lacked an installed receipt")
 
     def ready(self, fleet):
         deadline = time.monotonic() + 30
+        last_probe = "no HTTP response"
         while time.monotonic() < deadline:
             require(self.process.poll() is None, "owned fixture launcher exited before Hub readiness")
             try:
                 with fleet.http("GET", "/health") as response:
+                    last_probe = f"/health returned HTTP {response.status}"
                     if response.status == 200 and json.load(response).get("status") == "ok":
-                        fleet.operator("status", "--group", "lash-hub", "--ready")
-                        return
-            except (OSError, AssertionError, ValueError):
-                pass
+                        try:
+                            fleet.operator("status", "--group", "lash-hub", "--ready")
+                        except AssertionError as error:
+                            last_probe = f"{last_probe}, {error}"
+                        else:
+                            return
+            except (OSError, ValueError) as error:
+                last_probe = str(error)
             time.sleep(0.1)
-        raise RuntimeError("scripted Hub did not serve /health and report ready")
+        raise RuntimeError(f"scripted Hub did not serve /health and report ready ({last_probe})")
 
     def run(self, args):
         self.build()
