@@ -27,7 +27,9 @@ pub type Usage: codec + send {
     output: u64,
     cache_read: u64,
     cache_write: u64,
-    reasoning: u64
+    reasoning: u64,
+    // Anthropic reports ordinary input and cache tokens as separate counters.
+    input_excludes_cache: bool = false
 }
 
 // model.answer: the complete, validated provider outcome.
@@ -307,6 +309,7 @@ pub type View: codec + send =
     | Line(String, String)
     | AssistantEvent(String, List[CallEvent], Usage)
     | ToolEvent(String, String, String, bool)
+    | SettledAssistantEvent(String, List[CallEvent], Usage, String)
 
 pub type CallEvent: codec + send {
     name: String,

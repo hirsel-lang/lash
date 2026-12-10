@@ -498,6 +498,7 @@ type OpenAiTurn {
     created: u64,
     text: String,
     status: String,
+    finish_reason: String,
     started: bool,
     rows_at: u64,
     user_pos: Option[u64],
@@ -513,6 +514,7 @@ fn new_turn(f: Front, from: u64) -> OpenAiTurn waits {
         created: host.wall_ms(f.clock) / 1000u64,
         text: string.new(),
         status: "",
+        finish_reason: "stop",
         started: false,
         rows_at: from - 1u64,
         user_pos: None,
@@ -522,6 +524,7 @@ fn new_turn(f: Front, from: u64) -> OpenAiTurn waits {
             cache_read: 0u64,
             cache_write: 0u64,
             reasoning: 0u64,
+            input_excludes_cache: false,
         ),
         calls: list.new(),
         preview: None,
@@ -959,11 +962,22 @@ fn collect_rows(
             return false
         }
         turn.rows_at = at
-        match line {
+        let current: lash.View = match take line {
+            AssistantEvent(take text, take calls, take usage) => {
+                SettledAssistantEvent(take text, take calls, take usage, "")
+            },
+            take other => take other,
+        }
+        match current {
             Line("user", text) => if text == chat.prompt && turn.user_pos == None {
                 turn.user_pos = Some(at - 1u64)
             },
-            AssistantEvent(text, calls, usage) => {
+            SettledAssistantEvent(text, calls, usage, stop) => {
+                turn.finish_reason = if stop == "length" || stop == "max_tokens" {
+                    "length"
+                } else {
+                    "stop"
+                }
                 let mut sent = 0u64
                 if let Some((key, offset)) = view turn.preview {
                     if key.tool == None && key.entry + 1u64 == at {
@@ -980,7 +994,15 @@ fn collect_rows(
                     ) {
                     return false
                 }
-                turn.usage.input = int.saturating_add(turn.usage.input, usage.input)
+                let prompt = if usage.input_excludes_cache {
+                    int.saturating_add(
+                        int.saturating_add(usage.input, usage.cache_read),
+                        usage.cache_write,
+                    )
+                } else {
+                    usage.input
+                }
+                turn.usage.input = int.saturating_add(turn.usage.input, prompt)
                 turn.usage.output = int.saturating_add(turn.usage.output, usage.output)
                 turn.usage.cache_read = int.saturating_add(turn.usage.cache_read, usage.cache_read)
                 turn.usage.reasoning = int.saturating_add(turn.usage.reasoning, usage.reasoning)
@@ -1169,6 +1191,7 @@ fn stream_completion(
                         if !answer_text(mut w, f, chat, mut turn, text) {
                             return Error(503u16)
                         }
+                        turn.finish_reason = "stop"
                         return Ok(())
                     }
                 }
@@ -1211,7 +1234,7 @@ fn complete_response(
                     Some(ChunkChoice(
                         index: 0u64,
                         delta: Delta(role: None, content: None, reasoning_content: None),
-                        finish_reason: Some("stop"),
+                        finish_reason: Some(clone(turn.finish_reason)),
                     )),
                     None,
                 )
@@ -1237,7 +1260,7 @@ fn complete_response(
         mut choices,
         ChatChoice(
             index: 0u64,
-            finish_reason: "stop",
+            finish_reason: clone(turn.finish_reason),
             message: WireMessage(role: "assistant", content: clone(turn.text)),
         ),
     )

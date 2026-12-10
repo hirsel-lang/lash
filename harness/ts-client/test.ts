@@ -10,8 +10,10 @@ import { spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { readFileSync } from "node:fs";
 import http from "node:http";
+import { setTimeout as sleep } from "node:timers/promises";
 import { stripTypeScriptTypes } from "node:module";
 import { Client, type ReleaseDecision, type State } from "./client.ts";
+import { gradeNotes, noteText, type NoteRow } from "./demo-grade.ts";
 
 async function followLifecycle() {
   const originalFetch = globalThis.fetch;
@@ -64,9 +66,108 @@ async function followLifecycle() {
   }
 }
 
+async function followRefusals() {
+  const originalFetch = globalThis.fetch;
+  try {
+    for (const [status, message] of [
+      [401, /authenticate/i],
+      [403, /access to this session/i],
+      [404, /existing session/i],
+    ] as const) {
+      let gets = 0;
+      globalThis.fetch = async () => {
+        gets += 1;
+        return new Response(null, { status });
+      };
+      const client = new Client({
+        base: "http://gateway", session: 0, credential: "test", onChange() {},
+      });
+      try {
+        client.start();
+        await sleep(175);
+        assert.equal(gets, 1, `HTTP ${status} must end the subscription`);
+        assert.equal(client.state().eventError?.status, status);
+        assert.match(client.state().eventError!.message, message);
+        assert.deepEqual(client.state().rows, []);
+      } finally {
+        client.stop();
+      }
+    }
+
+    for (const fail of [
+      () => new Response(null, { status: 503 }),
+      () => { throw new TypeError("Socket closed before HTTP status"); },
+    ]) {
+      let gets = 0;
+      let recover!: (state: State) => void;
+      const recovered = new Promise<State>((ok) => { recover = ok; });
+      globalThis.fetch = async (_url, init) => {
+        gets += 1;
+        if (gets === 1) return fail();
+        return new Response(new ReadableStream({
+          start(controller) {
+            init!.signal!.addEventListener("abort", () => controller.close(), { once: true });
+            controller.enqueue(new TextEncoder().encode(
+              'data: {"at":0,"line":{"Status":"idle"}}\n\nevent: batch\ndata: {}\n\n',
+            ));
+          },
+        }));
+      };
+      const client = new Client({
+        base: "http://gateway", session: 0, credential: "test",
+        onChange(state) { if (state.live) recover(state); },
+      });
+      const timeout = new AbortController();
+      try {
+        client.start();
+        const state = await Promise.race([
+          recovered,
+          sleep(1500, undefined, { signal: timeout.signal }).then(() => {
+            throw new Error("No first batch after the transient failure");
+          }),
+        ]);
+        assert.equal(gets, 2);
+        assert.equal(state.status, "idle");
+        assert.equal(state.eventError, undefined);
+      } finally {
+        timeout.abort();
+        client.stop();
+      }
+    }
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+}
+
+function calibrateNotes() {
+  const before: NoteRow[] = [[1, "A prior note"], [4, "A second prior note"]];
+  const correct: NoteRow[] = [...before, [5, noteText]];
+  assert.deepEqual(gradeNotes(before, correct, "SAVED"), { saved: true, repliedSaved: true });
+  assert.deepEqual(gradeNotes(before, [...before, [5, "Wrong text"]], "SAVED"), { saved: false, repliedSaved: true });
+  // An unrelated successful tool can produce SAVED while leaving the table untouched.
+  assert.deepEqual(gradeNotes(before, before, "SAVED"), { saved: false, repliedSaved: true });
+  assert.deepEqual(gradeNotes(before, correct, "Done"), { saved: true, repliedSaved: false });
+  assert.equal(gradeNotes(before, [[1, "Changed"], [4, before[1][1]], [5, noteText]], "SAVED").saved, false);
+  assert.equal(gradeNotes(before, correct.slice(1), "SAVED").saved, false);
+  assert.equal(gradeNotes(before, [...correct, [6, noteText]], "SAVED").saved, false);
+}
+
+async function offlineChecks() {
+  await followLifecycle();
+  console.log("ok follow lifecycle");
+  await followRefusals();
+  console.log("ok terminal event refusals and transient recovery");
+  calibrateNotes();
+  console.log("ok notes grade calibration");
+}
+
 if (process.argv[2] === "--follow-only") {
   await followLifecycle();
   console.log("ok follow lifecycle");
+  process.exit(0);
+}
+if (process.argv[2] === "--offline") {
+  await offlineChecks();
   process.exit(0);
 }
 
@@ -258,7 +359,7 @@ const command = (action: string): Promise<number> => new Promise((ok, fail) => {
 });
 
 try {
-  await followLifecycle();
+  await offlineChecks();
   check("session created", (await (await fetch(`${base}/sessions`, { method: "POST", body: "k0", headers: { Authorization: `Bearer ${me}` } })).json()) === 0);
   client.start();
   await until("the first image", () => state?.live === true);
@@ -489,7 +590,11 @@ try {
   check("a final send", (await client.send("This draft will lose its reader.", "k4")).status === 202);
   await until("a draft before revocation", () => drafts.some((d) => d.text.length > 0));
   await command("revoke");
-  await until("revocation clears the client", () => state?.live === false && state.rows.length === 0 && state.draft === null && state.status === "");
+  await until("revocation clears the client", () => state?.eventError?.status === 403);
+  assert.equal(state!.live, false);
+  assert.deepEqual(state!.rows, []);
+  assert.equal(state!.draft, null);
+  assert.equal(state!.status, "");
   const refused = await fetch(`${base}/sessions/0/history?before=3&lines=2`, { headers: { Authorization: `Bearer ${me}` } });
   check("revoked history and client stay empty", refused.status === 403 && !(await client.loadOlder()));
   console.log("PASS");

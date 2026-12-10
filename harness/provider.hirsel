@@ -681,6 +681,7 @@ pub fn stream(d: Dialect, b: Bounds) -> Stream {
             cache_read: 0u64,
             cache_write: 0u64,
             reasoning: 0u64,
+            input_excludes_cache: d == Anthropic,
         ),
         retry_delay: DEFAULT_RETRY_SECONDS,
         done: false,

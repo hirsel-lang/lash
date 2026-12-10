@@ -42,8 +42,11 @@ the run.
 
 Creating a session makes the bearer credential's Caller its first reader.
 Each history page and live subscription checks the current conversation ACL.
-The client clears its rows and draft when the stream ends. History retries a
-503 with bounded backoff and resumes paging at the cursor from the prior page.
+The client clears its rows and draft when the stream ends. An event GET that
+returns 401, 403 or 404 also ends the subscription and reports the status and
+recovery action in `State.eventError`. Temporary failures reconnect. History
+retries a 503 with bounded backoff and resumes paging at the cursor from the
+prior page.
 
 A fresh client can call `tree()` to read the visible descendant edges of its session. Each edge contains the parent ID, the exclusive cut and the child ID. Open the selected child ID with the same credential.
 
@@ -60,6 +63,9 @@ that also serves `example.html`, and drives the client through:
 - paging back to the first row, including a transient 503 and a fork cut;
 - publishing one release proposal and rejecting another;
 - clearing the client when read access is revoked during a draft.
+
+`node test.ts --offline` checks event subscription lifecycle, terminal refusals,
+transient recovery and the notes demo grader without launching a gateway.
 
 The oracle is a fresh reader: a raw stream's first image plus raw history pages,
 parsed without `client.ts`.

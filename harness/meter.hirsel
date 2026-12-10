@@ -36,6 +36,7 @@ fn fresh_meter(identity: SessionIdentity) -> Meter {
                 cache_read: 0u64,
                 cache_write: 0u64,
                 reasoning: 0u64,
+                input_excludes_cache: false,
             ),
             tool_calls: 0u64,
             turns: 0u64,
@@ -135,6 +136,7 @@ fn meter_model(mut tx: store.Tx, h: Handles, usage: Usage) -> Result[(), Refused
             cache_read: add_usage(previous.cache_read, usage.cache_read)?,
             cache_write: add_usage(previous.cache_write, usage.cache_write)?,
             reasoning: add_usage(previous.reasoning, usage.reasoning)?,
+            input_excludes_cache: false,
         )
         kept(store.put(mut tx, h.meters.session, 0u64, next))?
     }

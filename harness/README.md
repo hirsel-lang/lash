@@ -24,8 +24,9 @@ a release proposal.
 harness/serve.sh --scripted
 ```
 
-Expect `Chat READY`, `Fork 1 FORKED`, a cache diff whose first changed section
-is `release-preview`, and `Release approved, not deployed`. The diff compares
+Expect a passing Store check for the saved note, `Chat SAVED`, `Fork 1 FORKED`,
+a cache diff whose first changed section is `release-preview`, and
+`Release approved, not deployed`. The diff compares
 the current notes agent with the example candidate on the same pinned
 pre-submit snapshot. The development gateway has no launcher. Selecting Publish
 settles the proposal and returns `approved, not deployed` to the tool.
@@ -38,7 +39,10 @@ the live chat and fork against OpenRouter.
 harness/serve.sh --live
 ```
 
-The chat asks the model to save one note. The fork asks it to reply with
+The chat asks the model to save one note and reply with `SAVED`. The demo reads
+the session's notes before and after the chat to check that exactly one row
+was added with the requested text and that prior notes were preserved. It
+reports the reply check separately. The fork asks the model to reply with
 `FORKED`. The client prints both answers, the same cache diff, and the
 provider's request and prompt-token counts. Append a quoted prompt to
 change the chat. Set `OPENROUTER_MODEL` before the command to

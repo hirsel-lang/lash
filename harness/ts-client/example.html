@@ -43,7 +43,7 @@
     base: location.origin, session,
     credential, stream: saved?.stream, position: saved?.position ?? 0,
     onChange(s) {
-      $("status").textContent = s.live ? s.status || "idle" : "reconnecting…";
+      $("status").textContent = s.eventError?.message ?? (s.live ? s.status || "idle" : "reconnecting…");
       $("older").hidden = !s.live || !s.older;
       $("rows").replaceChildren(...s.rows.map((r) => {
         const p = document.createElement("p");

@@ -198,8 +198,8 @@ type OpenAiSeen: send {
     first_delta: String,
     deltas: u64,
     reasoning: String,
-    usage: bool,
-    stopped: bool,
+    usage: Option[(u64, u64, u64, u64)],
+    finish_reason: String,
     done: bool,
     failed: bool,
 }
@@ -267,12 +267,7 @@ fn read_completion(
                             string.push(mut seen.reasoning, text)
                         }
                     }
-                    if let Some(reason) = std.json.pointer(doc, "/choices/0/finish_reason") {
-                        seen.stopped = std.json.as_text(reason) == Some("stop")
-                    }
-                    if let Some(usage) = std.json.pointer(doc, "/usage/total_tokens") {
-                        seen.usage = std.json.as_u64(usage) == Some(30u64)
-                    }
+                    observe_result(doc, mut seen)
                     Continue
                 }
             },
@@ -282,14 +277,42 @@ fn read_completion(
     }
 }
 
+fn usage_at(doc: std.json.Json, path: String) -> Option[u64] {
+    let Some(value) = std.json.pointer(doc, path) else {
+        return None
+    }
+    std.json.as_u64(value)
+}
+
+fn observe_result(doc: std.json.Json, mut seen: OpenAiSeen) {
+    if let Some(reason) = std.json.pointer(doc, "/choices/0/finish_reason") {
+        if let Some(text) = std.json.as_text(reason) {
+            seen.finish_reason = string.from(text)
+        }
+    }
+    if let (
+        Some(prompt),
+        Some(output),
+        Some(total),
+        Some(cached),
+    ) = (
+        usage_at(doc, "/usage/prompt_tokens"),
+        usage_at(doc, "/usage/completion_tokens"),
+        usage_at(doc, "/usage/total_tokens"),
+        usage_at(doc, "/usage/prompt_tokens_details/cached_tokens"),
+    ) {
+        seen.usage = Some((prompt, output, total, cached))
+    }
+}
+
 fn empty_seen() -> OpenAiSeen {
     OpenAiSeen(
         content: string.new(),
         first_delta: string.new(),
         deltas: 0u64,
         reasoning: string.new(),
-        usage: false,
-        stopped: false,
+        usage: None,
+        finish_reason: string.new(),
         done: false,
         failed: false,
     )
@@ -305,7 +328,7 @@ fn read_chat_answer(
     let mut c = open_chat(net, clock, port, chat, payload, false)?
     let mut seen = empty_seen()
     read_completion(mut c, mut seen, false)?
-    if seen.failed || !seen.stopped {
+    if seen.failed || seen.finish_reason != "stop" {
         return Error(10u64)
     }
     Ok(take seen)
@@ -352,10 +375,124 @@ fn law_openwebui_default_tools_accepted(
     let seen = ran?
     if seen.content != "Saved Thursday"
         || seen.deltas < 2u64
-        || !seen.usage
+        || seen.usage != Some((20u64, 10u64, 30u64, 0u64))
         || !contains_text(seen.reasoning, "note_add")
         || !contains_text(seen.reasoning, "added note 1") {
         return Error(11u64)
+    }
+    Ok(())
+}
+
+fn read_json_completion(take c: std.http_client.Connection) -> Result[OpenAiSeen, u64] waits {
+    let mut c = take c
+    let mut body: Bytes = list.with_capacity(8192u64)
+    while (std.http_client.read(mut c, mut body) ?=> |_| 30u64) > 0u64 {}
+    std.http_client.close(take c)
+    let mut seen = empty_seen()
+    region r {
+        let Some(text) = string.view_utf8(body) else {
+            return Error(31u64)
+        }
+        let doc = std.json.parse(r, text) ?=> |_| 32u64
+        observe_result(doc, mut seen)
+        if let Some(content) = std.json.pointer(doc, "/choices/0/message/content") {
+            if let Some(text) = std.json.as_text(content) {
+                seen.content = string.from(text)
+            }
+        }
+    }
+    Ok(take seen)
+}
+
+fn check_provider_completion(
+    f: OpenAiFixture,
+    clock: Clock,
+    net: Net,
+    input: String,
+    want: (u64, u64, u64, u64),
+    truncated: bool,
+) -> Result[(), u64] waits {
+    for (chat, stream, flag) in [("json", false, "false"), ("stream", true, "true")] {
+        let payload = "{\"model\":\"scripted\",\"stream\":\(flag),\"stream_options\":{\"include_usage\":true},\"messages\":[{\"role\":\"user\",\"content\":\"\(input)\"}]}"
+        let mut connection = open_chat(net, clock, f.port, chat, payload, false)?
+        let seen = if stream {
+            let mut seen = empty_seen()
+            read_completion(mut connection, mut seen, false)?
+            std.http_client.close(take connection)
+            if seen.failed || !seen.done {
+                return Error(33u64)
+            }
+            take seen
+        } else {
+            read_json_completion(take connection)?
+        }
+        if seen.usage != Some(want) {
+            return Error(34u64)
+        }
+        if truncated {
+            if seen.finish_reason != "length"
+                || seen.content != "Partial answer"
+                || contains_text(seen.reasoning, "note_add") {
+                return Error(35u64)
+            }
+            let ids = session_ids(f)
+            let session = if stream {
+                1u64
+            } else {
+                0u64
+            }
+            if list.len(ids) != session + 1u64 {
+                return Error(36u64)
+            }
+            let page = chat_page(net, clock, f.port, session)?
+            let mut replies = 0u64
+            for row in page.rows {
+                if let Line(role, text) = row.line {
+                    if role == "tool" {
+                        return Error(37u64)
+                    }
+                    if role == "assistant" {
+                        if text != "Partial answer" {
+                            return Error(38u64)
+                        }
+                        replies += 1u64
+                    }
+                }
+            }
+            if replies != 1u64 {
+                return Error(39u64)
+            }
+        } else if seen.finish_reason != "stop" {
+            return Error(40u64)
+        }
+    }
+    Ok(())
+}
+
+@test
+fn law_openai_finish_reason_and_provider_usage(
+    d: Dir,
+    c: Clock,
+    r: Random,
+    t: Tasks,
+    n: Net,
+    e: Telemetry,
+) -> Result[(), u64] waits {
+    for (
+        input,
+        want,
+        truncated,
+    ) in [
+        ("OpenAI length", (10u64, 5u64, 15u64, 0u64), true),
+        ("Anthropic length", (10u64, 5u64, 15u64, 0u64), true),
+        ("Anthropic cache", (387u64, 3u64, 390u64, 120u64), false),
+        ("OpenAI cache", (129u64, 11u64, 140u64, 128u64), false),
+        ("Mixed cache", (516u64, 14u64, 530u64, 248u64), false),
+    ] {
+        let f = openai_fixture(new_chat_root(d), c, r, t, n, e)
+        let checked = check_provider_completion(f, c, n, input, want, truncated)
+        close_openai(take f)
+        checked?
     }
     Ok(())
 }
@@ -431,12 +568,12 @@ fn slow_chat(take job: ChatClientJob) -> Result[OpenAiSeen, u64] waits {
     read_chat_answer(job.net, job.clock, job.port, "slow", one_turn("Slow tool"))
 }
 
-fn chat_history(
+fn chat_page(
     net: Net,
     clock: Clock,
     port: u16,
     session: u64,
-) -> Result[List[(String, String)], u64] waits {
+) -> Result[lash.gateway_http.Page, u64] waits {
     let (
         status,
         body,
@@ -454,7 +591,16 @@ fn chat_history(
     let format: std.json.Format[
         lash.gateway_http.Page,
     ] = result.unwrap(std.json.interop(IgnoreUnknown))
-    let page = std.json.decode_typed(format, take body, 65536u64) ?=> |_| 28u64
+    Ok(std.json.decode_typed(format, take body, 65536u64) ?=> |_| 28u64)
+}
+
+fn chat_history(
+    net: Net,
+    clock: Clock,
+    port: u16,
+    session: u64,
+) -> Result[List[(String, String)], u64] waits {
+    let page = chat_page(net, clock, port, session)?
     let mut messages: List[(String, String)] = list.new()
     for row in page.rows {
         if let Line(role, text) = row.line {
@@ -578,7 +724,7 @@ fn law_large_request_and_hold_approval(
     let mut held = empty_seen()
     read_completion(mut stream, mut held, false)?
     std.http_client.close(take stream)
-    if !held.stopped
+    if held.finish_reason != "stop"
         || !contains_text(held.content, "/approve")
         || !contains_text(held.reasoning, "note_delete") {
         return Error(23u64)

@@ -3,6 +3,7 @@ import { randomBytes } from "node:crypto";
 import { createInterface } from "node:readline";
 import { setTimeout as sleep } from "node:timers/promises";
 import { Client, type State } from "./client.ts";
+import { gradeNotes, notesPrompt, type NoteRow } from "./demo-grade.ts";
 
 const [, , executable, mode, message] = process.argv;
 const scripted = mode === "--scripted";
@@ -13,6 +14,7 @@ let closed: Promise<number | null> | undefined;
 let failed: string | undefined;
 let port: number | undefined;
 let diffLine: string | undefined;
+let notesLine: string | undefined;
 let pinVersion: string | undefined;
 let controlError: string | undefined;
 let requests = 0;
@@ -46,6 +48,7 @@ function startGateway(path: string) {
   createInterface({ input: child.stdout }).on("line", (line) => {
     if (line.startsWith("port ")) port = Number(line.slice(5));
     else if (line.startsWith("diff ")) diffLine = line.slice(5);
+    else if (line.startsWith("notes-rows ")) notesLine = line.slice(11);
     else if (line.startsWith("pin ")) pinVersion = line.slice(4);
     else if (line.startsWith("control-error ")) controlError = line.slice(14);
     else if (line.startsWith("pin-error ")) failed = line.slice(10);
@@ -91,6 +94,7 @@ const last = (s?: State) => s?.rows.at(-1)?.at ?? 0;
 function progress(session: Session, after: number, status: string) {
   return until(() => {
     const s = session.read();
+    if (s?.eventError) throw new Error(s.eventError.message);
     if (s && last(s) > after) {
       if (s.status === "stopped" || s.status === "out of rounds" || s.status === "cancelled") {
         throw new Error(`The run ${s.status}. Check the gateway output and try a short message.`);
@@ -105,25 +109,44 @@ async function send(session: Session, text: string, key: string) {
   if (reply.status !== 202) throw new Error(`Message refused (HTTP ${reply.status}). Check the session and credential.`);
 }
 
-function answer(s: State) {
-  for (const { at, line } of [...s.rows].reverse()) {
-    if ("Line" in line && line.Line[0] === "assistant" && line.Line[1].trim()) return { at, text: line.Line[1].trim() };
-  }
-  throw new Error("The model returned no text. Try a different prompt.");
+function answer(s: State, includeEmpty = false) {
+  const row = s.rows.findLast(({ line }) =>
+    "Line" in line && line.Line[0] === "assistant" && (includeEmpty || line.Line[1].trim()),
+  );
+  if (row && "Line" in row.line) return { at: row.at, text: row.line.Line[1].trim() };
+  return undefined;
+}
+
+function requireAnswer(s: State) {
+  const reply = answer(s);
+  if (!reply?.text) throw new Error("The model returned no text. Try a different prompt.");
+  return reply;
+}
+
+async function readNotes(session: number): Promise<NoteRow[]> {
+  notesLine = undefined;
+  gateway!.stdin.write(`read-notes ${session}\n`);
+  const raw = await until(() => {
+    if (controlError) throw new Error(controlError);
+    return notesLine;
+  }, "The gateway did not return the saved notes.");
+  return JSON.parse(raw);
 }
 
 async function run(base: string, chatOnly: boolean) {
-  const parent = open(base, await createSession(base));
-  const prompt = scripted || chatOnly ? "Reply with READY and nothing else."
-    : 'Use note_add once to save "The team meeting moved to Thursday." After the tool returns, reply with SAVED.';
+  const sessionId = await createSession(base);
+  const parent = open(base, sessionId);
+  const before = !chatOnly && message === undefined ? await readNotes(sessionId) : undefined;
+  const prompt = chatOnly ? "Reply with READY and nothing else." : notesPrompt;
   await send(parent, message ?? prompt, "chat");
   const chat = await progress(parent, 0, "answered");
-  const first = answer(chat);
-  if (scripted && first.text !== "READY") throw new Error("Unexpected scripted chat answer.");
-  if (!scripted && !chatOnly && !message) {
-    const tools = chat.rows.filter(({ line }) => "Line" in line && line.Line[0] === "tool");
-    if (tools.length !== 1) throw new Error("Expected one note_add result from the live chat.");
+  if (before) {
+    const grade = gradeNotes(before, await readNotes(sessionId), answer(chat, true)?.text ?? "");
+    console.log(`Saved the requested note and preserved prior notes: ${grade.saved}`);
+    console.log(`Replied SAVED: ${grade.repliedSaved}`);
+    if (!grade.saved || !grade.repliedSaved) throw new Error("The default notes task failed.");
   }
+  const first = requireAnswer(chat);
   console.log(`Chat ${first.text}`);
   if (chatOnly) return;
 
@@ -136,7 +159,7 @@ async function run(base: string, chatOnly: boolean) {
     return pinVersion;
   }, "The gateway did not submit on the pinned fork base.");
   const child = open(base, forkId);
-  const forked = answer(await progress(child, first.at, "answered"));
+  const forked = requireAnswer(await progress(child, first.at, "answered"));
   if (scripted && forked.text !== "FORKED") throw new Error("Unexpected scripted fork answer.");
   console.log(`Fork ${forkId} ${forked.text}`);
   child.client.stop();
@@ -161,7 +184,7 @@ async function run(base: string, chatOnly: boolean) {
   const waiting = last(parent.read());
   const settled = await parent.client.settle(filed[0].id, "Publish");
   if (settled.status !== 200 || settled.body !== "Recorded") throw new Error("The release decision was refused. List the proposals again.");
-  const result = answer(await progress(parent, waiting, "answered"));
+  const result = requireAnswer(await progress(parent, waiting, "answered"));
   if (result.text !== "approved, not deployed") throw new Error("Unexpected scripted release result.");
   if ((await parent.client.releases()).length !== 0) throw new Error("The release is still listed as filed.");
   console.log(`Release ${result.text}`);

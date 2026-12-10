@@ -29,7 +29,15 @@ export type FiledRelease = {
     state: "Filed";
   };
 };
+const eventRefusals = {
+  401: "Authenticate to observe this session.",
+  403: "Regain access to this session to observe it.",
+  404: "Select an existing session to observe it.",
+} as const;
+type EventRefusal = { status: keyof typeof eventRefusals; message: string };
+
 export type State = {
+  eventError?: EventRefusal;
   status: string; rows: Shown[]; draft: Draft | null;
   live: boolean; older: boolean; // whether the first image has arrived; whether earlier rows remain
 };
@@ -56,6 +64,7 @@ export class Client {
   private olderBefore: number | null = null;
   private generation = 0; // bumped on every Reset; stale history pages are dropped
   private following: AbortController | null = null;
+  private eventError?: EventRefusal;
   private queue: Promise<unknown> = Promise.resolve();
   private stopped = false;
 
@@ -68,7 +77,10 @@ export class Client {
     const rows = [...this.rows].filter(([at]) => at > 0).sort((a, b) => a[0] - b[0])
       .map(([at, line]) => ({ at, line }));
     const s = this.rows.get(0);
-    return { status: s && "Status" in s ? s.Status : "", rows, draft: this.draft, live: this.live, older: this.older };
+    return {
+      status: s && "Status" in s ? s.Status : "", rows, draft: this.draft, live: this.live, older: this.older,
+      ...(this.eventError && { eventError: this.eventError }),
+    };
   }
   private changed() { this.o.onChange(this.state()); }
 
@@ -152,6 +164,7 @@ export class Client {
   start() {
     if (this.following) return;
     this.stopped = false;
+    this.eventError = undefined;
     const run = (this.following = new AbortController());
     void this.follow(run.signal);
   }
@@ -185,9 +198,13 @@ export class Client {
       let heard = Date.now();
       const stale = setInterval(() => { if (Date.now() - heard > (this.o.staleMs ?? 15000)) abort.abort(); }, 1000);
       let reader: ReadableStreamDefaultReader<string> | undefined;
+      let refusal: EventRefusal | undefined;
       try {
         const tail = this.o.tail ? `?tail=${this.o.tail}` : "";
         const r = await fetch(this.url(`/events${tail}`), { headers: this.headers(), signal });
+        if (r.status === 401 || r.status === 403 || r.status === 404) {
+          refusal = { status: r.status, message: eventRefusals[r.status] };
+        }
         if (signal.aborted || !r.ok || !r.body) {
           void r.body?.cancel().catch(() => undefined);
           throw new Error(`events: HTTP ${r.status}`);
@@ -231,6 +248,12 @@ export class Client {
         void reader?.cancel().catch(() => undefined);
       }
       if (run.aborted) break;
+      if (refusal) {
+        this.following = null;
+        this.eventError = refusal;
+        this.clearImage();
+        return;
+      }
       this.clearImage();
       if (run.aborted) break;
       await new Promise<void>((resolve) => {

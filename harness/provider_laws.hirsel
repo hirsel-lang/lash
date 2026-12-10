@@ -187,6 +187,7 @@ fn request() -> lash.Request {
                 cache_read: 0u64,
                 cache_write: 0u64,
                 reasoning: 0u64,
+                input_excludes_cache: false,
             ),
         )),
     )
@@ -813,17 +814,24 @@ fn test_preview_only_provider_text(
     Ok(())
 }
 
-fn law_cache_usage() -> bool {
+pub fn cache_usage_fixture(dialect: provider.Dialect) -> Result[lash.Answer, lash.ModelFault] {
     // Anthropic's message_delta updates cumulative usage and can omit
     // counters already supplied by message_start.
     let anthropic =
         "data: {\"type\":\"message_start\",\"message\":{\"usage\":{\"input_tokens\":17,\"output_tokens\":1,\"cache_read_input_tokens\":120,\"cache_creation_input_tokens\":250}}}\n\ndata: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"},\"usage\":{\"output_tokens\":3}}\n\ndata: {\"type\":\"message_stop\"}\n\n"
     let openai =
         "data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}]}\n\ndata: {\"choices\":[],\"usage\":{\"prompt_tokens\":129,\"completion_tokens\":11,\"prompt_tokens_details\":{\"cached_tokens\":128},\"completion_tokens_details\":{\"reasoning_tokens\":8}}}\n\ndata: [DONE]\n\n"
-    let Ok(a) = read_in(Anthropic, anthropic, 7u64) else {
+    match dialect {
+        Anthropic => read_in(Anthropic, anthropic, 7u64),
+        OpenAi => read_in(OpenAi, openai, 2u64),
+    }
+}
+
+fn law_cache_usage() -> bool {
+    let Ok(a) = cache_usage_fixture(Anthropic) else {
         return false
     }
-    let Ok(o) = read_in(OpenAi, openai, 2u64) else {
+    let Ok(o) = cache_usage_fixture(OpenAi) else {
         return false
     }
     if a.usage.input != 17u64
@@ -1278,6 +1286,7 @@ fn warm_answer(
                     cache_read: 0u64,
                     cache_write: 0u64,
                     reasoning: 0u64,
+                    input_excludes_cache: false,
                 ),
             )
             let filed = lash.settle(
@@ -1492,6 +1501,21 @@ fn anthropic_mark(stop: String) -> Bytes {
     string.into_bytes(
         "event: content_block_start\ndata: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"tool_use\",\"id\":\"call_mark\",\"name\":\"mark\",\"input\":{}}}\n\nevent: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"input_json_delta\",\"partial_json\":\"{\\\"n\\\":7}\"}}\n\nevent: content_block_stop\ndata: {\"type\":\"content_block_stop\",\"index\":0}\n\nevent: message_delta\ndata: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"\(stop)\"}}\n\nevent: message_stop\ndata: {\"type\":\"message_stop\"}\n\n",
     )
+}
+
+pub fn truncated_fixture(dialect: provider.Dialect) -> Result[lash.Answer, lash.ModelFault] {
+    match dialect {
+        OpenAi => read_in(
+            dialect,
+            "data: {\"choices\":[{\"delta\":{\"content\":\"Partial answer\",\"tool_calls\":[{\"index\":0,\"id\":\"cut-tool\",\"function\":{\"name\":\"note_add\",\"arguments\":\"{}\"}}]},\"finish_reason\":\"length\"}]}\n\ndata: {\"choices\":[],\"usage\":{\"prompt_tokens\":10,\"completion_tokens\":5}}\n\ndata: [DONE]\n\n",
+            7u64,
+        ),
+        Anthropic => read_in(
+            dialect,
+            "event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"usage\":{\"input_tokens\":10}}}\n\nevent: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"Partial answer\"}}\n\nevent: content_block_start\ndata: {\"type\":\"content_block_start\",\"index\":1,\"content_block\":{\"type\":\"tool_use\",\"id\":\"cut-tool\",\"name\":\"note_add\",\"input\":{}}}\n\nevent: message_delta\ndata: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"max_tokens\"},\"usage\":{\"output_tokens\":5}}\n\nevent: message_stop\ndata: {\"type\":\"message_stop\"}\n\n",
+            7u64,
+        ),
+    }
 }
 
 fn marker_is(mutations: List[Bytes], set: bool) -> bool {

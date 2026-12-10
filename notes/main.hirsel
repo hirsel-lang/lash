@@ -350,7 +350,14 @@ fn summarize(g: Grants, take args: Bytes) -> Result[Bytes, lash.Fault] waits {
 
 // ---- the parent agent ----
 fn usage() -> lash.Usage {
-    lash.Usage(input: 10u64, output: 5u64, cache_read: 0u64, cache_write: 0u64, reasoning: 0u64)
+    lash.Usage(
+        input: 10u64,
+        output: 5u64,
+        cache_read: 0u64,
+        cache_write: 0u64,
+        reasoning: 0u64,
+        input_excludes_cache: false,
+    )
 }
 
 fn call(take id: String, take name: String, take args: String) -> lash.Call {
@@ -404,6 +411,16 @@ fn scripted_model(g: Grants, take r: lash.Request) -> Result[lash.Answer, lash.M
         words = "READY"
     } else if prompt == "Reply with FORKED and nothing else." {
         words = "FORKED"
+    } else if prompt
+        == "Use note_add once to save \"The team meeting moved to Thursday.\" After the tool returns, reply with SAVED." {
+        if results == 0u64 {
+            list.push(
+                mut calls,
+                call("demo-note", "note_add", "{\"text\":\"The team meeting moved to Thursday.\"}"),
+            )
+        } else {
+            words = "SAVED"
+        }
     } else if test_script && (prompt == "my color is red" || prompt == "my color is blue") {
         words = "noted"
     } else if test_script && (prompt == "which?" || prompt == "continue") {
@@ -934,6 +951,7 @@ fn helper_model(
                 cache_read: 0u64,
                 cache_write: 0u64,
                 reasoning: 0u64,
+                input_excludes_cache: false,
             ),
         ),
     )

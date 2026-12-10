@@ -591,7 +591,8 @@ fn look(
                 last_at = at
                 last = clone(text)
             },
-            Ok(AssistantEvent(text, _, _)) => if at >= last_at {
+            Ok(AssistantEvent(text, _, _))
+                | Ok(SettledAssistantEvent(text, _, _, _)) => if at >= last_at {
                 last_at = at
                 last = clone(text)
             },

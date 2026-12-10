@@ -39,7 +39,14 @@ type Grants: send {
 }
 
 fn usage() -> lash.Usage {
-    lash.Usage(input: 10u64, output: 5u64, cache_read: 0u64, cache_write: 0u64, reasoning: 0u64)
+    lash.Usage(
+        input: 10u64,
+        output: 5u64,
+        cache_read: 0u64,
+        cache_write: 0u64,
+        reasoning: 0u64,
+        input_excludes_cache: false,
+    )
 }
 
 fn call_of(take name: String) -> lash.Call {
@@ -130,6 +137,24 @@ fn openai_test_model(
             },
             _ => (),
         }
+    }
+    if last == "OpenAI cache" || last == "Mixed cache" && tool_done {
+        return provider_laws.cache_usage_fixture(OpenAi)
+    }
+    if last == "Anthropic cache" || last == "Mixed cache" {
+        let mut answer = provider_laws.cache_usage_fixture(Anthropic)?
+        if last == "Mixed cache" {
+            let call = asking("note_add")
+            answer.calls = clone(call.calls)
+            answer.stop = "tool_use"
+        }
+        return Ok(take answer)
+    }
+    if last == "OpenAI length" {
+        return provider_laws.truncated_fixture(OpenAi)
+    }
+    if last == "Anthropic length" {
+        return provider_laws.truncated_fixture(Anthropic)
     }
     if !tool_done && list.len(r.tools) != 0u64 {
         if last == "Remember Thursday" {

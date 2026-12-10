@@ -425,7 +425,7 @@ fn controls(h: Host, d: lash.gateway.Door, f: lash.gateway_http.Front) -> () wai
             notes.main.emit(
                 h.out,
                 "control-error ",
-                "Send pin-submit with JSON or diff SESSION_ID, or close stdin to stop.",
+                "Send pin-submit with JSON, diff SESSION_ID or read-notes SESSION_ID, or close stdin to stop.",
             )
             continue
         }
@@ -446,6 +446,15 @@ fn controls(h: Host, d: lash.gateway.Door, f: lash.gateway_http.Front) -> () wai
                     map.insert(mut armed, id, version)
                     notes.main.count(h.out, "pin ", version)
                 },
+                Error(why) => notes.main.emit(h.out, "control-error ", why),
+            }
+        } else if command == "read-notes" {
+            let Ok(id) = std.int.parse_uint(text, 10u32) else {
+                notes.main.emit(h.out, "control-error ", "Pass a numeric session ID.")
+                continue
+            }
+            match read_notes(d, id) {
+                Ok(encoded) => notes.main.emit(h.out, "notes-rows ", encoded),
                 Error(why) => notes.main.emit(h.out, "control-error ", why),
             }
         } else if command == "diff" {
@@ -470,7 +479,7 @@ fn controls(h: Host, d: lash.gateway.Door, f: lash.gateway_http.Front) -> () wai
             notes.main.emit(
                 h.out,
                 "control-error ",
-                "Send pin-submit with JSON or diff SESSION_ID.",
+                "Send pin-submit with JSON, diff SESSION_ID or read-notes SESSION_ID.",
             )
         }
     }
@@ -573,6 +582,47 @@ fn confirmed_base(d: lash.gateway.Door, id: u64) -> Result[u64, String] waits {
     let version = std.codec.decode(std.codec.of_u64(), raw)
         ?=> |_| "Could not decode the accepted base."
     Ok(version)
+}
+
+fn read_notes(d: lash.gateway.Door, id: u64) -> Result[String, String] waits {
+    let _ = lash.gateway.route(d, id) ?=> |_| "Could not wake the session."
+    let name = "demo-notes"
+    let proof = lash.gateway.set_pin(d, id, clone(name)) ?=> |_| "Could not read the session head."
+    let read = platform.local.PinRead(arg: list.new(), read: code.describe(project_notes))
+    let projected = lash.gateway.project_pin(
+        d,
+        id,
+        clone(name),
+        proof.version,
+        PROJECTION_BYTES,
+        take read,
+    )
+    lash.gateway.unpin(d, id, take name) ?=> |_| "Could not release the session head."
+    let raw = (take projected) ?=> |_| "Could not read the saved notes."
+    Ok(string.from_utf8(take raw) ?=> |_| "Could not decode the saved notes.")
+}
+
+fn project_notes(
+    reader: store.Reader,
+    head: store.Snapshot,
+    _arg: Bytes,
+) -> Result[Bytes, String] waits {
+    let handles = store.bind_snapshot(head, notes.main.schema)
+        ?=> |_| "Could not read the notes schema."
+    let mut scan = store.scan(reader, head, handles.tables.notes, Unbounded, Unbounded)
+        ?=> |_| "Could not scan the notes table."
+    let mut notes: List[(u64, String)] = list.new()
+    while let Some(take row) = store.next(reader, mut scan) ?=> |_| "Could not read a note." {
+        list.push(mut notes, take row)
+    }
+    let format: std.json.Format[
+        List[(u64, String)],
+    ] = result.unwrap(std.json.interop(IgnoreUnknown))
+    let mut encoded = string.new()
+    let mut scratch: Bytes = list.new()
+    std.json.push_typed(mut encoded, format, notes, mut scratch)
+        ?=> |_| "Could not encode the saved notes."
+    Ok(string.into_bytes(take encoded))
 }
 
 fn project_confirmed(
