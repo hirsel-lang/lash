@@ -895,15 +895,6 @@ pub fn pinned_submit_entry(
     Ok(result)
 }
 
-pub fn chat_submit_entry(
-    mut tx: store.Tx,
-    h: Handles,
-    caller: store.Caller,
-    take m: lash.ChatSubmit,
-) -> Result[lash.Disposition, lash.Refused] {
-    lash.submit_chat(mut tx, h.harness, notes_agent(h.tables), wired()?, caller, take m)
-}
-
 pub type ClassTurn: codec + send {
     run: u64,
     before: u64,
@@ -932,7 +923,9 @@ pub fn class_submit_entry(
     }
     let before = store.info(mut tx).id.version - 1u64
     let pos = s.next_pos
-    let Placed(run) = chat_submit_entry(mut tx, h, caller, take m)? else {
+    let Placed(
+        run,
+    ) = lash.submit_chat(mut tx, h.harness, notes_agent(h.tables), wired()?, caller, take m)? else {
         return Error(Conflict)
     }
     if let Some(take prior) = take seen {
@@ -1005,12 +998,6 @@ fn register_notes(
     )?
     runner.transact_recovered(mut r, code.describe(decide_entry), BYTES, runner.DEFAULT_STEPS)?
     runner.transact_recovered(mut r, code.describe(cancel_entry), BYTES, runner.DEFAULT_STEPS)?
-    runner.transact_recovered(
-        mut r,
-        code.describe(chat_submit_entry),
-        2097152u64,
-        runner.DEFAULT_STEPS,
-    )?
     runner.transact_recovered(
         mut r,
         code.describe(settle_release_entry),

@@ -28,7 +28,7 @@ type Services: cross {
     net: Net,
     preview: Option[lash.preview.Producer],
     chunks: u64,
-    openai: bool,
+
 }
 
 // `context` is the attempt's; a bind's G (RUNNER-SPEC v2.70) has none.
@@ -88,9 +88,6 @@ fn scripted_model(
     take r: lash.Request,
     mut sink: Option[lash.preview.Source],
 ) -> Result[lash.Answer, lash.ModelFault] waits {
-    if g.s.openai {
-        return openai_test_model(g, take r, mut sink)
-    }
     if let Some(case) = interrupted_preview(r) {
         return interrupted_preview_model(g, take r, case, mut sink)
     }
@@ -111,105 +108,6 @@ fn scripted_model(
     }
     ask_service(g.s.model) ?=> |_| Rejected("scripted model unavailable")
     Ok(asking(string.from(tool)))
-}
-
-fn openai_test_model(
-    g: Grants,
-    take r: lash.Request,
-    mut sink: Option[lash.preview.Source],
-) -> Result[lash.Answer, lash.ModelFault] waits {
-    let mut last = string.new()
-    let mut remembered = false
-    let mut tool_done = false
-    let mut earlier = 0u64
-    for m in r.messages {
-        match m {
-            User(text) => {
-                if last == "Remember Thursday" {
-                    remembered = true
-                }
-                last = clone(text)
-                earlier += 1u64
-                tool_done = false
-            },
-            ToolResult(_, _, _) => {
-                tool_done = true
-            },
-            _ => (),
-        }
-    }
-    if last == "OpenAI cache" || last == "Mixed cache" && tool_done {
-        return provider_laws.cache_usage_fixture(OpenAi)
-    }
-    if last == "Anthropic cache" || last == "Mixed cache" {
-        let mut answer = provider_laws.cache_usage_fixture(Anthropic)?
-        if last == "Mixed cache" {
-            let call = asking("note_add")
-            answer.calls = clone(call.calls)
-            answer.stop = "tool_use"
-        }
-        return Ok(take answer)
-    }
-    if last == "OpenAI length" {
-        return provider_laws.truncated_fixture(OpenAi)
-    }
-    if last == "Anthropic length" {
-        return provider_laws.truncated_fixture(Anthropic)
-    }
-    if !tool_done && list.len(r.tools) != 0u64 {
-        if last == "Remember Thursday" {
-            return Ok(asking("note_add"))
-        }
-        if contains_text(last, "Delete Thursday") {
-            return Ok(asking("note_delete"))
-        }
-        if last == "Slow tool" {
-            return Ok(asking("tally"))
-        }
-    }
-    let text = if last == "Remember Thursday" {
-        "Saved Thursday"
-    } else if last == "Recall" && remembered && earlier == 2u64 {
-        "Thursday"
-    } else if contains_text(last, "Delete Thursday") && tool_done {
-        "Deleted Thursday"
-    } else if last == "Slow tool" {
-        "Slow tool finished"
-    } else if last == "Fast tab" {
-        "Fast tab answered"
-    } else {
-        "Finished"
-    }
-    if let Some(mut draft) = sink {
-        lash.preview.delta(mut draft, string.slice(text, 0u64, 3u64))
-    }
-    if last == "Cancel this stream" {
-        ask_service(g.s.tallies) ?=> |_| Rejected("test hold unavailable")
-    } else {
-        host.sleep_until(g.s.clock, std.clock.deadline_after_ms(host.mono_ns(g.s.clock), 150u64))
-    }
-    if let Some(mut draft) = sink {
-        lash.preview.delta(mut draft, string.slice(text, 3u64, string.byte_len(text)))
-    }
-    Ok(lash.Answer(text: clone(text), calls: list.new(), stop: "end", usage: usage()))
-}
-
-fn openai_note_add(
-    mut tx: store.Tx,
-    _h: lash.Handles,
-    _app: (),
-    _inv: lash.Invoke,
-) -> Result[lash.Reply, lash.Fault] {
-    Ok(Now(string.into_bytes("added note 1")))
-}
-
-fn openai_note_delete(
-    mut tx: store.Tx,
-    _h: lash.Handles,
-    _app: (),
-    _inv: lash.Invoke,
-) -> Result[lash.Reply, lash.Fault] {
-    Ok(Now(string.into_bytes("deleted note 1")))
 }
 
 fn preview_answer() -> lash.Answer {
@@ -323,7 +221,7 @@ fn delegate(g: Grants, take args: Bytes) -> Result[Bytes, lash.Fault] waits {
 }
 
 fn hold_bump(tx: store.Tx, h: lash.Handles, app: (), ask: lash.Ask) -> lash.Verdict {
-    if ask.call.name == "bump" || ask.call.name == "note_delete" {
+    if ask.call.name == "bump" {
         Hold("bump needs approval")
     } else {
         Pass
@@ -338,14 +236,6 @@ fn gated_agent() -> lash.Agent[Grants, ()] {
     list.push(
         mut a.tools,
         lash.outside("delegate", "asks a subagent", "{}", Once, code.describe(delegate)),
-    )
-    list.push(
-        mut a.tools,
-        lash.inside("note_add", "saves a note", "{}", code.describe(openai_note_add)),
-    )
-    list.push(
-        mut a.tools,
-        lash.inside("note_delete", "deletes a note", "{}", code.describe(openai_note_delete)),
     )
     list.push(mut a.gates, lash.Gate(name: "hold", check: code.describe(hold_bump)))
     a
@@ -416,15 +306,6 @@ fn decide_entry(
     lash.decide(mut tx, h, gated_agent(), w, caller, take d)
 }
 
-fn submit_openai(
-    mut tx: store.Tx,
-    h: lash.Handles,
-    caller: store.Caller,
-    take m: lash.ChatSubmit,
-) -> Result[lash.Disposition, lash.Refused] {
-    lash.submit_chat(mut tx, h, gated_agent(), wired()?, caller, take m)
-}
-
 fn revoke_reader(
     mut tx: store.Tx,
     h: lash.Handles,
@@ -455,12 +336,6 @@ fn place(mut r: runner.Registry[Grants, lash.Handles]) -> Result[(), runner.Regi
     )?
     runner.transact_recovered(mut r, code.describe(submit_entry), BYTES, runner.DEFAULT_STEPS)?
     runner.transact_recovered(mut r, code.describe(decide_entry), BYTES, runner.DEFAULT_STEPS)?
-    runner.transact_recovered(
-        mut r,
-        code.describe(submit_openai),
-        2097152u64,
-        runner.DEFAULT_STEPS,
-    )?
     runner.transact_recovered(mut r, code.describe(revoke_reader), BYTES, runner.DEFAULT_STEPS)?
     runner.transact_recovered(
         mut r,
@@ -511,7 +386,7 @@ fn services_of(s: Services, take name: String) -> Services {
             None => None
         },
         chunks: s.chunks,
-        openai: s.openai,
+
     )
 }
 
@@ -837,7 +712,7 @@ pub fn law_wake_resumes_transcript(
         net: net,
         preview: None,
         chunks: 0u64,
-        openai: false,
+
     )
     let config = lash.gateway.GatewayConfig(
         root: root,
@@ -1027,7 +902,7 @@ pub fn law_subagent_once(
         net: net,
         preview: None,
         chunks: 0u64,
-        openai: false,
+
     )
     let config = lash.gateway.GatewayConfig(
         root: root,

@@ -73,7 +73,6 @@ pub type Front: send {
     submit: runner.client.Callee[lash.Submit, Result[lash.Disposition, lash.Refused]],
     decide: runner.client.Callee[lash.Decision, Result[lash.Ruling, lash.Refused]],
     settle: Option[runner.client.Callee[release.DevSettlement, Result[lash.Filed, lash.Refused]]],
-    openai: Option[OpenAi],
     keys: List[Bytes],
     socket: std.wsock.Config,
     agent: String,
@@ -106,7 +105,6 @@ pub fn copy_front(f: Front) -> Front {
         submit: clone(f.submit),
         decide: clone(f.decide),
         settle: clone(f.settle),
-        openai: copy_openai(f.openai),
         keys: clone(f.keys),
         socket: clone(f.socket),
         agent: string.from(f.agent),
@@ -846,11 +844,6 @@ fn serve_one(
     }
     let method = part(req, req.head.method)
     let path = segments(part(req, req.head.target))
-    if let Some(a) = view f.openai {
-        if list.len(path) > 0u64 && (path[0] == "v1" || path[0] == "health") {
-            return openai_route(d, f, a, path, method, req, take read, mut write, quit)
-        }
-    }
     if list.len(path) == 0u64 || path[0] != "sessions" {
         return reply(mut write, f, 404u16, list.new())
     }

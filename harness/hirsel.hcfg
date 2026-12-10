@@ -34,7 +34,6 @@ pkg_v1.Package(
         ("gateway_reads.hirsel", "gateway_http"),
         ("gateway_request.hirsel", "gateway_http"),
         ("gateway_openai.hirsel", "gateway_http"),
-        ("gateway_openai_router.hirsel", "gateway_http"),
         ("release.hirsel", "release"),
     ],
     dependencies: [
@@ -87,8 +86,6 @@ pkg_v1.Package(
             ("provider_hedge_laws.hirsel", "provider_laws"),
             ("gateway_laws.hirsel", "gateway_laws"),
             ("gateway_front_laws.hirsel", "gateway_laws"),
-            ("gateway_openai_laws.hirsel", "gateway_laws"),
-            ("gateway_openai_router_test.hirsel", "gateway_http"),
             ("gateway_preview_laws.hirsel", "gateway_laws"),
             ("route_laws.hirsel", "gateway_laws"),
             ("gateway_paging_laws.hirsel", "gateway_laws"),

@@ -1,3 +1,5 @@
+const ROUTER_POLL_MS: u64 = 50u64
+
 type Anchor: codec + send {
     hash: lash.gateway_http.TurnHash,
     message_id: Option[Bytes],
@@ -34,7 +36,6 @@ type RouterRequest: send =
     Queue(ChatJob)
     | Store(StoreRequest)
     | StoreReady(Sender[StoreRequest])
-    | Released(Bytes)
     | StopRouter
 
 type Router {
@@ -85,9 +86,17 @@ fn run_router(take state: (Clock, Tasks, Receiver[RouterRequest])) -> () waits {
     let (clock, tasks, take from) = take state
     let mut endpoint: Option[Sender[StoreRequest]] = None
     let mut active: Map[Bytes, Active] = map.new()
-    while let Ok(take request) = channel.receive(from) {
-        match take request {
-            Queue(take job) => {
+    loop {
+        let event = channel.receive_until(
+            from,
+            if map.len(active) == 0u64 {
+                Never
+            } else {
+                At(clock, deadline(clock, ROUTER_POLL_MS))
+            },
+        )
+        match take event {
+            Ok(Queue(take job)) => {
                 let key = clone(job.key)
                 if let Some(take held) = map.remove(mut active, key) {
                     let mut held = take held
@@ -101,32 +110,48 @@ fn run_router(take state: (Clock, Tasks, Receiver[RouterRequest])) -> () waits {
                     )
                 }
             },
-            Store(take request) => dispatch_store(endpoint, take request),
-            StoreReady(take store) => {
+            Ok(Store(take request)) => dispatch_store(endpoint, take request),
+            Ok(StoreReady(take store)) => {
                 endpoint = Some(take store)
             },
-            Released(take key) => {
-                if let Some(take held) = map.remove(mut active, key) {
-                    let Active(task: take ended, waiting: take waiting) = take held
-                    let _ = task.join(take ended)
-                    let mut pending = take waiting
-                    while list.len(pending) > 0u64 {
-                        for i in 1u64 .. list.len(pending) {
-                            list.swap(mut pending, i - 1u64, i)
-                        }
-                        let job = option.unwrap(list.pop(mut pending))
-                        if let Some(take running) = start_chat(tasks, clock, endpoint, take job) {
-                            map.insert(
-                                mut active,
-                                take key,
-                                Active(task: take running, waiting: take pending),
-                            )
-                            break
-                        }
-                    }
-                }
-            },
-            StopRouter => break,
+            Ok(StopRouter) | Error(Closed) => break,
+            Error(_) => (),
+        }
+        reap_chats(tasks, clock, endpoint, mut active)
+    }
+}
+
+// A worker's task is the lease. Its exit releases the key whether it finished,
+// refused the request or unwound before it could send a terminal response.
+fn reap_chats(
+    tasks: Tasks,
+    clock: Clock,
+    endpoint: Option[Sender[StoreRequest]],
+    mut active: Map[Bytes, Active],
+) waits {
+    let mut keys: List[Bytes] = list.with_capacity(map.len(active))
+    for (key, _) in active {
+        list.push(mut keys, clone(key))
+    }
+    for take key in take keys {
+        let Active(
+            task: take task_handle,
+            waiting: take waiting,
+        ) = option.unwrap(map.remove(mut active, key))
+        if let Error(take running) = task.try_join(take task_handle) {
+            map.insert(mut active, take key, Active(task: take running, waiting: take waiting))
+            continue
+        }
+        let mut pending = take waiting
+        while list.len(pending) > 0u64 {
+            for i in 1u64 .. list.len(pending) {
+                list.swap(mut pending, i - 1u64, i)
+            }
+            let job = option.unwrap(list.pop(mut pending))
+            if let Some(take running) = start_chat(tasks, clock, endpoint, take job) {
+                map.insert(mut active, take key, Active(task: take running, waiting: take pending))
+                break
+            }
         }
     }
 }

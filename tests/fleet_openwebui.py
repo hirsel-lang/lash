@@ -70,6 +70,7 @@ class Completion:
     usages: list = field(default_factory=list)
     done: bool = False
     completed_at: float = 0.0
+    completed_wall_ms: int = 0
     events: list = field(default_factory=list)
 
     @property
@@ -80,6 +81,7 @@ class Completion:
         if data == "[DONE]":
             self.done = True
             self.completed_at = time.monotonic()
+            self.completed_wall_ms = time.time_ns() // 1_000_000
             self.events.append("done")
             return
         chunk = json.loads(data)
@@ -144,10 +146,10 @@ class Fleet:
         return text.replace(self.bearer, "[redacted]").replace(self.jwt_secret, "[redacted]")
 
     def headers(self, jwt):
-        return {
-            "Authorization": f"Bearer {self.bearer}",
-            "X-OpenWebUI-User-Jwt": jwt,
-        }
+        headers = {"Authorization": f"Bearer {self.bearer}"}
+        if jwt is not None:
+            headers["X-OpenWebUI-User-Jwt"] = jwt
+        return headers
 
     @contextmanager
     def http(self, method, path, headers=None, body=None, chunked=False):
@@ -165,8 +167,8 @@ class Fleet:
             return json.load(response) if status == 200 else None
 
     @contextmanager
-    def stream(self, jwt, chat, messages, *, tools=False, chunked=False):
-        payload = {"model": "scripted", "stream": True, "messages": messages}
+    def stream(self, jwt, chat, messages, *, tools=False, chunked=False, model="scripted"):
+        payload = {"model": model, "stream": True, "messages": messages}
         if tools:
             payload.update({
                 "tools": builtin_tools(),
@@ -244,8 +246,8 @@ def turns(history):
     return [(role, text) for _, (role, text) in history if role in {"user", "assistant"}]
 
 
-def tool_completion(fleet, jwt, chat):
-    seen = fleet.complete(jwt, chat, [user(REMEMBER)], tools=True)
+def tool_completion(fleet, jwt, chat, *, model="scripted"):
+    seen = fleet.complete(jwt, chat, [user(REMEMBER)], tools=True, model=model)
     require(seen.content == SAVED, f"note-add answer was {seen.content!r}")
     require(len(seen.deltas) >= 2, "assistant content was not incremental")
     reasoning = "".join(seen.reasoning)
@@ -257,10 +259,11 @@ def tool_completion(fleet, jwt, chat):
 
 
 def law_openwebui_default_tools_accepted(fleet):
-    jwt = fleet.principal("tools")
-    seen = tool_completion(fleet, jwt, "default-tools")
+    before = set(fleet.get("/sessions", None))
+    seen = tool_completion(fleet, None, f"default-tools-{fleet.run_id}", model="lash/scripted")
     fleet.assignment(seen.place)
-    require(fleet.get("/sessions", jwt) == [seen.place], "principal did not own exactly one session Place")
+    require(seen.place not in before and set(fleet.get("/sessions", None)) == before | {seen.place},
+            "bearer caller did not gain exactly one session Place")
 
 
 def law_multiturn_durable_session_and_restart(fleet):
@@ -317,16 +320,21 @@ def law_concurrent_tabs_no_global_lock(fleet):
     with fleet.stream(jwt, "slow", [user("Slow tool")]) as (slow, data):
         for event in data:
             slow.accept(event)
-            if "clock" in "".join(slow.reasoning):
+            if any(line.startswith("Calling clock ") for line in slow.reasoning):
                 break
         require(not slow.deltas and not slow.done, "slow tool had already finished at the overlap barrier")
-        require("clock" in "".join(slow.reasoning), "missing slow tool start barrier")
+        require(any(line.startswith("Calling clock ") for line in slow.reasoning), "missing slow tool start barrier")
         require(fleet.get("/sessions", jwt) == [slow.place], "slow Place was not registered before the fast request")
         with ThreadPoolExecutor(max_workers=1) as pool:
             pending = pool.submit(consume, slow, data)
             fast = fleet.complete(jwt, "fast", [user("Fast tab")])
             pending.result(timeout=TIMEOUT)
     require(fast.completed_at < slow.completed_at, "fast chat was blocked behind the slow tool")
+    clock_reply = "clock: wall clock ms "
+    clock_results = [int(line.removeprefix(clock_reply).strip()) for line in slow.reasoning
+                     if line.startswith(clock_reply)]
+    require(len(clock_results) == 1, "missing unique slow tool result timestamp")
+    require(fast.completed_wall_ms < clock_results[0], "fast chat finished after the slow tool returned")
     require(slow.place != fast.place, "concurrent chats routed to the same Place")
     require(slow.deltas[:1] == ["Slo"] and fast.deltas[:1] == ["Fas"], "first delta crossed chat streams")
     require(slow.content == "Slow tool finished" and fast.content == "Fast tab answered", "answer crossed chat streams")

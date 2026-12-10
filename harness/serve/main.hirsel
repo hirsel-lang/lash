@@ -142,7 +142,6 @@ fn listen(
         return notes.main.quit(h.out, "Could not listen on loopback. Check the Net grant.")
     }
     let front = lash.gateway_http.Front(
-        openai: None,
         bind: code.describe(lash.gateway.local_caller),
         bind_bytes: 4096u64,
         bind_steps: 65536u64,

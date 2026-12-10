@@ -1,3 +1,8 @@
+const PREVIEW_CALL_BYTES: u64 = 131072u64
+
+// Runner starts a 4 KiB watcher around each granted WIRE call.
+const WIRE_WATCH_BYTES: u64 = 4096u64
+
 type Seed: send {
     services: notes.main.Services,
     child: lash.ClassSession,
@@ -70,7 +75,7 @@ pub fn place(
         2097152u64,
         runner.DEFAULT_STEPS,
     )?
-    runner.granted(mut reg, code.describe(read_preview), notes.main.BYTES, runner.DEFAULT_STEPS)
+    runner.granted(mut reg, code.describe(read_preview), PREVIEW_CALL_BYTES, runner.DEFAULT_STEPS)
 }
 
 pub fn open_entry() -> runner.client.Callee[lash.ClassOpening, Result[(), lash.Refused]] {
@@ -124,7 +129,9 @@ fn config[S: send](
     take grants: Option[runner.Grants[notes.main.Grants, notes.main.Handles, S]],
 ) -> Result[runner.HostedConfig[notes.main.Grants, notes.main.Handles, S, ()], Exit] {
     let mut wire = notes.main.wire()
-    wire.n_granted = 131072u64
+    wire
+        .n_granted = option
+        .unwrap(charge.task(bytes[runner.Outcome], PREVIEW_CALL_BYTES + WIRE_WATCH_BYTES))
     wire.n_pool = 33554432u64
     Ok(runner.HostedConfig(
         directory: data,

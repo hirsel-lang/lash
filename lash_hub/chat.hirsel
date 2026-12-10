@@ -4,6 +4,8 @@ const PREVIEW_MS: u64 = 50u64
 
 const HEARTBEAT_MS: u64 = 250u64
 
+const FORK_RETRY_MS: u64 = 50u64
+
 type Delivery: send =
     Ready(String)
     | Event(Bytes)
@@ -20,14 +22,6 @@ type ChatJob: send {
     auxiliary: bool,
     expires: u64,
     to: Sender[Delivery],
-}
-
-resource type ChatLease: send {
-    key: Bytes,
-    router: Sender[RouterRequest],
-} drop(lease) {
-    // At most one release per admitted job, including jobs ending by cancellation.
-    let _ = channel.try_send(lease.router, Released(clone(lease.key)))
 }
 
 fn chat_route(
@@ -190,15 +184,8 @@ fn start_session(
         Some((source, anchor)) => {
             let parent = session_identity(job, source.key)
             let context = lash.ClassContext(system: "", parent: Some(clone(parent)))
-            let forked = lash.fork_class_session(
-                job.app.sessions,
-                identity,
-                seed,
-                parent,
-                anchor.before,
-            )
-                ?=> |_| 503u16
-            (clone(forked.ensured), take context)
+            let ensured = fork_session(job, identity, seed, parent, anchor.before)?
+            (take ensured, take context)
         },
         None => {
             let context = lash.ClassContext(system: clone(job.chat.system), parent: None)
@@ -230,6 +217,24 @@ fn start_session(
         Ok(runner.client.Replied(answer: Returned(Ok(())), ..)) => Ok(take reach),
         _ => Error(503u16),
     }
+}
+
+fn fork_session(
+    job: ChatJob,
+    identity: lash.SessionIdentity,
+    seed: lash.ClassSessionSeed,
+    parent: lash.SessionIdentity,
+    before: u64,
+) -> Result[places.Ensured, u16] waits {
+    let clock = job.app.clock
+    while host.mono_ns(clock) < job.expires {
+        match lash.fork_class_session(job.app.sessions, identity, seed, parent, before) {
+            Ok(forked) => return Ok(clone(forked.ensured)),
+            Error(Busy) => host.sleep_until(clock, order.min(job.expires, deadline(clock, FORK_RETRY_MS))),
+            Error(_) => return Error(503u16),
+        }
+    }
+    Error(503u16)
 }
 
 fn common_history(anchors: List[Anchor], history: List[lash.gateway_http.TurnHash]) -> u64 {
@@ -338,7 +343,6 @@ fn route(job: ChatJob, mut binding: Chat) -> Result[bool, u16] waits {
 
 fn chat_worker(take work: (ChatJob, Option[Chat])) -> () waits {
     let (take job, take stored) = take work
-    let _lease = ChatLease(key: clone(job.key), router: channel.sender(job.app.router))
     let mut binding = match take stored {
         Some(take binding) => take binding,
         None => Chat(active: 0u64, branches: list.new()),
@@ -474,58 +478,58 @@ fn run_chat(job: ChatJob, mut binding: Chat, replay: bool) -> Result[(), u16] wa
     }
     let reach = clone(branch.reach)
     let mut c = wire(job.app, reach, lash.gateway.bearer_token(job.credential))?
-    let admitted = admit(job, mut c, from)
-    let terminal = match take admitted {
-        Error(status) => Error(status),
-        Ok(start) => {
-            let mut turn = lash.gateway_http.new_turn(job.app.clock, job.app.random, start.from)
-            if approve(job.chat) {
-                turn.user_pos = Some(start.user_pos)
-            }
-            let ran = if let Ok(
-                (),
-            ) = channel.send(job.to, Ready(string.from(places.key_text(reach.place)))) {
-                follow_chat(job, mut c, start, mut turn)
-            } else {
-                Error(503u16)
-            }
-            if let Error(_) = ran {
-                let _ = runner.client.call(
-                    mut c,
-                    runner.client.transact_entry(code.describe(notes.main.cancel_entry)),
-                    start.run,
-                    int.truncate(WITHIN_MS),
-                )
-            }
-            let saved = if replay {
-                Ok(())
-            } else {
-                let hash = lash.gateway_http.TurnHash(
-                    user: lash.gateway_http.hash_text(job.chat.prompt),
-                    assistant: lash.gateway_http.hash_text(turn.text),
-                )
-                list.push(
-                    mut binding.branches[index].anchors,
-                    Anchor(
-                        hash: take hash,
-                        message_id: clone(job.message_id),
-                        before: start.before,
-                        source: index,
-                        user_pos: start.user_pos,
-                        end_pos: order.max(start.from, turn.rows_at),
-                    ),
-                )
-                checkpoint(job, binding)
-            }
-            let outcome = match ran {
-                Ok(()) => saved,
-                Error(status) => Error(status),
-            }
-            finish_turn(job, turn, outcome)
+    let start = match admit(job, mut c, from) {
+        Ok(start) => start,
+        Error(status) => {
+            runner.client.close(take c)
+            return Error(status)
         },
     }
+    let mut turn = lash.gateway_http.new_turn(job.app.clock, job.app.random, start.from)
+    if approve(job.chat) {
+        turn.user_pos = Some(start.user_pos)
+    }
+    let ran = if let Ok(
+        (),
+    ) = channel.send(job.to, Ready(string.from(places.key_text(reach.place)))) {
+        follow_chat(job, mut c, start, mut turn)
+    } else {
+        Error(503u16)
+    }
+    if let Error(_) = ran {
+        let _ = runner.client.call(
+            mut c,
+            runner.client.transact_entry(code.describe(notes.main.cancel_entry)),
+            start.run,
+            int.truncate(WITHIN_MS),
+        )
+    }
     runner.client.close(take c)
-    terminal
+    let saved = if replay {
+        Ok(())
+    } else {
+        let hash = lash.gateway_http.TurnHash(
+            user: lash.gateway_http.hash_text(job.chat.prompt),
+            assistant: lash.gateway_http.hash_text(turn.text),
+        )
+        list.push(
+            mut binding.branches[index].anchors,
+            Anchor(
+                hash: take hash,
+                message_id: clone(job.message_id),
+                before: start.before,
+                source: index,
+                user_pos: start.user_pos,
+                end_pos: order.max(start.from, turn.rows_at),
+            ),
+        )
+        checkpoint(job, binding)
+    }
+    let outcome = match ran {
+        Ok(()) => saved,
+        Error(status) => Error(status)
+    }
+    finish_turn(job, turn, outcome)
 }
 
 fn follow_chat(
@@ -544,13 +548,32 @@ fn follow_chat(
         WITHIN_MS,
     )
         ?=> |_| 503u16
-    let rows = runner.client.subscribe(
+    let rows = match runner.client.subscribe(
         mut c,
         lash.gateway_http.window_entry(),
         From(start.from),
         WITHIN_MS,
-    )
-        ?=> |_| 503u16
+    ) {
+        Ok(rows) => rows,
+        Error(_) => {
+            runner.client.unsubscribe(mut c, statuses)
+            return Error(503u16)
+        },
+    }
+    let ran = follow_windows(job, mut c, start, mut turn, statuses, rows)
+    runner.client.unsubscribe(mut c, rows)
+    runner.client.unsubscribe(mut c, statuses)
+    ran
+}
+
+fn follow_windows(
+    job: ChatJob,
+    mut c: runner.client.Client,
+    start: TurnStart,
+    mut turn: lash.gateway_http.OpenAiTurn,
+    statuses: runner.client.Subscription[()],
+    rows: runner.client.Subscription[()],
+) -> Result[(), u16] waits {
     let _ = runner.client.changed(mut c, rows, 0u64, WITHIN_MS) ?=> |_| 503u16
     let _ = runner.client.changed(mut c, statuses, 0u64, WITHIN_MS) ?=> |_| 503u16
     let end = deadline(job.app.clock, 120000u64)

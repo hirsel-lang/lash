@@ -13,10 +13,7 @@
 const PLACE_SESSIONS: u64 = 4u64
 
 // How a new session's store starts: an empty session, or a fork's exported prefix.
-pub type Seeding: send =
-    Fresh(String, lash.Narrow)
-    | Adopt(u64, lash.Prefix)
-    | Seeded(String, lash.Narrow, String)
+pub type Seeding: send = Fresh(String, lash.Narrow) | Adopt(u64, lash.Prefix)
 
 pub type Refused: send = Unknown | Full | Asleep | Denied | Place(platform.local.Refused) | Stopping
 
@@ -95,10 +92,6 @@ fn seeder(
                         model,
                         narrow,
                     ) => lash.open_session(mut tx, call_env.2, clone(model), clone(narrow)),
-                    Seeded(model, narrow, system) => {
-                        lash.open_session(mut tx, call_env.2, clone(model), clone(narrow))?
-                        lash.seed_context(mut tx, call_env.2, clone(system))
-                    },
                     Adopt(source, prefix) => {
                         lash.adopt(mut tx, call_env.2, clone(prefix))?
                         store.put(
