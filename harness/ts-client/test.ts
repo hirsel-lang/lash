@@ -201,11 +201,12 @@ async function transcript(session = 0): Promise<Map<number, string>> {
   const auth = { Authorization: `Bearer ${me}` };
   const abort = new AbortController();
   const r = await fetch(`${base}/sessions/${session}/events`, { headers: auth, signal: abort.signal });
+  assert.equal(r.status, 200, `session ${session} event stream`);
   const reader = r.body!.pipeThrough(new TextDecoderStream()).getReader();
   let text = "";
   while (!text.includes("event: batch\n")) {
     const { value, done } = await reader.read();
-    if (done) throw new Error("fresh stream ended before its first batch");
+    if (done) throw new Error(`session ${session} stream ended before its first batch`);
     text += value ?? "";
   }
   abort.abort();
@@ -380,7 +381,10 @@ try {
       assert.deepEqual(assistant(image)?.line, { Line: ["assistant", answer] });
       while (await forkClient.loadOlder());
       assert.equal(flat(held(image!)), flat(await transcript(id)));
-      if (fork) return await forkClient.fork(assistant(image)!.at, "leaf");
+      if (fork) {
+        const cut = assistant(image)!.at;
+        return { cut, id: await forkClient.fork(cut, "leaf") };
+      }
     } finally {
       forkClient.stop();
     }
@@ -388,7 +392,7 @@ try {
 
   const redSuffix: Line[] = [["user", "my color is red"], ["assistant", "noted"]];
   const blueSuffix: Line[] = [["user", "my color is blue"], ["assistant", "noted"]];
-  const leaf = (await branchTurn(red, "my color is red", "red-fact", "noted", true))!;
+  const { id: leaf, cut: cut2 } = (await branchTurn(red, "my color is red", "red-fact", "noted", true))!;
   await branchTurn(blue, "my color is blue", "blue-fact", "noted");
   await checkBranch(red, redSuffix);
   await checkBranch(blue, blueSuffix);
@@ -406,6 +410,32 @@ try {
   await checkBranch(red, redSuffix);
   await checkBranch(blue, blueSuffix);
   console.log("ok saved branch IDs select independent transcripts and prompts");
+
+  const fresh = new Client({ base, session: 0, credential: me, onChange() {} });
+  const edges = await fresh.tree();
+  assert.deepEqual(edges.sort((a, b) => a.child - b.child), [
+    { parent: 0, cut: forkAt, child: red }, { parent: 0, cut: forkAt, child: blue },
+    { parent: red, cut: cut2, child: leaf },
+  ]);
+  const guest = credential();
+  const privateRoot = await fetch(`${base}/sessions`, {
+    method: "POST", body: "private", headers: { Authorization: `Bearer ${guest}` },
+  });
+  assert.equal(privateRoot.status, 201);
+  const privateId = await privateRoot.json();
+  assert.deepEqual((await fresh.tree()).sort((a, b) => a.child - b.child), edges);
+  assert.equal((await fetch(`${base}/sessions/${privateId}/tree`, {
+    headers: { Authorization: `Bearer ${me}` },
+  })).status, 403);
+  const parents = new Set(edges.map(edge => edge.parent));
+  const selected = edges.find(edge => edge.parent !== 0 && !parents.has(edge.child))!.child;
+  const beforeRoot = flat(await transcript());
+  await branchTurn(selected, "continue", "leaf-continue", "red");
+  await checkBranch(selected, [...redSuffix, ["user", "continue"], ["assistant", "red"]]);
+  await checkBranch(red, redSuffix);
+  await checkBranch(blue, blueSuffix);
+  assert.equal(flat(await transcript()), beforeRoot);
+  console.log("ok fresh client discovers and continues the private fork tree");
 
   // Observe each draft before allowing the scripted model to publish the next.
   unicodePreview = true;

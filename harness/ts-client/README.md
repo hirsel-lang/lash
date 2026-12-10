@@ -45,6 +45,8 @@ Each history page and live subscription checks the current conversation ACL.
 The client clears its rows and draft when the stream ends. History retries a
 503 with bounded backoff and resumes paging at the cursor from the prior page.
 
+A fresh client can call `tree()` to read the visible descendant edges of its session. Each edge contains the parent ID, the exclusive cut and the child ID. Open the selected child ID with the same credential.
+
 ## Test
 
 `test.ts` runs the scripted notes gateway (`gateway/`) behind a same-origin server

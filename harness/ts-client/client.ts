@@ -15,6 +15,7 @@ export type Shown = { at: number; line: View };
 // Compare keys by run, entry, tool and attempt: `dispatch` holds u64s past 2^53.
 export type DraftKey = { run: number; entry: number; tool?: number; attempt: number };
 export type Draft = { key: DraftKey; offset: number; text: string };
+export type ForkEdge = { parent: number; cut: number; child: number };
 export type Decision = { run: number; round: number; ordinal: number; key: string; allow: boolean };
 export type PendingWait = Omit<Decision, "allow"> & { expires: number };
 export type ReleaseDecision = "Publish" | { Reject: string };
@@ -78,6 +79,15 @@ export class Client {
   decide(d: Decision) { return this.post("/decisions", JSON.stringify(d)); }
   settle(id: string, decision: ReleaseDecision) {
     return this.post("/releases", JSON.stringify({ id, decision }));
+  }
+
+  async tree(): Promise<ForkEdge[]> {
+    const response = await fetch(this.url("/tree"), { headers: this.headers() });
+    if (!response.ok) {
+      await response.body?.cancel();
+      throw new Error(`tree: HTTP ${response.status}`);
+    }
+    return response.json();
   }
 
   async releases(): Promise<FiledRelease[]> {

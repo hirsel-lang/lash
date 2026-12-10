@@ -188,3 +188,81 @@ fn release_route(
     }
     reply(mut write, f, 405u16, list.new())
 }
+
+pub type ForkEdge: codec + send {
+    parent: u64,
+    cut: u64,
+    child: u64
+}
+
+fn read_parent(
+    mut client: runner.client.Client,
+    f: Front,
+) -> Result[Option[lash.ForkParent], u16] waits {
+    let entry = runner.client.query_as_entry(
+        code.describe(lash.parent_link),
+        result.unwrap(lash.parent_slots()),
+    )
+    let image = read_cover(mut client, f, entry, ())?
+    let _ = checked_status(mut client, f)?
+    let codec: std.codec.Codec[lash.ForkParent] = std.codec.of()
+    for row in image.rows {
+        if let Some(raw) = view row.value {
+            let link = std.codec.decode(codec, raw) ?=> |_| 503u16
+            return Ok(Some(take link))
+        }
+    }
+    Ok(None)
+}
+
+fn fork_tree(
+    d: lash.gateway.Door,
+    f: Front,
+    root: u64,
+    identity: Identity,
+) -> Result[List[ForkEdge], u16] waits {
+    allowed(d, f, root, identity)?
+    let mut children: Map[u64, List[ForkEdge]] = map.new()
+    for id in lash.gateway.listing(d) {
+        if id == root {
+            continue
+        }
+        let parent = match reach(d, f, id, identity, None, false) {
+            Ok(Some(take opened)) => {
+                let mut client = take opened
+                let link = read_parent(mut client, f)
+                runner.client.close(take client)
+                take link
+            },
+            Ok(None) => match lash.gateway.cold_fork_parent(d, id, identity.caller) {
+                Ok(take link) => Ok(take link),
+                Error(why) => Error(turned(why)),
+            },
+            Error(code) => Error(code),
+        }
+        let link = match take parent {
+            Ok(Some(take link)) => take link,
+            Ok(None) => continue,
+            Error(403u16) => continue,
+            Error(404u16) => continue,
+            Error(code) => return Error(code),
+        }
+        let mut edges = match map.remove(mut children, link.parent) {
+            Some(take edges) => take edges,
+            None => list.new(),
+        }
+        list.push(mut edges, ForkEdge(parent: link.parent, cut: link.cut, child: id))
+        map.insert(mut children, link.parent, take edges)
+    }
+    let mut pending: List[u64] = [root]
+    let mut visible: List[ForkEdge] = list.new()
+    while let Some(parent) = list.pop(mut pending) {
+        if let Some(edges) = map.remove(mut children, parent) {
+            for edge in edges {
+                list.push(mut pending, edge.child)
+                list.push(mut visible, clone(edge))
+            }
+        }
+    }
+    Ok(take visible)
+}

@@ -346,6 +346,13 @@ fn place(mut r: runner.Registry[Grants, lash.Handles]) -> Result[(), runner.Regi
     )?
     runner.query_as(
         mut r,
+        code.describe(lash.parent_link),
+        lash.parent_slots()?,
+        BYTES,
+        runner.DEFAULT_STEPS,
+    )?
+    runner.query_as(
+        mut r,
         code.describe(lash.history_cuts),
         lash.cut_slots()?,
         BYTES,

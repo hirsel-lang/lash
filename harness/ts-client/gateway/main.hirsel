@@ -217,7 +217,7 @@ pub fn main(
         root: data,
         options: notes.main.options(),
         factory: scripted_factory(),
-        max_sessions: 4u64,
+        max_sessions: 5u64,
         idle_ms: notes.main.IDLE_MS,
         place_bytes: 134217728u64,
         units: 1u64,

@@ -919,6 +919,12 @@ fn serve_one(
             Error(code) => reply(mut write, f, code, list.new()),
         }
     }
+    if path[2] == "tree" && method == b"GET" {
+        return match fork_tree(d, f, id, identity) {
+            Ok(take edges) => json_reply(mut write, f, 200u16, edges),
+            Error(code) => reply(mut write, f, code, list.new()),
+        }
+    }
     if path[2] == "forks" && method == b"POST" {
         let Some(take ask) = (json_body(req, f) : Option[ForkAsk]) else {
             return reply(mut write, f, 400u16, list.new())

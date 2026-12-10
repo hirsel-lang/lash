@@ -312,6 +312,7 @@ pub type Handles: shareable + send {
     wakes: runner.park.Tables[Wake],
     views: store.Table[u64, View],
     readers: store.Table[Bytes, bool],
+    fork_parent: store.Table[u64, ForkParent],
     fork_cuts: store.Table[u64, u64],
     mcp_catalog: store.Table[String, mcp_tools.Remote],
     triggers: runner.triggers.Tables,
@@ -476,6 +477,12 @@ pub fn declare_tables(mut d: store.Declare) -> Result[Handles, store.Error] {
         wakes: runner.park.declare_tables(mut d, "harness.wakes", clone(trigger_tables))?,
         views: declare_table(mut d, views_name(), std.codec.key_u64(), c_shown)?,
         readers: declare_table(mut d, "harness.readers", std.codec.key_bytes(), c_reader)?,
+        fork_parent: declare_table(
+            mut d,
+            "harness.fork_parent",
+            std.codec.key_u64(),
+            (std.codec.of() : std.codec.Codec[ForkParent]),
+        )?,
         fork_cuts: declare_table(
             mut d,
             "harness.fork_cuts",
@@ -818,6 +825,11 @@ pub type Prefix: codec + send {
     frames: List[Framed],
     entries: List[Entry],
     cuts: List[u64]
+}
+
+pub type ForkParent: codec + send {
+    parent: u64,
+    cut: u64
 }
 
 pub type Framed: codec + send {

@@ -406,7 +406,7 @@ fn scripted_model(g: Grants, take r: lash.Request) -> Result[lash.Answer, lash.M
         words = "FORKED"
     } else if test_script && (prompt == "my color is red" || prompt == "my color is blue") {
         words = "noted"
-    } else if test_script && prompt == "which?" {
+    } else if test_script && (prompt == "which?" || prompt == "continue") {
         words = take color
     } else if test_script && prompt == "unicode preview" {
         words = "A界🙂x tail"
@@ -847,6 +847,14 @@ pub fn place(mut r: runner.Registry[Grants, Handles]) -> Result[(), runner.Regis
         mut r,
         code.describe(lash.window),
         lash.window_slots()?,
+        harness_handles,
+        BYTES,
+        runner.DEFAULT_STEPS,
+    )?
+    runner.query_as_with(
+        mut r,
+        code.describe(lash.parent_link),
+        lash.parent_slots()?,
         harness_handles,
         BYTES,
         runner.DEFAULT_STEPS,

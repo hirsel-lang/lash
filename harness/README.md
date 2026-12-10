@@ -385,7 +385,7 @@ place (`platform.local.seeded_factory`, whose `make` sees the gateway's seed, th
 services every session's grants are made from), its migration, its store
 options and the idle time.
 
-- `create(door, key, Fresh(model, narrow) | Adopt(prefix))` seeds a new
+- `create(door, key, Fresh(model, narrow) | Adopt(source, prefix))` seeds a new
   session's store, then adds its group and its catalog row; a repeated key
   returns the same id, and an id is never reused. `Adopt` takes a fork's
   exported prefix.

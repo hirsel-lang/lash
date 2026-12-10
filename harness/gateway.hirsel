@@ -13,7 +13,7 @@
 const PLACE_SESSIONS: u64 = 4u64
 
 // How a new session's store starts: an empty session, or a fork's exported prefix.
-pub type Seeding: send = Fresh(String, lash.Narrow) | Adopt(lash.Prefix)
+pub type Seeding: send = Fresh(String, lash.Narrow) | Adopt(u64, lash.Prefix)
 
 pub type Refused: send = Unknown | Full | Asleep | Denied | Place(platform.local.Refused) | Stopping
 
@@ -92,7 +92,17 @@ fn seeder(
                         model,
                         narrow,
                     ) => lash.open_session(mut tx, call_env.2, clone(model), clone(narrow)),
-                    Adopt(prefix) => lash.adopt(mut tx, call_env.2, clone(prefix)),
+                    Adopt(source, prefix) => {
+                        lash.adopt(mut tx, call_env.2, clone(prefix))?
+                        store.put(
+                            mut tx,
+                            call_env.2.fork_parent,
+                            0u64,
+                            lash.ForkParent(parent: source, cut: list.len(prefix.entries)),
+                        )
+                            ?=> |_| Storage
+                        Ok(())
+                    },
                 }?
                 if let Some(caller) = call_env.0 {
                     lash.set_reader(mut tx, call_env.2, caller, true)?
@@ -208,6 +218,44 @@ fn create_with(
     mapped(platform.local.create(d.host, take key, seeder(d.schema, take seeding, take reader)))
 }
 
+// Cold navigation reads check the ACL and the immutable parent in one snapshot.
+fn cold_parent(reader: store.ReadOnly, raw: Bytes) -> Result[Bytes, String] waits {
+    let identity: std.codec.Codec[store.Caller] = std.codec.of()
+    let caller = std.codec.decode(identity, raw) ?=> |_| "invalid caller"
+    let codec: std.codec.Codec[lash.ForkParent] = std.codec.of()
+    let link: Option[
+        lash.ForkParent,
+    ] = if lash.cold_reader_allowed(reader, caller) ?=> |_| "reader ACL" {
+        let table = store.read_only_table(reader, "harness.fork_parent", std.codec.key_u64(), codec)
+            ?=> |_| "lineage table"
+        store.read_only_get(reader, table, 0u64) ?=> |_| "lineage read"
+    } else {
+        None
+    }
+    let mut out: Bytes = list.new()
+    let result_codec: std.codec.Codec[Option[lash.ForkParent]] = std.codec.of()
+    std.codec.encode(result_codec, mut out, link) ?=> |_| "lineage reply"
+    Ok(take out)
+}
+
+pub fn cold_fork_parent(
+    d: Door,
+    id: u64,
+    caller: store.Caller,
+) -> Result[Option[lash.ForkParent], Refused] waits {
+    let mut arg: Bytes = list.new()
+    let identity: std.codec.Codec[store.Caller] = std.codec.of()
+    std.codec.encode(identity, mut arg, caller) ?=> |_| Place(Failed("reader identity"))
+    let raw = mapped(platform.local.read_cold(
+        d.host,
+        id,
+        platform.local.ColdRead(arg: take arg, read: code.describe(cold_parent)),
+    ))?
+    let codec: std.codec.Codec[Option[lash.ForkParent]] = std.codec.of()
+    let link = std.codec.decode(codec, raw) ?=> |_| Place(Failed("lineage reply"))
+    Ok(take link)
+}
+
 // Exports a cold session's prefix up to the cut `arg` encodes.
 fn export_cold(reader: store.ReadOnly, arg: Bytes) -> Result[Bytes, String] waits {
     let read_handle = store.read_only_reader(reader, store.VALUE_LIMIT)
@@ -255,7 +303,7 @@ pub fn fork(
     let Ok(prefix) = std.codec.decode(c_prefix, raw) else {
         return Error(Place(Failed(string.from("fork prefix"))))
     }
-    create_visible(d, key, Adopt(take prefix), take caller)
+    create_visible(d, key, Adopt(source, take prefix), take caller)
 }
 
 // Unlists a session, then drains its place and deletes its store.

@@ -165,3 +165,23 @@ fn visible_window(tx: store.Tx, h: Handles, w: Window) -> Result[runner.Answer[(
         ) => runner.table_answer("window", t, Included(page_from(before, n)), Excluded(before)),
     }
 }
+
+fn parent_table(h: Handles) -> store.Table[u64, ForkParent] {
+    clone(h.fork_parent)
+}
+
+pub fn parent_slots() -> Result[runner.Slots[Handles], runner.RegisterError] {
+    runner.table_slot("parent", code.describe(parent_table))
+}
+
+pub fn parent_link(
+    tx: store.Tx,
+    h: Handles,
+    caller: store.Caller,
+    take arg: (),
+) -> Result[runner.Answer[()], Capacity] {
+    if reader_allowed(tx, h, caller)? {
+        return runner.table_answer("parent", h.fork_parent, Included(0u64), Included(0u64))
+    }
+    runner.table_answer("parent", h.fork_parent, Included(0u64), Excluded(0u64))
+}
