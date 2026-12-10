@@ -527,6 +527,20 @@ fn law_multiturn_durable_session_and_restart(
 }
 
 @test
+fn law_openai_routing_index_cost(
+    d: Dir,
+    c: Clock,
+    r: Random,
+    t: Tasks,
+) -> Result[(), String] waits {
+    lash.gateway_http.routing_index_cost(d, c, r, t)
+}
+
+fn resume_second_turn(second: String, reply: String, prompt: String) -> String {
+    "{\"model\":\"scripted\",\"stream\":true,\"messages\":[{\"role\":\"user\",\"content\":\"Remember Thursday\"},{\"role\":\"assistant\",\"content\":\"Saved Thursday\"},{\"role\":\"user\",\"content\":\"\(second)\"},{\"role\":\"assistant\",\"content\":\"\(reply)\"},{\"role\":\"user\",\"content\":\"\(prompt)\"}]}"
+}
+
+@test
 fn law_edit_and_regenerate_forks_cleanly(
     d: Dir,
     c: Clock,
@@ -535,7 +549,8 @@ fn law_edit_and_regenerate_forks_cleanly(
     n: Net,
     e: Telemetry,
 ) -> Result[(), u64] waits {
-    let f = openai_fixture(new_chat_root(d), c, r, t, n, e)
+    let root = new_chat_root(d)
+    let f = openai_fixture(root, c, r, t, n, e)
     let _ = read_chat_answer(n, c, f.port, "chat", OPENWEBUI_TOOLS)?
     let _ = read_chat_answer(n, c, f.port, "chat", follow_up("Recall"))?
     let _ = read_chat_answer(n, c, f.port, "chat", follow_up("Edit this"))?
@@ -554,6 +569,21 @@ fn law_edit_and_regenerate_forks_cleanly(
     }
     let Some(lash.ForkParent(parent: 1u64, cut: 0u64)) = second else {
         return Error(16u64)
+    }
+    let f = openai_fixture(root, c, r, t, n, e)
+    let parent = resume_second_turn("Recall", "Thursday", "Advance parent")
+    let child = resume_second_turn("Edit this", "Finished", "Advance child")
+    let _ = read_chat_answer(n, c, f.port, "chat", parent)?
+    let _ = read_chat_answer(n, c, f.port, "chat", child)?
+    let reopened = session_ids(f)
+    let parent_rows = chat_history(n, c, f.port, 0u64)?
+    let child_rows = chat_history(n, c, f.port, 1u64)?
+    close_openai(take f)
+    if ids != reopened
+        || !list.contains(parent_rows, ("user", "Advance parent"))
+        || !list.contains(child_rows, ("user", "Advance child"))
+        || list.contains(child_rows, ("user", "Advance parent")) {
+        return Error(41u64)
     }
     Ok(())
 }

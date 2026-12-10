@@ -434,63 +434,29 @@ fn route_branch(
     who: Identity,
     key: Bytes,
     chat: ChatRequest,
-    mut binding: ChatBinding,
+    route: Route,
 ) -> Result[u64, u16] waits {
-    if chat.prompt == "/approve" || chat.prompt == "/deny" {
-        for i in 0u64 .. list.len(binding.branches) {
-            if binding.branches[i].session == binding.active {
-                return Ok(i)
-            }
-        }
-        return Error(409u16)
-    }
     let mut new_key = clone(key)
-    std.codec.encode_key(std.codec.key_u64(), mut new_key, list.len(binding.branches))
-    if let Some((index, count)) = pick_branch(binding, chat.history) {
-        let b = clone(binding.branches[index])
-        if list.len(b.anchors) == count {
-            binding.active = b.session
-            return Ok(index)
-        }
-        {
-            let session = lash.gateway.fork(
+    std.codec.encode_key(std.codec.key_u64(), mut new_key, route.index)
+    match route.destination {
+        Resume(session) => Ok(session),
+        AtCut(
+            parent,
+            cut,
+        ) => Ok(
+            lash.gateway.fork(d, parent, cut, new_key, clone(who.caller))
+                ?=> |take why| turned(why),
+        ),
+        Fresh => Ok(
+            lash.gateway.create_visible(
                 d,
-                b.session,
-                b.anchors[count].user_pos,
                 new_key,
+                Seeded(clone(f.agent), clone(f.narrow), clone(chat.system)),
                 clone(who.caller),
             )
-                ?=> |take why| turned(why)
-            let mut anchors: List[TurnAnchor] = list.with_capacity(count)
-            for i in 0u64 .. count {
-                list.push(mut anchors, clone(b.anchors[i]))
-            }
-            return Ok(append_branch(mut binding, session, take anchors))
-        }
+                ?=> |take why| turned(why),
+        ),
     }
-    let session = lash.gateway.create_visible(
-        d,
-        new_key,
-        Seeded(clone(f.agent), clone(f.narrow), clone(chat.system)),
-        clone(who.caller),
-    )
-        ?=> |take why| turned(why)
-    Ok(append_branch(mut binding, session, list.new()))
-}
-
-fn append_branch(mut b: ChatBinding, session: u64, take anchors: List[TurnAnchor]) -> u64 {
-    let index = list.len(b.branches)
-    list.push(mut b.branches, BranchHead(session: session, anchors: take anchors))
-    b.active = session
-    index
-}
-
-fn branch_start(b: BranchHead) -> u64 {
-    let n = list.len(b.anchors)
-    if n == 0u64 {
-        return 1u64
-    }
-    b.anchors[n - 1u64].end_pos + 1u64
 }
 
 type OpenAiTurn {
@@ -580,20 +546,15 @@ fn run_chat(
     quit: Receiver[()],
     ended: Receiver[()],
 ) -> Result[(), u16] waits {
-    let stored = reserve_chat(a.router, key)?
-    let mut binding = match take stored {
-        Some(take b) => take b,
-        None => ChatBinding(active: 0u64, branches: list.new()),
-    }
-    let index = match route_branch(d, f, who, key, chat, mut binding) {
-        Ok(index) => index,
+    let route = reserve_chat(a.router, key, chat)?
+    let session = match route_branch(d, f, who, key, chat, route) {
+        Ok(session) => session,
         Error(status) => {
             let _ = release_chat(a.router, key, None)
             return Error(status)
         },
     }
-    let session = binding.branches[index].session
-    let from = branch_start(binding.branches[index])
+    let from = route.base.end_pos + 1u64
     let prompt_hash = hash_text(chat.prompt)
     let key_text = match message_id {
         Some(id) => hex_bytes(hash_bytes(id)),
@@ -613,17 +574,21 @@ fn run_chat(
         quit,
         ended,
     )
-    if let Some(user_pos) = turn.user_pos {
-        list.push(
-            mut binding.branches[index].anchors,
-            TurnAnchor(
-                hash: TurnHash(user: clone(prompt_hash), assistant: hash_text(turn.text)),
-                user_pos: user_pos,
-                end_pos: turn.rows_at,
-            ),
-        )
+    let anchor = match turn.user_pos {
+        Some(
+            user_pos,
+        ) => Some(TurnAnchor(
+            hash: TurnHash(user: take prompt_hash, assistant: hash_text(turn.text)),
+            user_pos: user_pos,
+            end_pos: turn.rows_at,
+        )),
+        None => None,
     }
-    let saved = release_chat(a.router, key, Some(take binding))
+    let saved = release_chat(
+        a.router,
+        key,
+        Some(SaveTurn(route: take route, session: session, anchor: take anchor)),
+    )
     let completed = match ran {
         Ok(()) => saved,
         Error(status) => Error(status),
