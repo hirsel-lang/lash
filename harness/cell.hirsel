@@ -1,0 +1,215 @@
+// A cell starts a bounded batch of scoped children, then evaluates a postfix
+// integer expression over their replies. Load indexes the submitted batch.
+type CellCall: codec + send {
+    name: String,
+    args: String
+}
+
+type CellOp: codec + send = Load(u64) | Const(i64) | Add | Sub | Mul
+
+type CellProgram: codec + send {
+    calls: List[CellCall],
+    code: List[CellOp]
+}
+
+const MAX_CELL_CALLS: u64 = 8u64
+
+const MAX_CELL_CODE: u64 = 64u64
+
+const CELL_DRIVER: u8 = 3u8
+
+pub fn cell_tool[G: send, App: inert + send]() -> Tool[G, App] {
+    Tool(
+        name: "cell",
+        about: "Start calls in parallel. Each call has a name and a JSON-encoded args string. Return one integer from postfix code: {Load:i} reads call i, {Const:n} pushes n, and Add, Sub, Mul combine two stack values.",
+        input: "{\"type\":\"object\",\"properties\":{\"calls\":{\"type\":\"array\",\"maxItems\":8},\"code\":{\"type\":\"array\",\"maxItems\":64}},\"required\":[\"calls\",\"code\"]}",
+        rev: 1u64,
+        repair: None,
+        run: Cell,
+    )
+}
+
+fn cell_program(args: Payload) -> Result[CellProgram, String] {
+    let Inline(raw) = view args else {
+        return Error("cell requires inline JSON")
+    }
+    if list.len(raw) > INLINE_LIMIT {
+        return Error("cell too large")
+    }
+    let format: std.json.Format[CellProgram] = std.json.interop(RejectUnknown) ?=> |_| "cell format"
+    let program = std.json.decode_typed(format, clone(raw), INLINE_LIMIT)
+        ?=> |_| "invalid cell program"
+    let calls = list.len(program.calls)
+    if calls > MAX_CELL_CALLS || list.len(program.code) > MAX_CELL_CODE {
+        return Error("cell too large")
+    }
+    let mut depth = 0u64
+    for op in program.code {
+        match op {
+            Load(index) => {
+                if index >= calls {
+                    return Error("unknown child index")
+                }
+                depth += 1u64
+            },
+            Const(_) => {
+                depth += 1u64
+            },
+            _ => {
+                if depth < 2u64 {
+                    return Error("missing operand")
+                }
+                depth -= 1u64
+            },
+        }
+    }
+    if depth != 1u64 {
+        return Error("cell must return one integer")
+    }
+    Ok(take program)
+}
+
+fn cell_value(code: List[CellOp], replies: Map[u64, i64]) -> Outcome {
+    let mut stack: List[i64] = list.new()
+    for op in code {
+        let value = match op {
+            Load(index) => {
+                let Some(n) = map.get(replies, index) else {
+                    return Failed("missing child reply")
+                }
+                clone(n)
+            },
+            Const(n) => n,
+            _ => {
+                let Some(right) = list.pop(mut stack) else {
+                    return Failed("missing operand")
+                }
+                let Some(left) = list.pop(mut stack) else {
+                    return Failed("missing operand")
+                }
+                let n = match op {
+                    Add => int.checked_add(left, right),
+                    Sub => int.checked_sub(left, right),
+                    Mul => int.checked_mul(left, right),
+                    _ => None,
+                }
+                let Some(integer) = n else {
+                    return Failed("cell integer overflow")
+                }
+                integer
+            },
+        }
+        list.push(mut stack, value)
+    }
+    let Some(answer) = list.pop(mut stack) else {
+        return Failed("missing result")
+    }
+    Returned(Inline(string.into_bytes("\(answer:d)")))
+}
+
+fn revoked_cell() -> Outcome {
+    Failed("child access revoked")
+}
+
+fn cell_step[G: send, App: inert + send](
+    mut tx: store.Tx,
+    h: Handles,
+    a: Agent[G, App],
+    w: Wiring,
+    attempt: runner.triggers.Attempt,
+    key: EffectKey,
+) -> Result[Filed, Refused] {
+    let parent = EffectKey(run: key.run, round: key.round, ordinal: key.ordinal, kind: TOOL)
+    let scope = ChildScope(parent: parent, store: store.info(mut tx).id.store, attempt: attempt)
+    let root = scope_root(mut tx, h, scope)?
+    if root.descriptor != code.identity(code.describe(cell_program)) {
+        return Error(NotAllowed)
+    }
+    let effect = parent_live(mut tx, h, parent)?
+    let Some(call) = view effect.call else {
+        return Error(Storage)
+    }
+    let program = cell_program(call.args) ?=> |_| Storage
+    let mut requests: List[ChildRequest] = list.new()
+    for c in program.calls {
+        let id = list.len(requests)
+        list.push(
+            mut requests,
+            ChildRequest(id: id, name: clone(c.name), args: string.into_bytes(clone(c.args))),
+        )
+    }
+    let mut consumed = 0u64
+    let result = match submit_children(mut tx, h, a, w, scope, requests) {
+        Ok(ids) => {
+            let mut replies: Map[u64, i64] = map.new()
+            let mut failure: Option[String] = None
+            while consumed < list.len(ids) {
+                let reply = receive_child(mut tx, h, a, scope, consumed)
+                match reply {
+                    Ok(Waiting) => return Ok(Ignored),
+                    Ok(Ready(d)) => {
+                        consumed = d.sequence
+                        if d.id.vm >= list.len(ids)
+                            || !same_effect(d.id.effect, ids[d.id.vm].effect) {
+                            return Error(Storage)
+                        }
+                        if let Succeeded = d.status {
+                            if let Ok(n) = std.int.parse_int(d.text, 10u32) {
+                                map.insert(mut replies, d.id.vm, n)
+                            } else {
+                                failure = Some("child did not return an integer")
+                            }
+                        } else {
+                            failure = Some("child failed")
+                        }
+                    },
+                    Error(NotAllowed) => {
+                        failure = Some("child access revoked");
+                        break
+                    },
+                    Error(take why) => return Error(take why),
+                }
+            }
+            match failure {
+                Some(take why) => Failed(take why),
+                None => cell_value(program.code, replies),
+            }
+        },
+        Error(Storage) => return Error(Storage),
+        Error(_) => Failed("child batch refused"),
+    }
+    finish_children(
+        mut tx,
+        h,
+        a,
+        w,
+        scope,
+        consumed,
+        list.len(program.code),
+        take result,
+        code.describe(revoked_cell),
+    )
+}
+
+fn start_cell(
+    mut tx: store.Tx,
+    h: Handles,
+    w: Wiring,
+    key: EffectKey,
+    args: Payload,
+) -> Result[(), Refused] {
+    let _ = cell_program(args) ?=> |why| Malformed(clone(why))
+    let invocation = Invocation(
+        parent: key,
+        store: store.info(mut tx).id.store,
+        descriptor: clone(code.identity(code.describe(cell_program))),
+    )
+    park_children(
+        mut tx,
+        h,
+        w,
+        invocation,
+        ChildPolicy(allow: None, calls: MAX_CELL_CALLS, running: MAX_CELL_CALLS),
+        w.effect,
+    )
+}

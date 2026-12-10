@@ -1075,6 +1075,24 @@ fn step_round[G: send, App: inert + send](
                 }
                 kept(store.put(mut tx, h.effects, key, e))?
             },
+            Cell => {
+                let started = start_cell(mut tx, h, w, key, call.args)
+                match started {
+                    Ok(()) => {
+                        open = true
+                        e.deadline = tool_deadline(now(mut tx), a.limits.tool_ms, e.deadline)
+                        e.phase = Parked(arm_wake(mut tx, h, w, EffectDue(key), e.deadline)?)
+                    },
+                    Error(Storage) => return Error(Storage),
+                    Error(Malformed(take why)) => {
+                        e.phase = Settled(Tool(Failed(take why)))
+                    },
+                    Error(_) => {
+                        e.phase = Settled(Tool(Failed("cell unavailable")))
+                    },
+                }
+                kept(store.put(mut tx, h.effects, key, e))?
+            },
             Outside(_, repeat, _) => {
                 open = true
                 working = true

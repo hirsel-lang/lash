@@ -127,6 +127,10 @@ fn child_driver(
         let entry: runner.triggers.Entry[
             EffectKey,
         ] = runner.triggers.saved_entry(root.destination) ?=> |_| Storage
+        let mut payload = parent
+        if root.descriptor == code.identity(code.describe(cell_program)) {
+            payload.kind = CELL_DRIVER
+        }
         root
             .driver = Some(
             armed(runner.triggers.write(
@@ -134,7 +138,7 @@ fn child_driver(
                 h.triggers,
                 w.entries,
                 entry,
-                parent,
+                payload,
                 AfterCommit,
             ))?,
         )
@@ -320,6 +324,7 @@ fn allowed_child(policy: ChildPolicy, name: String) -> bool {
 
 fn child_identity[G: send, App: inert + send](t: Tool[G, App]) -> Bytes {
     match t.run {
+        Cell => clone(code.identity(code.describe(cell_program))),
         Inside(f) => clone(code.identity(f)),
         Outside(f, _, _) => clone(code.identity(f)),
         Mcp(fp) => clone(fp),

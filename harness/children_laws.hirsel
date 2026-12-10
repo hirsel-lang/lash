@@ -10,25 +10,49 @@ fn composed_model(
         return Error(Rejected("model attempt was fenced"))
     }
     let mut calls: List[lash.Call] = list.new()
+    let mut program = b"{}"
+    let mut expected = "1"
+    let mut results = 0u64
     for entry in r.messages {
-        if let ToolResult("parent", Returned(Inline(payload)), shown) = entry {
-            if payload == b"1" && shown.text == "1" {
-                return Ok(lash.Answer(
-                    text: "composed",
-                    calls: take calls,
-                    stop: "end",
-                    usage: usage(),
-                ))
-            }
-            return Error(Rejected("the parent did not receive the authorized child reply"))
+        match entry {
+            User("forward") => {
+                program =
+                    b"{\"calls\":[{\"name\":\"bump\",\"args\":\"4\"},{\"name\":\"bump\",\"args\":\"7\"}],\"code\":[{\"Load\":1},{\"Load\":0},\"Sub\"]}"
+                expected = "3"
+            },
+            User("reverse") => {
+                program =
+                    b"{\"calls\":[{\"name\":\"bump\",\"args\":\"4\"},{\"name\":\"bump\",\"args\":\"7\"}],\"code\":[{\"Load\":0},{\"Load\":1},\"Sub\"]}"
+                expected = "-3"
+            },
+            ToolResult("parent", Returned(Inline(payload)), shown) => {
+                if payload != string.as_bytes(expected) || shown.text != expected {
+                    return Error(Rejected("wrong parent result"))
+                }
+                results += 1u64
+            },
+            ToolResult(_, _, _) => return Error(Rejected("unexpected result in model transcript")),
+            _ => (),
         }
     }
-    list.push(mut calls, lash.Call(id: "parent", name: "compose", args: Inline(b"{}")))
+    if results == 1u64 {
+        return Ok(lash.Answer(text: "composed", calls: take calls, stop: "end", usage: usage()))
+    }
+    if results != 0u64 {
+        return Error(Rejected("duplicate parent result"))
+    }
+    let name = if expected == "1" {
+        "compose"
+    } else {
+        "cell"
+    }
+    list.push(mut calls, lash.Call(id: "parent", name: name, args: Inline(clone(program))))
     Ok(lash.Answer(text: "", calls: take calls, stop: "tool_use", usage: usage()))
 }
 
 fn composed_agent() -> lash.Agent[Grants, ()] {
     let mut a = lash.agent("children-law", "scripted", code.describe(composed_model), ())
+    list.push(mut a.tools, lash.cell_tool())
     list.push(
         mut a.tools,
         lash.inside("compose", "calls a sibling", "{}", code.describe(compose_inside)),
@@ -91,7 +115,20 @@ fn composed_effect(
     let Some(ctx) = view g.context else {
         return Ok(Lost)
     }
-    lash.effect(ctx, g.handles, g, take key, composed_agent(), code.describe(composed_settle), None)
+    let done = lash.effect(
+        ctx,
+        g.handles,
+        g,
+        key,
+        composed_agent(),
+        code.describe(composed_settle),
+        None,
+    )?
+    if key.kind == lash.TOOL && key.ordinal == 2u64 {
+        // The slow child may finish only after the faster child's receipt commits.
+        let _ = bump(g, b"release")
+    }
+    Ok(take done)
 }
 
 fn revoked_child() -> lash.Outcome {
@@ -109,7 +146,7 @@ fn composed_step(
     let scope = lash.open_children(mut tx, h, key, attempt, code.describe(compose_inside))
         ?=> |_| Missing("child scope")
     let names = lash.child_bindings(mut tx, h, a, scope) ?=> |_| Missing("child bindings")
-    if list.len(names) != 1u64 || names[0u64] != "bump" {
+    if list.len(names) != 2u64 || names[0u64] != "cell" || names[1u64] != "bump" {
         return Error(Missing("the parent could see itself"))
     }
     let intent = lash.ChildRequest(id: 1u64, name: "bump", args: b"{}")
@@ -236,6 +273,32 @@ fn test_child_scope_park_and_replay(
     net: Net,
     telemetry: Telemetry,
 ) -> Result[(), String] waits {
+    exercise_composition(parent, clock, random, tasks, net, telemetry, "compose", 1u64)
+}
+
+@test
+fn test_model_authored_cells(
+    parent: Dir,
+    clock: Clock,
+    random: Random,
+    tasks: Tasks,
+    net: Net,
+    telemetry: Telemetry,
+) -> Result[(), String] waits {
+    exercise_composition(parent, clock, random, tasks, net, telemetry, "forward", 2u64)?
+    exercise_composition(parent, clock, random, tasks, net, telemetry, "reverse", 2u64)
+}
+
+fn exercise_composition(
+    parent: Dir,
+    clock: Clock,
+    random: Random,
+    tasks: Tasks,
+    net: Net,
+    telemetry: Telemetry,
+    prompt: String,
+    expected_calls: u64,
+) -> Result[(), String] waits {
     let mut name = string.with_capacity(32u64)
     let dir = host.mkdtemp(parent, mut name) ?=> |_| "child scope directory"
     let mut db = store.open(tasks, dir, clock, random, runner.triggers.law_options())
@@ -244,8 +307,9 @@ fn test_child_scope_park_and_replay(
     let seeded = store.run(
         mut db,
         None,
-        store.copy_env(h),
-        fn(mut tx, handles) -> Result[(), lash.Refused] {
+        (store.copy_env(h), store.copy_env(prompt)),
+        fn(mut tx, env) -> Result[(), lash.Refused] {
+            let handles = view env.0
             lash.open_session(mut tx, handles, "scripted", All)?
             let who = alice()
             lash.set_reader(mut tx, handles, who, true)?
@@ -256,7 +320,7 @@ fn test_child_scope_park_and_replay(
                 composing_wiring()?,
                 who,
                 NextTurn,
-                lash.Submit(client_key: "child-scope", text: "compose"),
+                lash.Submit(client_key: "child-scope", text: clone(env.1)),
             )?
             Ok(())
         },
@@ -269,14 +333,9 @@ fn test_child_scope_park_and_replay(
     store.close(take db) ?=> |_| "close child scope store"
     let (model, model_in): (Sender[ModelAsk], Receiver[ModelAsk]) = channel.new(4u64)
     let (tool, tool_in): (Sender[ToolAsk], Receiver[ToolAsk]) = channel.new(4u64)
-    let (seen, _): (Sender[()], Receiver[()]) = channel.new(1u64)
+
     let models = task.spawn(tasks, bytes 65536u64, take model_in, model_service)
-    let tools = task.spawn(
-        tasks,
-        bytes 65536u64,
-        ToolSeed(inbox: take tool_in, seen: take seen, hold: 0u64),
-        tool_service,
-    )
+    let tools = task.spawn(tasks, bytes 65536u64, take tool_in, cell_child_peer)
     let services = Services(model: take model, tool: take tool, blobs: None)
     let w = composing_wiring() ?=> |_| "child scope wiring"
     let mut config = settings_of(
@@ -323,7 +382,7 @@ fn test_child_scope_park_and_replay(
     std.dir.remove_all(parent, name) ?=> |_| "child scope cleanup"
     if let (Some(Assistant(answer)), Some(finished)) = (last, run) {
         if let Finished(Answered) = finished.phase {
-            if answer.text == "composed" && calls == 1u64 {
+            if answer.text == "composed" && calls == expected_calls {
                 return Ok(())
             }
         }
@@ -335,7 +394,7 @@ fn test_child_scope_park_and_replay(
     let parent_state = show_effect(parent_effect)
     let child_state = show_effect(child_effect)
     Error(
-        "expected one sibling dispatch and one parent result, observed \(calls:d) dispatches, \(rows:d) transcript rows, parent \(parent_state), child \(child_state)",
+        "expected \(expected_calls:d) sibling dispatches and one parent result, observed \(calls:d) dispatches, \(rows:d) transcript rows, parent \(parent_state), child \(child_state)",
     )
 }
 
@@ -354,5 +413,43 @@ fn show_effect(value: Option[lash.Effect]) -> String {
         }
     } else {
         "absent"
+    }
+}
+
+fn cell_child_peer(take inbox: Receiver[ToolAsk]) waits {
+    let mut calls = 0u64
+    let mut slow: Option[Sender[Bytes]] = None
+    let mut released = false
+    while let Ok(take req) = channel.receive(inbox) {
+        match take req {
+            Run(raw, take to) => {
+                if raw == b"release" {
+                    released = true
+                    if let Some(waiting) = take slow {
+                        let _ = channel.send(waiting, b"4")
+                    }
+                    slow = None
+                    let _ = channel.send(to, b"ok")
+                } else {
+                    calls += 1u64
+                    if raw == b"4" && !released {
+                        slow = Some(take to)
+                    } else {
+                        let _ = channel.send(
+                            to,
+                            if raw == b"{}" {
+                                b"1"
+                            } else {
+                                clone(raw)
+                            },
+                        )
+                    }
+                }
+            },
+            Ran(to) => {
+                let _ = channel.send(to, calls)
+            },
+            Mutations(_) => fail("unexpected cell peer request"),
+        }
     }
 }

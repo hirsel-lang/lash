@@ -552,3 +552,12 @@ in settlement order through `receive_child` and completes through
 `finish_children`. Sibling dispatch uses the bound caller, input schema,
 repair, gates and approval or effect receipt. A caller reviewing a held
 child can obtain its parent and repaired arguments through `child_approval`.
+
+Install `cell_tool()` on an agent with child tables to expose a bounded
+integer cell to its model. The `calls` array starts up to eight scoped
+children. Each element contains a tool name and its JSON arguments as text.
+The `code` array contains up to 64 postfix instructions. For example,
+`[{"Load":1},{"Load":0},"Sub"]` subtracts the first child's reply from
+the second. `Const` pushes a signed integer, and `Add`, `Sub` and `Mul`
+use checked signed arithmetic. Invalid code, noninteger replies and
+overflow fail the parent call. The notes agent installs this tool.

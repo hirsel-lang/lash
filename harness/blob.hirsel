@@ -273,6 +273,17 @@ pub fn effect[G: send, App: inert + send, F](
     settle_entry: StaticFn[F],
     target: Option[preview.Target],
 ) -> Result[Worked, Capacity] waits {
+    if key.kind == CELL_DRIVER {
+        let stepped: Option[
+            Filed,
+        ] = call_attempt(ctx, settle_entry, Settle(key: key, receipt: None))
+        return Ok(
+            match stepped {
+                Some(_) => Sent,
+                None => Lost
+            },
+        )
+    }
     let permit: Option[Permit] = call_attempt(ctx, code.describe(begin), key)
     let (recover, dispatches) = match permit {
         Some(Go(n)) => (false, n),

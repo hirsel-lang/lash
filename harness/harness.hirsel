@@ -522,6 +522,7 @@ pub type ToolRun[
         Option[StaticFn[fn(G, EffectKey) -> Result[Option[Bytes], Fault] waits]],
     )
     | Inside(StaticFn[fn(mut store.Tx, Handles, App, Invoke) -> Result[Reply, Fault]])
+    | Cell
     | Mcp(Bytes)
 
 // `rev` names the tool's behaviour in approval keys: raise it when the same

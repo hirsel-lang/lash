@@ -33,6 +33,9 @@ fn settle_in[G: send, App: inert + send](
     take m: Settle,
 ) -> Result[Filed, Refused] {
     let Settle(key: key, receipt: take receipt) = take m
+    if key.kind == CELL_DRIVER {
+        return cell_step(mut tx, h, a, w, attempt, key)
+    }
     if !kept(effect_active(tx, h, key))? {
         return Ok(Ignored)
     }
