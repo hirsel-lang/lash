@@ -167,6 +167,11 @@ class LocalFleet:
             ], cwd=ROOT, env=self.env, stdout=receipt, timeout=60, check=True)
         approved = self.receipt("installation", "op", "get", operation, wait, codes=(0, 75))
         require(approved["result"]["phase"] == "installed", "scripted Hub approval lacked an installed receipt")
+        with (self.work / "session-history.json").open("w") as receipt:
+            subprocess.run([
+                ROOT / "deployment/place-hub.py", "--hirsel", self.hirsel,
+                "--context", "local", "--retain-days", "1", operation,
+            ], cwd=ROOT, env=self.env, stdout=receipt, timeout=60, check=True)
 
     def ready(self, fleet):
         deadline = time.monotonic() + 30

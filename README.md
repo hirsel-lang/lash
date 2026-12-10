@@ -79,6 +79,9 @@ Use a free Fleet Place number, such as 1 on a fresh Fleet.
 ```sh
 python3 deployment/place-hub.py --context local --place 1 DEPLOY_OPERATION
 hirsel op get DEPLOY_OPERATION --context local --wait
+python3 deployment/place-hub.py --context local --retain-days 1 DEPLOY_OPERATION
 ```
 
-OpenWebUI connects to the Hub’s loopback listener at `/v1`.
+Decide the class’s signed history retention after the Hub installs and before
+the first chat creates a source for forks. On a fresh class its incarnation is
+1. OpenWebUI connects to the Hub’s loopback listener at `/v1`.
