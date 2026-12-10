@@ -46,7 +46,7 @@ fn reacted[App: inert + send](
         l.inside_steps,
         scoped fn(mut t: store.Tx) -> Result[(), Fault] {
             let bounded = bound bytes l.inside_bytes {
-                go(mut t, h, app, at, clone(e))
+                go(mut t, h, app, at, e)
             }
             match take bounded {
                 Ok(take done) => take done,
