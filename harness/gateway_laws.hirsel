@@ -148,6 +148,10 @@ fn openai_test_model(
         "Thursday"
     } else if contains_text(last, "Delete Thursday") && tool_done {
         "Deleted Thursday"
+    } else if last == "Slow tool" {
+        "Slow tool finished"
+    } else if last == "Fast tab" {
+        "Fast tab answered"
     } else {
         "Finished"
     }

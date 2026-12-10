@@ -195,6 +195,7 @@ fn open_chat(
 
 type OpenAiSeen: send {
     content: String,
+    first_delta: String,
     deltas: u64,
     reasoning: String,
     usage: bool,
@@ -252,6 +253,9 @@ fn read_completion(
                     }
                     if let Some(content) = std.json.pointer(doc, "/choices/0/delta/content") {
                         if let Some(text) = std.json.as_text(content) {
+                            if seen.deltas == 0u64 {
+                                seen.first_delta = string.from(text)
+                            }
                             seen.deltas += 1u64
                             string.push(mut seen.content, text)
                         }
@@ -281,6 +285,7 @@ fn read_completion(
 fn empty_seen() -> OpenAiSeen {
     OpenAiSeen(
         content: string.new(),
+        first_delta: string.new(),
         deltas: 0u64,
         reasoning: string.new(),
         usage: false,
@@ -426,6 +431,41 @@ fn slow_chat(take job: ChatClientJob) -> Result[OpenAiSeen, u64] waits {
     read_chat_answer(job.net, job.clock, job.port, "slow", one_turn("Slow tool"))
 }
 
+fn chat_history(
+    net: Net,
+    clock: Clock,
+    port: u16,
+    session: u64,
+) -> Result[List[(String, String)], u64] waits {
+    let (
+        status,
+        body,
+    ) = http(
+        net,
+        clock,
+        port,
+        "GET", "/sessions/\(session:d)/history?before=64&lines=64",
+        person(test_credential()),
+        list.new(),
+    )
+    if status != 200u16 {
+        return Error(27u64)
+    }
+    let format: std.json.Format[
+        lash.gateway_http.Page,
+    ] = result.unwrap(std.json.interop(IgnoreUnknown))
+    let page = std.json.decode_typed(format, take body, 65536u64) ?=> |_| 28u64
+    let mut messages: List[(String, String)] = list.new()
+    for row in page.rows {
+        if let Line(role, text) = row.line {
+            if role == "user" || role == "assistant" {
+                list.push(mut messages, (clone(role), clone(text)))
+            }
+        }
+    }
+    Ok(take messages)
+}
+
 @test
 fn law_concurrent_tabs_no_global_lock(
     d: Dir,
@@ -436,6 +476,12 @@ fn law_concurrent_tabs_no_global_lock(
     e: Telemetry,
 ) -> Result[(), u64] waits {
     let f = openai_fixture(new_chat_root(d), c, r, t, n, e)
+    let checked = check_concurrent_tabs(f, c, t, n)
+    close_openai(take f)
+    take checked
+}
+
+fn check_concurrent_tabs(f: OpenAiFixture, c: Clock, t: Tasks, n: Net) -> Result[(), u64] waits {
     let slow = task.spawn(
         t,
         bytes 2097152u64,
@@ -445,15 +491,35 @@ fn law_concurrent_tabs_no_global_lock(
     let until = At(c, std.clock.deadline_after_ms(host.mono_ns(c), WITHIN_MS))
     let Ok(take tool) = conn.receive_until(f.paused, until) else {
         let _ = task.cancel_join(take slow)
-        close_openai(take f)
         return Error(17u64)
     }
+    // The slow session is already present while its tool waits and before the fast request.
+    let held_ids = session_ids(f)
     let fast = read_chat_answer(n, c, f.port, "fast", one_turn("Fast tab"))
     let _ = conn.send(tool, ())
-    let slow = task.join(take slow) ?=> |_| 18u64
-    close_openai(take f)
-    if fast?.content != "Finished" || slow?.content != "Finished" {
+    let slow = (task.join(take slow) ?=> |_| 18u64)?
+    let fast = fast?
+    if slow.first_delta != "Slo" || fast.first_delta != "Fas" {
         return Error(19u64)
+    }
+    if slow.content != "Slow tool finished" || fast.content != "Fast tab answered" {
+        return Error(26u64)
+    }
+    let ids = session_ids(f)
+    if list.len(held_ids) != 1u64 || list.len(ids) != 2u64 || !list.contains(ids, held_ids[0u64]) {
+        return Error(29u64)
+    }
+    let slow_id = held_ids[0u64]
+    let fast_id = if ids[0u64] == slow_id {
+        ids[1u64]
+    } else {
+        ids[0u64]
+    }
+    let slow_rows = chat_history(n, c, f.port, slow_id)?
+    let fast_rows = chat_history(n, c, f.port, fast_id)?
+    if slow_rows != [("user", "Slow tool"), ("assistant", ""), ("assistant", "Slow tool finished")]
+        || fast_rows != [("user", "Fast tab"), ("assistant", "Fast tab answered")] {
+        return Error(30u64)
     }
     Ok(())
 }
