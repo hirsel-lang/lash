@@ -126,7 +126,7 @@ pub fn copy_front(f: Front) -> Front {
     )
 }
 
-fn window_entry() -> runner.client.ViewEntry[lash.Window, ()] {
+pub fn window_entry() -> runner.client.ViewEntry[lash.Window, ()] {
     let codec: std.codec.Codec[lash.View] = std.codec.of()
     runner.client.query_as_entry(code.describe(lash.window), result.unwrap(lash.window_slots()))
 }
@@ -302,7 +302,7 @@ fn call_place[A: codec, R: codec](
 }
 
 // ---- the stream ----
-fn busy(status: String) -> bool {
+pub fn busy(status: String) -> bool {
     status == "thinking" || status == "summarizing" || status == "calling tools"
 }
 
@@ -422,7 +422,7 @@ fn beat(mut w: WriteHalf, f: Front) -> bool waits {
     send_out(mut w, f, std.sse.into_bytes(take buffer))
 }
 
-fn event_of[V: codec](s: V, name: Option[String]) -> Option[Bytes] {
+pub fn event_of[V: codec](s: V, name: Option[String]) -> Option[Bytes] {
     let Ok(
         format,
     ) = (std.json.interop(IgnoreUnknown) : Result[std.json.Format[V], std.json.TypedError]) else {
@@ -441,7 +441,7 @@ fn event_of[V: codec](s: V, name: Option[String]) -> Option[Bytes] {
 }
 
 // The status Cover has exactly one row while the caller may read the session.
-fn visible_status(image: runner.client.Seen[()]) -> Option[String] {
+pub fn visible_status(image: runner.client.Seen[()]) -> Option[String] {
     let codec: std.codec.Codec[lash.View] = std.codec.of()
     for r in image.rows {
         if let Some(raw) = view r.value {
@@ -487,7 +487,7 @@ fn send_rows(
 }
 
 // A query row's key carries the table's prefix before the u64 key.
-fn position(r: runner.Row) -> Option[u64] {
+pub fn position(r: runner.Row) -> Option[u64] {
     let width = list.len(r.key)
     if width < 8u64 {
         return None

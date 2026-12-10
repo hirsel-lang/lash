@@ -119,6 +119,20 @@ pkg_v1.Lock(
             ),
             edges: ["hirsel.ai/lash@1", "local/notes@1", "platform@1", "runner@1", "std@1", "store@1"],
         )),
+        ("local/lash_hub@1", LockRow(
+            kind: Member(
+                version: "1.0.0",
+                dir: "lash_hub",
+            ),
+            edges: ["hirsel.ai/lash@1", "local/lash_session@1", "local/notes@1", "runner@1", "std@1", "store@1"],
+        )),
+        ("local/lash_session@1", LockRow(
+            kind: Member(
+                version: "1.0.0",
+                dir: "lash_session",
+            ),
+            edges: ["hirsel.ai/lash@1", "local/notes@1", "runner@1", "std@1", "store@1"],
+        )),
         ("local/lash_ts_gateway@1", LockRow(
             kind: Member(
                 version: "1.0.0",

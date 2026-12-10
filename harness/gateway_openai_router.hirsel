@@ -1,6 +1,6 @@
 // The Store owner only holds a chat's turn while its connection is open.
 // Other chats can still read and commit their bindings.
-type TurnHash: codec + send {
+pub type TurnHash: codec + send {
     user: Bytes,
     assistant: Bytes,
 }

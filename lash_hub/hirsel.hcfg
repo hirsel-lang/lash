@@ -1,0 +1,17 @@
+pkg_v1.Package(
+    name: "local/lash_hub",
+    version: "1.0.0",
+    min_hirsel: "0.5.0",
+    charge: ChargeV1,
+    sources: [("main.hirsel", "main"), ("router.hirsel", "main"), ("chat.hirsel", "main"), ("native.hirsel", "main")],
+    dependencies: [
+        ("session", Path(package: "local/lash_session", major: 1, path: "../lash_session", authority: [Dir, Net, Clock, Random, Telemetry, Tasks, Stdout, Secret, Cred, Stderr, Args, Seed])),
+        ("notes", Path(package: "local/notes", major: 1, path: "../notes", authority: [Dir, Net, Clock, Random, Telemetry, Tasks, Stdout, Secret, Cred, Stderr, Args])),
+        ("lash", Path(package: "hirsel.ai/lash", major: 1, path: "../harness", authority: [Dir, Net, Clock, Random, Telemetry, Tasks, Stdout, Secret, Cred, Places, Seed])),
+        ("std", Toolchain(package: "std", major: 1, authority: [])),
+        ("store", Toolchain(package: "store", major: 1, authority: [])),
+        ("runner", Toolchain(package: "runner", major: 1, authority: [])),
+    ],
+    build: Some(Build(root_limit: Some(1073741824))),
+    place: Some(Place(n_place: Some(1048576))),
+)

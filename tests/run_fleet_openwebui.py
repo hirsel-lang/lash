@@ -1,0 +1,198 @@
+#!/usr/bin/env python3
+"""Build and exercise both real Places on an isolated local Fleet with a scripted model."""
+
+import argparse
+from contextlib import ExitStack
+import json
+import os
+from pathlib import Path
+import secrets
+import signal
+import socket
+import subprocess
+import tempfile
+import time
+
+from fleet_openwebui import Fleet, LAWS, require, run_laws
+
+
+ROOT = Path(__file__).resolve().parents[1]
+OPERATOR_WAIT = 300
+
+
+def addresses():
+    with ExitStack() as stack:
+        sockets = [stack.enter_context(socket.socket()) for _ in range(2)]
+        for sock in sockets:
+            sock.bind(("127.0.0.1", 0))
+        return [f"127.0.0.1:{sock.getsockname()[1]}" for sock in sockets]
+
+
+class LocalFleet:
+    def __init__(self, work, args, runtime=None):
+        self.work = work
+        self.hirsel = args.hirsel
+        self.backend = args.backend
+        self.control, self.http = addresses()
+        runtime = work if runtime is None else runtime
+        self.state = runtime / "host"
+        self.process = None
+        self.state.mkdir(mode=0o700)
+        self.env = dict(os.environ, HIRSEL=args.hirsel, XDG_CONFIG_HOME=str(runtime / "config"))
+        self.credentials = {
+            "LASH_GATEWAY_TOKEN": secrets.token_hex(32),
+            "LASH_OPENWEBUI_JWT_SECRET": secrets.token_hex(32),
+        }
+        for key in (*self.credentials, "OPENROUTER_API_KEY"):
+            self.env.pop(key, None)
+
+    def command(self, *args, data=None, codes=(0,), timeout=30, receipt=None):
+        run = subprocess.run([self.hirsel, *map(str, args)], env=self.env, cwd=ROOT,
+                             input=data, capture_output=True, timeout=timeout, check=False)
+        if receipt is not None:
+            receipt.write_text(self.redact(run.stdout.decode(errors="replace")))
+        if run.returncode not in codes:
+            detail = self.redact((run.stdout + run.stderr).decode(errors="replace"))
+            raise RuntimeError(f"hirsel {' '.join(map(str, args[:2]))} exited {run.returncode}\n{detail}")
+        return run.stdout
+
+    def receipt(self, name, *args, data=None, codes=(0,)):
+        raw = self.command(*args, "--json", data=data, codes=codes, timeout=OPERATOR_WAIT + 10,
+                           receipt=self.work / f"{name}.json")
+        return json.loads(raw)
+
+    def redact(self, text):
+        for secret in self.credentials.values():
+            text = text.replace(secret, "[redacted]")
+        return text
+
+    def build(self):
+        print(f"Building scripted Fleet recipes on {self.backend}", flush=True)
+        subprocess.run([ROOT / "deployment/build-stack.sh", self.work / "image", self.backend],
+                       env=self.env, cwd=ROOT, timeout=600, check=True)
+
+    def seal(self):
+        recipient = self.command("secret", "recovery-public", data=secrets.token_bytes(32)).decode().strip()
+        self.command("secret", "init", "--state", self.state, "--recovery-recipient", recipient)
+        for name, value in (
+            ("lash_api_key", "local-scripted-fixture-no-provider"),
+            ("lash_gateway_token", self.credentials["LASH_GATEWAY_TOKEN"]),
+            ("lash_jwt", self.credentials["LASH_OPENWEBUI_JWT_SECRET"]),
+        ):
+            self.command("secret", "set", name, "--state", self.state, data=value.encode())
+
+    def start(self):
+        with (self.work / "launcher.log").open("ab") as log:
+            self.process = subprocess.Popen([
+                self.hirsel, "dev", "launcher", "--control", str(self.state / "launcher.sock"),
+                "--state", str(self.state), "--operator-listen", str(self.state / "operator.sock"),
+                "--set", f"host.control_listen={self.control}",
+            ], cwd=ROOT, env=self.env, stdin=subprocess.DEVNULL, stdout=log, stderr=log)
+        self.command("host", "ready", "--state", self.state, timeout=60)
+        self.command("login", self.state, "--local")
+
+    def stop(self):
+        proc = self.process
+        if proc is None or proc.poll() is not None:
+            return
+        for stop_signal, timeout in [(signal.SIGTERM, 15), (signal.SIGKILL, 5)]:
+            comm = subprocess.run(["ps", "-o", "comm=", "-p", str(proc.pid)],
+                                  capture_output=True, text=True, check=False).stdout.strip()
+            if proc.poll() is not None:
+                return
+            require(comm == "hirsel", f"owned launcher PID {proc.pid} now belongs to {comm!r}")
+            proc.send_signal(stop_signal)
+            try:
+                proc.wait(timeout=timeout)
+                return
+            except subprocess.TimeoutExpired:
+                continue
+        raise RuntimeError("could not reap the owned fixture launcher")
+
+    def deploy(self):
+        print("Deploying the scripted Hub and process-isolated session class", flush=True)
+        wait = f"--wait={OPERATOR_WAIT}s"
+        plan = self.receipt(
+            "stack-plan", "deploy", self.work / "image/stack.hcfg", "--code-store", self.work / "image/code",
+            "--set", f"deploy.listen.lash-hub={self.http}",
+            "--set", 'deploy.arguments.lash-hub=["--model","scripted"]',
+            "--plan", wait,
+        )
+        root, = plan["result"]["roots"]
+        require(root["group"] == "lash-hub", "scripted Stack plan targets a different root")
+        operation = root["operation"]
+        for stage in ("creation", "admission"):
+            observed = self.receipt(f"{stage}-plan", "op", "get", operation, wait, codes=(0, 75))
+            facts = observed["result"]
+            require(facts["facts"]["stage"] == stage, f"expected the {stage} plan")
+            digest = json.dumps(facts["plan_digest"])
+            decision = f"host_v1.Decision(plan_digest: {digest}, verdict: Approve, entries: [])"
+            approved = self.receipt(f"{stage}-approval", "op", "decide", operation,
+                                    "--decision", "-", wait, data=decision.encode(), codes=(0, 75))
+        if approved["result"]["phase"] != "installed":
+            approved = self.receipt("installation", "op", "get", operation, wait, codes=(0, 75))
+        require(approved["result"]["phase"] == "installed", "scripted Hub approval lacked an installed receipt")
+
+    def ready(self, fleet):
+        deadline = time.monotonic() + 30
+        while time.monotonic() < deadline:
+            require(self.process.poll() is None, "owned fixture launcher exited before Hub readiness")
+            try:
+                with fleet.http("GET", "/health") as response:
+                    if response.status == 200 and json.load(response).get("status") == "ok":
+                        fleet.operator("status", "--group", "lash-hub", "--ready")
+                        return
+            except (OSError, AssertionError, ValueError):
+                pass
+            time.sleep(0.1)
+        raise RuntimeError("scripted Hub did not serve /health and report ready")
+
+    def run(self, args):
+        self.build()
+        self.seal()
+        self.start()
+        self.deploy()
+
+        def restart():
+            self.stop()
+            self.start()
+            self.ready(fleet)
+
+        fleet_args = argparse.Namespace(url=f"http://{self.http}", context="local", hub="lash-hub", hirsel=self.hirsel)
+        fleet = Fleet(fleet_args, env={**self.env, **self.credentials}, restart=restart)
+        self.ready(fleet)
+        return run_laws(fleet, args.law or LAWS)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--backend", required=True, choices=("cranelift", "llvm"))
+    parser.add_argument("--hirsel", default=os.environ.get("HIRSEL", "hirsel"))
+    parser.add_argument("--work-dir", type=Path, help="retain logs and receipts in a new directory")
+    parser.add_argument("--runtime-dir", type=Path, help="new host and operator state directory with trusted ancestors")
+    parser.add_argument("--law", action="append", choices=tuple(LAWS), help="run a selected law (repeatable)")
+    args = parser.parse_args()
+    with ExitStack() as stack:
+        if args.work_dir is None:
+            work = Path(stack.enter_context(tempfile.TemporaryDirectory(prefix="lash-fleet-")))
+        else:
+            work = args.work_dir.resolve()
+            work.mkdir(mode=0o700)
+        runtime = args.runtime_dir.resolve() if args.runtime_dir else work
+        if runtime != work:
+            runtime.mkdir(mode=0o700)
+        local = LocalFleet(work, args, runtime)
+        try:
+            return local.run(args)
+        except (RuntimeError, AssertionError, KeyError, ValueError, OSError, subprocess.SubprocessError) as error:
+            print(f"FAIL scripted Fleet setup on {args.backend}: {error}", flush=True)
+            log = work / "launcher.log"
+            if log.exists():
+                print(local.redact(log.read_text(errors="replace"))[-6000:], flush=True)
+            return 1
+        finally:
+            local.stop()
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

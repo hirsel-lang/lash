@@ -1,0 +1,131 @@
+type NativeStatus: codec {
+    status: String,
+}
+
+fn native_route(
+    req: std.http.Request,
+    _r: Region,
+    mut _out: std.http.Responder,
+    state: runner.HttpConnection[Bytes, Tables, App],
+) -> Result[std.http.Outcome, std.http.HandlerError] waits {
+    let app = runner.http_app(state)
+    let (principal, credential) = match authenticate(req, app) {
+        Ok(take pair) => take pair,
+        Error(status) => return error(status),
+    }
+    let mut tenant: Bytes = list.new()
+    if let Error(_) = runner.caller_key(principal, mut tenant) {
+        return error(503u16)
+    }
+    let children = match lash.list_class_sessions(app.sessions, tenant, None, 256u32) {
+        Ok(take children) => take children,
+        Error(_) => return error(503u16),
+    }
+    let Some(id) = std.http.capture(req, "session") else {
+        let mut ids: List[String] = list.new()
+        for child in children {
+            list.push(mut ids, string.from(places.key_text(child.reach.place)))
+        }
+        return json(200u16, take ids)
+    }
+    for child in children {
+        if places.key_text(child.reach.place) == id {
+            let path = std.http.segments(req)
+            if path[2u64] == "tree" {
+                let key = std.http.copy_bytes(string.as_bytes(id))
+                let (
+                    to,
+                    from,
+                ): (
+                    Sender[Result[List[ForkEdge], u16]],
+                    Receiver[Result[List[ForkEdge], u16]],
+                ) = channel.new(1u64)
+                if let Error(_) = channel.send(app.router, Store(Tree(take key, take to))) {
+                    return error(503u16)
+                }
+                return match channel.receive(from) {
+                    Ok(Ok(take tree)) => json(200u16, take tree),
+                    Ok(Error(status)) => error(status),
+                    Error(_) => error(503u16),
+                }
+            }
+            let mut c = match wire(app, child.reach, lash.gateway.bearer_token(credential)) {
+                Ok(take c) => take c,
+                Error(status) => return error(status),
+            }
+            let reply = native_read(app, req, path[2u64], mut c)
+            runner.client.close(take c)
+            return take reply
+        }
+    }
+    error(404u16)
+}
+
+fn native_read(
+    app: App,
+    req: std.http.Request,
+    path: String,
+    mut c: runner.client.Client,
+) -> Result[std.http.Outcome, std.http.HandlerError] waits {
+    let status = runner.client.fence(
+        mut c,
+        lash.gateway_http.window_entry(),
+        Status,
+        app.tasks,
+        WITHIN_MS,
+    )
+    let Ok(take status) = take status else {
+        return error(503u16)
+    }
+    let Some(text) = lash.gateway_http.visible_status(status) else {
+        return error(401u16)
+    }
+    if path == "status" {
+        return json(200u16, NativeStatus(status: take text))
+    }
+    if path == "waits" {
+        return match pending_waits(app, mut c) {
+            Ok(take waits) => json(200u16, take waits),
+            Error(status) => error(status),
+        }
+    }
+    let before = order.max(1u64, query_uint(req, "before", 64u64))
+    let lines = order.min(256u64, query_uint(req, "lines", 64u64))
+    let from = lash.page_from(before, lines)
+    let cover = runner.client.fence(
+        mut c,
+        lash.gateway_http.window_entry(),
+        Page(before, before - from),
+        app.tasks,
+        WITHIN_MS,
+    )
+    let Ok(take cover) = take cover else {
+        return error(503u16)
+    }
+    let codec: std.codec.Codec[lash.View] = std.codec.of()
+    let mut rows: List[lash.gateway_http.Shown] = list.new()
+    for r in cover.rows {
+        let Some(raw) = view r.value else {
+            continue
+        }
+        let Some(at) = lash.gateway_http.position(r) else {
+            continue
+        }
+        let Ok(take entry) = std.codec.decode(codec, raw) else {
+            return error(503u16)
+        }
+        list.push(mut rows, lash.gateway_http.Shown(at, line: lash.native_line(take entry)))
+    }
+    json(200u16, lash.gateway_http.Page(from, rows: take rows))
+}
+
+fn query_uint(req: std.http.Request, name: String, fallback: u64) -> u64 {
+    let mut raw = string.new()
+    if let Ok(true) = std.http.query_param(req, mut raw, name) {
+        let parsed: Result[u64, core.ParseError] = int.parse(raw)
+        if let Ok(n) = parsed {
+            return n
+        }
+    }
+    fallback
+}

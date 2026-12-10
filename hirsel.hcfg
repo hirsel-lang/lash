@@ -1,3 +1,3 @@
 pkg_v1.Workspace(
-    members: ["harness", "harness/serve", "harness/ts-client/gateway", "notes"],
+    members: ["harness", "harness/serve", "harness/ts-client/gateway", "notes", "lash_session", "lash_hub"],
 )

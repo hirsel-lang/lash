@@ -28,6 +28,22 @@ type OpenAiCaller {
 
 fn openai_caller(f: Front, a: OpenAi, req: Request) -> Result[OpenAiCaller, u16] waits {
     let auth = field(req, "authorization") ?=> |_| 401u16
+    let signed = match field(req, "x-openwebui-user-jwt") {
+        Some(s) => Some(clone(s)),
+        None => None,
+    }
+    let (take principal, take credential) = verified_openai(f.clock, a.token, a.jwt, auth, signed)?
+    let identity = bind_identity(f, take credential) ?=> |_| 503u16
+    Ok(OpenAiCaller(identity: take identity, principal: take principal))
+}
+
+pub fn verified_openai(
+    clock: Clock,
+    token_key: Secret,
+    jwt_key: Secret,
+    auth: Bytes,
+    signed_user: Option[Bytes],
+) -> Result[(store.Caller, Bytes), u16] waits {
     if list.len(auth) <= 7u64 || !std.http1.equal_ascii(list.slice(auth, 0u64, 7u64), b"Bearer ") {
         return Error(401u16)
     }
@@ -38,18 +54,18 @@ fn openai_caller(f: Front, a: OpenAi, req: Request) -> Result[OpenAiCaller, u16]
     for i in 0u64 .. 32u64 {
         list.push(mut proof, tag[i])
     }
-    let Ok(true) = secret.verify_hmac_sha256(a.token, challenge, proof) else {
+    let Ok(true) = secret.verify_hmac_sha256(token_key, challenge, proof) else {
         return Error(401u16)
     }
     let mut subject = string.from("bearer/")
     let mut principal = store.Caller(issuer: 2u8, subject: hash_bytes(token))
-    if let Some(signed) = field(req, "x-openwebui-user-jwt") {
+    if let Some(signed) = signed_user {
         let jwt = string.view_utf8(signed) ?=> |_| 401u16
         let mut keys: List[std.jwt.HmacKey] = list.new()
-        list.push(mut keys, std.jwt.hmac_key(secret.share(a.jwt)))
+        list.push(mut keys, std.jwt.hmac_key(secret.share(jwt_key)))
         let rules = std.jwt.Rules(
             allow: std.jwt.Allow(first: Hs256, rest: list.new()),
-            now_secs: host.wall_ms(f.clock) / 1000u64,
+            now_secs: host.wall_ms(clock) / 1000u64,
             leeway_secs: 5u64,
             require_exp: true,
             iss: Some("open-webui"),
@@ -67,16 +83,15 @@ fn openai_caller(f: Front, a: OpenAi, req: Request) -> Result[OpenAiCaller, u16]
         subject = "open-webui/\(sub)"
     }
     // A native WIRE credential must be secret even when the JWT subject is public.
-    let digest = secret.hmac_sha256(a.token, string.as_bytes(subject)) ?=> |_| 503u16
+    let digest = secret.hmac_sha256(token_key, string.as_bytes(subject)) ?=> |_| 503u16
     let mut credential: Bytes = list.with_capacity(16u64)
     for i in 0u64 .. 16u64 {
         list.push(mut credential, digest[i])
     }
-    let identity = bind_identity(f, take credential) ?=> |_| 503u16
-    Ok(OpenAiCaller(identity: take identity, principal: take principal))
+    Ok((take principal, take credential))
 }
 
-type ChatRequest {
+pub type ChatRequest: codec + send {
     model: String,
     system: String,
     first: Bytes,
@@ -87,7 +102,7 @@ type ChatRequest {
     no_tools: bool,
 }
 
-fn hash_bytes(raw: Bytes) -> Bytes {
+pub fn hash_bytes(raw: Bytes) -> Bytes {
     let mut hash = std.sha256.start()
     std.sha256.add(mut hash, raw, 0u64, list.len(raw))
     let digest = std.sha256.finish(hash)
@@ -98,7 +113,7 @@ fn hash_bytes(raw: Bytes) -> Bytes {
     take out
 }
 
-fn hash_text(text: String) -> Bytes {
+pub fn hash_text(text: String) -> Bytes {
     hash_bytes(string.as_bytes(text))
 }
 
@@ -153,8 +168,8 @@ fn join_text(mut out: String, text: String) {
     string.push(mut out, text)
 }
 
-fn chat_body(req: Request) -> Result[ChatRequest, u16] {
-    let raw = string.view_utf8(body(req)) ?=> |_| 400u16
+pub fn parse_chat(payload: Bytes) -> Result[ChatRequest, u16] {
+    let raw = string.view_utf8(payload) ?=> |_| 400u16
     region r {
         let doc = std.json.parse(r, raw) ?=> |_| 400u16
         let model_name = text_field(doc, "model") ?=> |_| 400u16
@@ -236,11 +251,11 @@ type OpenAiError: codec {
     code: String,
 }
 
-type ErrorReply: codec {
+pub type ErrorReply: codec {
     error: OpenAiError
 }
 
-fn error_reply(status: u16) -> ErrorReply {
+pub fn error_reply(status: u16) -> ErrorReply {
     let (message, kind, code) = match status {
         400u16 => ("Invalid chat completion request.", "invalid_request_error", "invalid_request"),
         401u16 => ("Invalid gateway credentials.", "authentication_error", "invalid_api_key"),
@@ -276,19 +291,19 @@ type Health: codec {
     sessions_active: u64
 }
 
-type ModelCard: codec {
+pub type ModelCard: codec {
     id: String,
     object: String,
     created: u64,
     owned_by: String
 }
 
-type Models: codec {
+pub type Models: codec {
     object: String,
     data: List[ModelCard]
 }
 
-fn models(agent: String) -> Models {
+pub fn models(agent: String) -> Models {
     let mut data: List[ModelCard] = list.new()
     list.push(
         mut data,
@@ -301,7 +316,7 @@ fn models(agent: String) -> Models {
     Models(object: "list", data: take data)
 }
 
-fn known_model(agent: String, requested: String) -> bool {
+pub fn known_model(agent: String, requested: String) -> bool {
     if requested == agent || requested == "lash/\(agent)" {
         return true
     }
@@ -357,7 +372,7 @@ fn openai_route(
     if method != b"POST" {
         return json_reply(mut w, f, 405u16, error_reply(405u16))
     }
-    let chat = match chat_body(req) {
+    let chat = match parse_chat(body(req)) {
         Ok(take parsed) => take parsed,
         Error(status) => return json_reply(mut w, f, status, error_reply(status)),
     }
@@ -389,7 +404,7 @@ fn openai_route(
     }
 }
 
-fn starts_task(text: String) -> bool {
+pub fn starts_task(text: String) -> bool {
     let raw = string.as_bytes(text)
     let prefix = b"### Task:"
     list.len(raw) >= list.len(prefix) && list.slice(raw, 0u64, list.len(prefix)) == prefix
@@ -408,7 +423,7 @@ fn watch_peer(take job: (ReadHalf, Sender[()])) -> () waits {
     let _ = channel.try_send(closed, ())
 }
 
-fn chat_key(caller: store.Caller, id: Option[View[Bytes]], chat: ChatRequest) -> Bytes {
+pub fn chat_key(caller: store.Caller, id: Option[View[Bytes]], chat: ChatRequest) -> Bytes {
     let mut raw: Bytes = list.new()
     result.unwrap(runner.caller_key(caller, mut raw))
     if let Some(id) = id {
@@ -422,7 +437,7 @@ fn chat_key(caller: store.Caller, id: Option[View[Bytes]], chat: ChatRequest) ->
     hash_bytes(raw)
 }
 
-fn hex_bytes(raw: Bytes) -> String {
+pub fn hex_bytes(raw: Bytes) -> String {
     let mut text = string.new()
     std.hex.encode(mut text, raw)
     take text
@@ -459,7 +474,7 @@ fn route_branch(
     }
 }
 
-type OpenAiTurn {
+pub type OpenAiTurn: send {
     id: String,
     created: u64,
     text: String,
@@ -473,11 +488,11 @@ type OpenAiTurn {
     preview: Option[(preview.Key, u64)],
 }
 
-fn new_turn(f: Front, from: u64) -> OpenAiTurn waits {
-    let id = hex_bytes(lash.gateway.local_credential(f.random))
+pub fn new_turn(clock: Clock, random: Random, from: u64) -> OpenAiTurn waits {
+    let id = hex_bytes(lash.gateway.local_credential(random))
     OpenAiTurn(
         id: "chatcmpl-\(id)",
-        created: host.wall_ms(f.clock) / 1000u64,
+        created: host.wall_ms(clock) / 1000u64,
         text: string.new(),
         status: "",
         finish_reason: "stop",
@@ -515,7 +530,7 @@ fn auxiliary_chat(
         clone(who.caller),
     )
         ?=> |take why| turned(why)
-    let mut turn = new_turn(f, 1u64)
+    let mut turn = new_turn(f.clock, f.random, 1u64)
     let ran = run_completion(
         d,
         f,
@@ -560,7 +575,7 @@ fn run_chat(
         Some(id) => hex_bytes(hash_bytes(id)),
         None => hex_bytes(prompt_hash),
     }
-    let mut turn = new_turn(f, from)
+    let mut turn = new_turn(f.clock, f.random, from)
     let ran = run_completion(
         d,
         f,
@@ -773,15 +788,15 @@ type ChunkChoice: codec {
     finish_reason: Option[String],
 }
 
-type PromptDetails: codec {
+type PromptDetails: codec + send {
     cached_tokens: u64
 }
 
-type CompletionDetails: codec {
+type CompletionDetails: codec + send {
     reasoning_tokens: u64
 }
 
-type WireUsage: codec {
+type WireUsage: codec + send {
     prompt_tokens: u64,
     completion_tokens: u64,
     total_tokens: u64,
@@ -798,18 +813,18 @@ type Chunk: codec {
     usage: Option[WireUsage],
 }
 
-type WireMessage: codec {
+type WireMessage: codec + send {
     role: String,
     content: String
 }
 
-type ChatChoice: codec {
+type ChatChoice: codec + send {
     index: u64,
     message: WireMessage,
     finish_reason: String
 }
 
-type Completion: codec {
+pub type Completion: codec + send {
     id: String,
     object: String,
     created: u64,
@@ -836,11 +851,23 @@ fn chunk(
     take choice: Option[ChunkChoice],
     take usage: Option[WireUsage],
 ) -> bool waits {
+    match chunk_event(request, turn, take choice, take usage) {
+        Some(take event) => send_out(mut w, f, take event),
+        None => false,
+    }
+}
+
+fn chunk_event(
+    request: ChatRequest,
+    turn: OpenAiTurn,
+    take choice: Option[ChunkChoice],
+    take usage: Option[WireUsage],
+) -> Option[Bytes] {
     let mut choices: List[ChunkChoice] = list.new()
     if let Some(take choice) = take choice {
         list.push(mut choices, take choice)
     }
-    let event = event_of(
+    event_of(
         Chunk(
             id: clone(turn.id),
             object: "chat.completion.chunk",
@@ -851,10 +878,55 @@ fn chunk(
         ),
         None,
     )
-    if let Some(take event) = take event {
-        return send_out(mut w, f, take event)
+}
+
+pub fn role_event(chat: ChatRequest, turn: OpenAiTurn) -> Option[Bytes] {
+    chunk_event(
+        chat,
+        turn,
+        Some(ChunkChoice(
+            index: 0u64,
+            delta: Delta(role: Some("assistant"), content: None, reasoning_content: None),
+            finish_reason: None,
+        )),
+        None,
+    )
+}
+
+pub fn finish_event(chat: ChatRequest, turn: OpenAiTurn) -> Option[Bytes] {
+    chunk_event(
+        chat,
+        turn,
+        Some(ChunkChoice(
+            index: 0u64,
+            delta: Delta(role: None, content: None, reasoning_content: None),
+            finish_reason: Some("stop"),
+        )),
+        None,
+    )
+}
+
+pub fn usage_event(chat: ChatRequest, turn: OpenAiTurn) -> Option[Bytes] {
+    chunk_event(chat, turn, None, Some(api_usage(turn.usage)))
+}
+
+pub fn text_event(
+    chat: ChatRequest,
+    turn: OpenAiTurn,
+    text: String,
+    activity: bool,
+) -> Option[Bytes] {
+    let delta = if activity {
+        Delta(role: None, content: None, reasoning_content: Some("\(text)\n"))
+    } else {
+        Delta(role: None, content: Some(clone(text)), reasoning_content: None)
     }
-    false
+    chunk_event(
+        chat,
+        turn,
+        Some(ChunkChoice(index: 0u64, delta: take delta, finish_reason: None)),
+        None,
+    )
 }
 
 fn reasoning(
@@ -912,6 +984,22 @@ fn collect_rows(
     mut turn: OpenAiTurn,
     mut w: WriteHalf,
 ) -> bool waits {
+    fold_rows(
+        image,
+        chat,
+        mut turn,
+        scoped fn(take event: Bytes) -> bool waits {
+            send_out(mut w, f, take event)
+        },
+    )
+}
+
+pub fn fold_rows(
+    image: runner.client.Seen[()],
+    chat: ChatRequest,
+    mut turn: OpenAiTurn,
+    emit: scoped fn(take Bytes) -> bool waits,
+) -> bool waits {
     let codec: std.codec.Codec[lash.View] = std.codec.of()
     for row in image.rows {
         let Some(at) = position(row) else {
@@ -950,12 +1038,11 @@ fn collect_rows(
                     }
                 }
                 if sent <= string.byte_len(text)
-                    && !answer_text(
-                        mut w,
-                        f,
+                    && !fold_text(
                         chat,
                         mut turn,
                         string.slice(text, sent, string.byte_len(text)),
+                        emit,
                     ) {
                     return false
                 }
@@ -973,13 +1060,13 @@ fn collect_rows(
                 turn.usage.reasoning = int.saturating_add(turn.usage.reasoning, usage.reasoning)
                 turn.calls = clone(calls)
                 for call in calls {
-                    if !reasoning(mut w, f, chat, turn, "Calling \(call.name) \(call.args)") {
+                    if !fold_activity(chat, turn, "Calling \(call.name) \(call.args)", emit) {
                         return false
                     }
                 }
             },
             Line("assistant", text) => {
-                if !answer_text(mut w, f, chat, mut turn, text) {
+                if !fold_text(chat, mut turn, text, emit) {
                     return false
                 }
             },
@@ -989,7 +1076,7 @@ fn collect_rows(
                 } else {
                     ""
                 }
-                if !reasoning(mut w, f, chat, turn, "\(name)\(marker): \(summary)") {
+                if !fold_activity(chat, turn, "\(name)\(marker): \(summary)", emit) {
                     return false
                 }
             },
@@ -1010,6 +1097,24 @@ fn observe_draft(
     let Some(draft) = preview.read(obs) else {
         return true
     }
+    fold_draft(
+        draft,
+        run,
+        chat,
+        mut turn,
+        scoped fn(take event: Bytes) -> bool waits {
+            send_out(mut w, f, take event)
+        },
+    )
+}
+
+pub fn fold_draft(
+    draft: preview.Draft,
+    run: u64,
+    chat: ChatRequest,
+    mut turn: OpenAiTurn,
+    emit: scoped fn(take Bytes) -> bool waits,
+) -> bool waits {
     if draft.key.run != run || draft.key.entry + 1u64 <= turn.rows_at {
         return true
     }
@@ -1024,7 +1129,7 @@ fn observe_draft(
     if draft.key.tool != None {
         if sent == 0u64 {
             turn.preview = Some((clone(draft.key), 1u64))
-            return reasoning(mut w, f, chat, turn, "Running tool")
+            return fold_activity(chat, turn, "Running tool", emit)
         }
         return true
     }
@@ -1032,17 +1137,50 @@ fn observe_draft(
     if sent >= end || sent < draft.offset {
         return true
     }
-    if !answer_text(
-        mut w,
-        f,
+    if !fold_text(
         chat,
         mut turn,
         string.slice(draft.text, sent - draft.offset, string.byte_len(draft.text)),
+        emit,
     ) {
         return false
     }
     turn.preview = Some((clone(draft.key), end))
     true
+}
+
+pub fn fold_activity(
+    chat: ChatRequest,
+    turn: OpenAiTurn,
+    text: String,
+    emit: scoped fn(take Bytes) -> bool waits,
+) -> bool waits {
+    if !chat.stream {
+        return true
+    }
+    if let Some(take event) = text_event(chat, turn, text, true) {
+        return emit(take event)
+    }
+    false
+}
+
+pub fn fold_text(
+    chat: ChatRequest,
+    mut turn: OpenAiTurn,
+    text: String,
+    emit: scoped fn(take Bytes) -> bool waits,
+) -> bool waits {
+    if string.byte_len(text) == 0u64 {
+        return true
+    }
+    string.push(mut turn.text, text)
+    if !chat.stream {
+        return true
+    }
+    if let Some(take event) = text_event(chat, turn, text, false) {
+        return emit(take event)
+    }
+    false
 }
 
 fn approval_message(
@@ -1052,6 +1190,14 @@ fn approval_message(
     calls: List[lash.CallEvent],
 ) -> Result[Option[String], u16] waits {
     let waiting = waits_page(mut c, f)?
+    Ok(approval_text(waiting, run, calls))
+}
+
+pub fn approval_text(
+    waiting: List[lash.PendingWait],
+    run: u64,
+    calls: List[lash.CallEvent],
+) -> Option[String] {
     let mut text = string.new()
     for wait in waiting {
         if wait.run == run {
@@ -1066,10 +1212,10 @@ fn approval_message(
         }
     }
     if string.byte_len(text) == 0u64 {
-        return Ok(None)
+        return None
     }
     join_text(mut text, "Reply \"/approve\" or \"/deny\", or settle in the Lash UI.")
-    Ok(Some(take text))
+    Some(take text)
 }
 
 fn openai_sse_head(mut w: WriteHalf, f: Front) -> bool waits {
@@ -1220,6 +1366,11 @@ fn complete_response(
         return Ok(())
     }
     result?
+    json_reply(mut w, f, 200u16, completion(chat, turn))
+    Ok(())
+}
+
+pub fn completion(chat: ChatRequest, turn: OpenAiTurn) -> Completion {
     let mut choices: List[ChatChoice] = list.new()
     list.push(
         mut choices,
@@ -1229,18 +1380,12 @@ fn complete_response(
             message: WireMessage(role: "assistant", content: clone(turn.text)),
         ),
     )
-    json_reply(
-        mut w,
-        f,
-        200u16,
-        Completion(
-            id: clone(turn.id),
-            object: "chat.completion",
-            created: turn.created,
-            model: clone(chat.model),
-            choices: take choices,
-            usage: api_usage(turn.usage),
-        ),
+    Completion(
+        id: clone(turn.id),
+        object: "chat.completion",
+        created: turn.created,
+        model: clone(chat.model),
+        choices: take choices,
+        usage: api_usage(turn.usage),
     )
-    Ok(())
 }

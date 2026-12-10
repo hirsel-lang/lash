@@ -72,13 +72,20 @@ fn waits_page(
     mut client: runner.client.Client,
     f: Front,
 ) -> Result[List[lash.PendingWait], u16] waits {
-    let codec: std.codec.Codec[lash.Wait] = std.codec.of()
-    let entry = runner.client.query_as_entry(
+    let image = read_cover(mut client, f, waits_entry(), ())?
+    let _ = checked_status(mut client, f)?
+    decode_waits(image)
+}
+
+pub fn waits_entry() -> runner.client.ViewEntry[(), ()] {
+    runner.client.query_as_entry(
         code.describe(lash.pending_waits),
         result.unwrap(lash.wait_slots()),
     )
-    let image = read_cover(mut client, f, entry, ())?
-    let _ = checked_status(mut client, f)?
+}
+
+pub fn decode_waits(image: runner.client.Seen[()]) -> Result[List[lash.PendingWait], u16] {
+    let codec: std.codec.Codec[lash.Wait] = std.codec.of()
     let mut waits: List[lash.PendingWait] = list.new()
     for row in image.rows {
         let Some(raw) = view row.value else {

@@ -1,0 +1,340 @@
+type Anchor: codec + send {
+    hash: lash.gateway_http.TurnHash,
+    message_id: Option[Bytes],
+    before: u64,
+    source: u64,
+    user_pos: u64,
+    end_pos: u64,
+}
+
+type Branch: codec + send {
+    key: Bytes,
+    reach: places.Reach,
+    anchors: List[Anchor],
+    origin: Option[ForkEdge],
+}
+
+type Chat: codec + send {
+    active: u64,
+    branches: List[Branch],
+}
+
+type ForkEdge: codec + send {
+    parent: String,
+    cut: u64,
+    child: String,
+}
+
+type StoreRequest: send =
+    Load(Bytes, Sender[Result[Option[Chat], u16]])
+    | Save(Bytes, Chat, Sender[Result[(), u16]])
+    | Tree(Bytes, Sender[Result[List[ForkEdge], u16]])
+
+type RouterRequest: send =
+    Queue(ChatJob)
+    | Store(StoreRequest)
+    | StoreReady(Sender[StoreRequest])
+    | Released(Bytes)
+    | StopRouter
+
+type Router {
+    to: Sender[RouterRequest],
+    task: Task[()],
+}
+
+fn start_router(clock: Clock, tasks: Tasks) -> Router {
+    let (to, from): (Sender[RouterRequest], Receiver[RouterRequest]) = channel.new(64u64)
+    let worker = task.spawn(tasks, bytes 218103808u64, (clock, tasks, take from), run_router)
+    Router(to: take to, task: take worker)
+}
+
+fn stop_router(take router: Router) -> () waits {
+    let Router(to: take to, task: take worker) = take router
+    let _ = channel.send(to, StopRouter)
+    let _ = task.join(take worker)
+}
+
+type Tables: shareable + send {
+    chats: store.Table[Bytes, Chat],
+    trees: store.Table[Bytes, Bytes],
+}
+
+fn declare_chats(mut d: store.Declare) -> Result[Tables, store.Error] {
+    let chats = store.declare_table(
+        mut d,
+        "openai.chats",
+        std.codec.key_bytes(),
+        (std.codec.of() : std.codec.Codec[Chat]),
+    )?
+    let trees = store.declare_table(
+        mut d,
+        "openai.trees",
+        std.codec.key_bytes(),
+        (std.codec.of() : std.codec.Codec[Bytes]),
+    )?
+    let chats = store.finish(mut d, take chats)?
+    Ok(Tables(chats: take chats, trees: store.finish(mut d, take trees)?))
+}
+
+type Active {
+    task: Task[()],
+    waiting: List[ChatJob],
+}
+
+fn run_router(take state: (Clock, Tasks, Receiver[RouterRequest])) -> () waits {
+    let (clock, tasks, take from) = take state
+    let mut endpoint: Option[Sender[StoreRequest]] = None
+    let mut active: Map[Bytes, Active] = map.new()
+    while let Ok(take request) = channel.receive(from) {
+        match take request {
+            Queue(take job) => {
+                let key = clone(job.key)
+                if let Some(take held) = map.remove(mut active, key) {
+                    let mut held = take held
+                    list.push(mut held.waiting, take job)
+                    map.insert(mut active, take key, take held)
+                } else if let Some(take running) = start_chat(tasks, clock, endpoint, take job) {
+                    map.insert(
+                        mut active,
+                        take key,
+                        Active(task: take running, waiting: list.new()),
+                    )
+                }
+            },
+            Store(take request) => dispatch_store(endpoint, take request),
+            StoreReady(take store) => {
+                endpoint = Some(take store)
+            },
+            Released(take key) => {
+                if let Some(take held) = map.remove(mut active, key) {
+                    let Active(task: take ended, waiting: take waiting) = take held
+                    let _ = task.join(take ended)
+                    let mut pending = take waiting
+                    while list.len(pending) > 0u64 {
+                        for i in 1u64 .. list.len(pending) {
+                            list.swap(mut pending, i - 1u64, i)
+                        }
+                        let job = option.unwrap(list.pop(mut pending))
+                        if let Some(take running) = start_chat(tasks, clock, endpoint, take job) {
+                            map.insert(
+                                mut active,
+                                take key,
+                                Active(task: take running, waiting: take pending),
+                            )
+                            break
+                        }
+                    }
+                }
+            },
+            StopRouter => break,
+        }
+    }
+}
+
+fn dispatch_store(endpoint: Option[Sender[StoreRequest]], take request: StoreRequest) waits {
+    let unsent = if let Some(to) = view endpoint {
+        match channel.send(to, take request) {
+            Ok(()) => return,
+            Error(Closed(take undelivered)) => take undelivered,
+        }
+    } else {
+        take request
+    }
+    match take unsent {
+        Load(_, take to) => {
+            let _ = channel.send(to, Error(503u16))
+        },
+        Save(_, _, take to) => {
+            let _ = channel.send(to, Error(503u16))
+        },
+        Tree(_, take to) => {
+            let _ = channel.send(to, Error(503u16))
+        },
+    }
+}
+
+fn start_chat(
+    tasks: Tasks,
+    clock: Clock,
+    endpoint: Option[Sender[StoreRequest]],
+    take job: ChatJob,
+) -> Option[Task[()]] waits {
+    let current = if job.auxiliary {
+        Ok(None)
+    } else {
+        let (
+            to,
+            from,
+        ): (
+            Sender[Result[Option[Chat], u16]],
+            Receiver[Result[Option[Chat], u16]],
+        ) = channel.new(1u64)
+        dispatch_store(endpoint, Load(clone(job.key), take to))
+        match channel.receive_until(from, At(clock, deadline(clock, WITHIN_MS))) {
+            Ok(take binding) => take binding,
+            Error(_) => Error(503u16),
+        }
+    }
+    match take current {
+        Ok(take stored) => {
+            match task.try_spawn(tasks, bytes 25165824u64, (take job, take stored), chat_worker) {
+                Ok(take running) => Some(take running),
+                Error((_, take rejected)) => {
+                    let _ = channel.send(rejected.0.to, Failed(503u16))
+                    None
+                },
+            }
+        },
+        Error(status) => {
+            let _ = channel.send(job.to, Failed(status))
+            None
+        },
+    }
+}
+
+fn store_caller() -> store.Caller {
+    store.Caller(issuer: 2u8, subject: b"lash-hub-store")
+}
+
+fn store_token(raw: Bytes) -> Option[runner.credential.Issued] {
+    Some(runner.credential.Issued(token: Clear(clone(raw)), serial: 1u64))
+}
+
+fn mint_store(raw: Bytes, _tables: Tables, _arg: ()) -> Result[Bytes, Capacity] {
+    Ok(clone(raw))
+}
+
+fn bind_store(
+    raw: Bytes,
+    supplied: Bytes,
+) -> Result[runner.BindAnswer[runner.BoundCaller], runner.BindRefusal] {
+    if supplied != raw {
+        return Error(Rejected)
+    }
+    Ok(Named(runner.BoundCaller(caller: store_caller(), expires_at_ms: None)))
+}
+
+fn serve_store(
+    mut app: App,
+    stop: runner.WorkerStop,
+    tx: runner.LocalTx,
+) -> runner.WorkerPass waits {
+    if runner.worker_stopping(stop) {
+        return Finished
+    }
+    if !option.is_some(app.inbox) {
+        let (to, from): (Sender[StoreRequest], Receiver[StoreRequest]) = channel.new(16u64)
+        if let Error(_) = channel.send(app.router, StoreReady(take to)) {
+            return Finished
+        }
+        app.inbox = Some(take from)
+    }
+    let Some(from) = view app.inbox else {
+        return Finished
+    }
+    let request = channel.receive_until(from, At(app.clock, deadline(app.clock, 100u64)))
+    if let Ok(take request) = take request {
+        match take request {
+            Load(take key, take to) => {
+                let read = runner.local.call(
+                    tx,
+                    runner.client.unrecovered_entry(code.describe(read_chat)),
+                    key,
+                    int.truncate(WITHIN_MS),
+                )
+                let _ = channel.send(to, store_answer(take read))
+            },
+            Save(take key, take chat, take to) => {
+                let saved = runner.local.call(
+                    tx,
+                    runner.client.unrecovered_entry(code.describe(write_chat)),
+                    (take key, take chat),
+                    int.truncate(WITHIN_MS),
+                )
+                let _ = channel.send(to, store_answer(take saved))
+            },
+            Tree(take key, take to) => {
+                let tree = runner.local.call(
+                    tx,
+                    runner.client.unrecovered_entry(code.describe(tree_at)),
+                    key,
+                    int.truncate(WITHIN_MS),
+                )
+                let _ = channel.send(to, store_answer(take tree))
+            },
+        }
+    }
+    Again(0u64)
+}
+
+fn store_answer[T](
+    take answered: Result[runner.client.Answer[Result[T, u16]], runner.client.CallError],
+) -> Result[T, u16] {
+    match take answered {
+        Ok(Returned(take result)) => take result,
+        _ => Error(503u16),
+    }
+}
+
+fn read_chat(
+    mut tx: store.Tx,
+    h: Tables,
+    caller: store.Caller,
+    take key: Bytes,
+) -> Result[Option[Chat], u16] {
+    if caller != store_caller() {
+        return Error(403u16)
+    }
+    Ok(store.fetch(tx, h.chats, key) ?=> |_| 503u16)
+}
+
+fn write_chat(
+    mut tx: store.Tx,
+    h: Tables,
+    caller: store.Caller,
+    take pair: (Bytes, Chat),
+) -> Result[(), u16] {
+    if caller != store_caller() {
+        return Error(403u16)
+    }
+    let (take key, take chat) = take pair
+    let place = std
+        .http
+        .copy_bytes(string.as_bytes(places.key_text(chat.branches[chat.active].reach.place)))
+    store.put(mut tx, h.trees, take place, clone(key)) ?=> |_| 503u16
+    store.put(mut tx, h.chats, take key, take chat) ?=> |_| 503u16
+    Ok(())
+}
+
+fn tree_at(
+    mut tx: store.Tx,
+    h: Tables,
+    caller: store.Caller,
+    take place: Bytes,
+) -> Result[List[ForkEdge], u16] {
+    if caller != store_caller() {
+        return Error(403u16)
+    }
+    let Some(key) = store.fetch(tx, h.trees, place) ?=> |_| 503u16 else {
+        return Error(404u16)
+    }
+    let Some(chat) = store.fetch(tx, h.chats, key) ?=> |_| 503u16 else {
+        return Error(404u16)
+    }
+    let mut edges: List[ForkEdge] = list.new()
+    for b in chat.branches {
+        if let Some(edge) = view b.origin {
+            list.push(mut edges, clone(edge))
+        }
+    }
+    Ok(take edges)
+}
+
+fn checkpoint(job: ChatJob, chat: Chat) -> Result[(), u16] waits {
+    if job.auxiliary {
+        return Ok(())
+    }
+    let (to, from): (Sender[Result[(), u16]], Receiver[Result[(), u16]]) = channel.new(1u64)
+    channel.send(job.app.router, Store(Save(clone(job.key), clone(chat), take to))) ?=> |_| 503u16
+    channel.receive(from) ?=> |_| 503u16
+}

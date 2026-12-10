@@ -16,7 +16,7 @@ pub const OPENROUTER: String = "openrouter.ai"
 pub const LIVE_MODEL: String = "deepseek/deepseek-v4.1-flash-1017"
 
 // The notes place shares its task with a helper. Keep its resident and journal buffers small.
-fn sizes() -> store.Settings {
+pub fn sizes() -> store.Settings {
     let mut tuned = store.default_settings()
     tuned.resident_limit = Some(4194304u64)
     tuned.pack_bytes = Some(1048576u64)
@@ -50,6 +50,7 @@ pub type Tables: shareable + send {
 pub type Handles: shareable + send {
     harness: lash.Handles,
     tables: Tables,
+    class_turns: store.Table[Bytes, ClassTurn]
 }
 
 pub fn schema(mut d: store.Declare) -> Result[Handles, store.Error] {
@@ -60,9 +61,12 @@ pub fn schema(mut d: store.Declare) -> Result[Handles, store.Error] {
     let notes_table = store.finish(mut d, take notes)?
     let stats = store.declare_table(mut d, stats_name(), std.codec.key_u64(), std.codec.of_u64())?
     let stats_table = store.finish(mut d, take stats)?
+    let c_turn: std.codec.Codec[ClassTurn] = std.codec.of()
+    let turns = store.declare_table(mut d, "notes.class_turns", std.codec.key_bytes(), c_turn)?
     Ok(Handles(
         harness: take handles,
         tables: Tables(notes: take notes_table, stats: take stats_table),
+        class_turns: store.finish(mut d, take turns)?,
     ))
 }
 
@@ -233,14 +237,18 @@ pub type Services: cross {
     stream: Option[Stream]
 }
 
+pub type PreviewAsk = Sender[Option[lash.preview.Draft]]
+
 // `context` is the attempt's; a bind's G (RUNNER-SPEC v2.70) has none.
 pub type Grants: send {
     handles: Handles,
+    class_session: Option[lash.ClassSession],
     context: Option[runner.TriggerContext],
     helper: Client[HelperAsk],
     clock: Clock,
     live: Option[Live],
-    stream: Option[Stream]
+    stream: Option[Stream],
+    preview: Option[Sender[PreviewAsk]]
 }
 
 pub fn copy_stream(s: Option[Stream], group: String) -> Option[Stream] {
@@ -282,7 +290,11 @@ pub fn copy_services(s: Services) -> Services {
     Services(helper: conn.client(s.helper), clock: s.clock, live: take live, stream: take stream)
 }
 
-fn make_grants(s: Services, h: Handles, ctx: runner.TriggerContext) -> Result[Grants, Capacity] {
+pub fn make_grants(
+    s: Services,
+    h: Handles,
+    ctx: runner.TriggerContext,
+) -> Result[Grants, Capacity] {
     let live = match s.live {
         Some(l) => Some(copy_live(l, l.group)),
         None => None,
@@ -293,24 +305,28 @@ fn make_grants(s: Services, h: Handles, ctx: runner.TriggerContext) -> Result[Gr
     }
     let stream = copy_stream(s.stream, group)
     Ok(Grants(
+        class_session: None,
         handles: clone(h),
         context: Some(runner.share_trigger_context(ctx)),
         helper: conn.client(s.helper),
         clock: s.clock,
         live: take live,
         stream: take stream,
+        preview: None,
     ))
 }
 
 // A bind's G: no trigger context, live model or stream.
-fn bind_grants(s: Services, h: Handles, _bind: ()) -> Result[Grants, Capacity] {
+pub fn bind_grants(s: Services, h: Handles, _bind: ()) -> Result[Grants, Capacity] {
     Ok(Grants(
+        class_session: None,
         handles: clone(h),
         context: None,
         helper: conn.client(s.helper),
         clock: s.clock,
         live: None,
         stream: None,
+        preview: None,
     ))
 }
 
@@ -323,7 +339,12 @@ fn bound_caller(
 }
 
 // ---- Outside tools: they run in a worker, off the write lock ----
-fn clock_tool(g: Grants, take args: Bytes) -> Result[Bytes, lash.Fault] {
+fn clock_tool(g: Grants, take args: Bytes) -> Result[Bytes, lash.Fault] waits {
+    if let Some(child) = view g.class_session {
+        if lash.class_model(child) == "scripted" && args == b"{\"pause\":true}" {
+            std.clock.sleep_ns(g.clock, 4000000000u64)
+        }
+    }
     Ok(numbered("wall clock ms ", host.wall_ms(g.clock)))
 }
 
@@ -377,15 +398,77 @@ fn returned(r: lash.Request, id: String) -> String {
     string.new()
 }
 
+fn script_result(r: lash.Request, id: String) -> Option[bool] {
+    let mut result: Option[bool] = None
+    for e in r.messages {
+        match e {
+            User(_) => {
+                result = None
+            },
+            ToolResult(at, outcome, _) => {
+                if at == id {
+                    result = Some(
+                        match outcome {
+                            Returned(_) => true,
+                            _ => false
+                        },
+                    )
+                }
+            },
+            _ => (),
+        }
+    }
+    result
+}
+
+fn script_note(r: lash.Request) -> String {
+    for section in r.system {
+        if let Some(notes) = string.strip_prefix(section, "Notes:\n0. ") {
+            if let Some((line, _)) = string.next_line(notes, 0u64) {
+                return clone(line)
+            }
+        }
+    }
+    "No note"
+}
+
+fn class_script(r: lash.Request, prompt: String, mut calls: List[lash.Call]) -> Option[String] {
+    let (name, args, success) = if prompt == "Remember Thursday" {
+        ("note_add", "{\"text\":\"Thursday\"}", "Saved Thursday")
+    } else if string.trim_ascii(prompt) == "Delete Thursday" {
+        ("note_delete", "{\"id\":0}", "Deleted Thursday")
+    } else if prompt == "Slow tool" {
+        ("clock", "{\"pause\":true}", "Slow tool finished")
+    } else if prompt == "Fast tab" {
+        return Some("Fast tab answered")
+    } else if prompt == "Cancel this stream" {
+        return Some("Completion should be cancelled")
+    } else if prompt == "Recall" {
+        return Some(script_note(r))
+    } else {
+        return None
+    }
+    match script_result(r, "class") {
+        Some(true) => Some(success),
+        Some(false) => Some("Tool did not complete"),
+        None => {
+            list.push(mut calls, call("class", take name, take args))
+            Some(string.new())
+        },
+    }
+}
+
 // Three rounds, chosen by how many tool results the request carries.
 fn scripted_model(g: Grants, take r: lash.Request) -> Result[lash.Answer, lash.ModelFault] waits {
-    let test_script = match g.stream {
-        Some(stream) => match stream.step {
-            Some(_) => true,
+    let class = option.is_some(g.class_session)
+    let test_script = class
+        || match g.stream {
+            Some(stream) => match stream.step {
+                Some(_) => true,
+                None => false,
+            },
             None => false,
-        },
-        None => false,
-    }
+        }
     let mut results = 0u64
     let mut prompt = string.new()
     let mut color = string.new()
@@ -407,7 +490,14 @@ fn scripted_model(g: Grants, take r: lash.Request) -> Result[lash.Answer, lash.M
     }
     let mut calls: List[lash.Call] = list.new()
     let mut words = string.new()
-    if prompt == "Reply with READY and nothing else." {
+    let class_answer = if class {
+        class_script(r, prompt, mut calls)
+    } else {
+        None
+    }
+    if let Some(take answer) = take class_answer {
+        words = take answer
+    } else if prompt == "Reply with READY and nothing else." {
         words = "READY"
     } else if prompt == "Reply with FORKED and nothing else." {
         words = "FORKED"
@@ -544,6 +634,22 @@ fn scripted_stream(
     mut sink: Option[lash.preview.Source],
 ) -> Result[lash.Answer, lash.ModelFault] waits {
     let answer = scripted_model(g, take request)?
+    if answer.text == "Completion should be cancelled" {
+        if let Some(mut p) = sink {
+            lash.preview.delta(mut p, "partial")
+        }
+        std.clock.sleep_ns(g.clock, 60000000000u64)
+        return Ok(take answer)
+    }
+    if answer.text == "Slow tool finished" || answer.text == "Fast tab answered" {
+        if let Some(mut p) = sink {
+            lash.preview.delta(mut p, string.slice(answer.text, 0u64, 3u64))
+            std.clock.sleep_ns(g.clock, 350000000u64)
+            lash.preview.delta(mut p, string.slice(answer.text, 3u64, string.byte_len(answer.text)))
+            std.clock.sleep_ns(g.clock, 150000000u64)
+        }
+        return Ok(take answer)
+    }
     if answer.text == "A界🙂x tail" {
         if let Some(stream) = view g.stream {
             if let Some(step) = view stream.step {
@@ -694,7 +800,7 @@ pub fn notes_agent(tables: Tables) -> lash.Agent[Grants, Tables] {
 
 // The four entries the place registers. Each rebuilds the agent from code,
 // so a trigger never carries the agent itself.
-fn wired() -> Result[lash.Wiring, lash.Refused] {
+pub fn wired() -> Result[lash.Wiring, lash.Refused] {
     lash.wiring(code.describe(advance), code.describe(effect))
 }
 
@@ -798,6 +904,48 @@ pub fn chat_submit_entry(
     lash.submit_chat(mut tx, h.harness, notes_agent(h.tables), wired()?, caller, take m)
 }
 
+pub type ClassTurn: codec + send {
+    run: u64,
+    before: u64,
+    user_pos: u64
+}
+
+// Record both cut coordinates with ingress so replay keeps the original Store version.
+pub fn class_submit_entry(
+    mut tx: store.Tx,
+    h: Handles,
+    caller: store.Caller,
+    take m: lash.ChatSubmit,
+) -> Result[ClassTurn, lash.Refused] {
+    if !(lash.reader_allowed(tx, h.harness, caller) ?=> |_| Storage) {
+        return Error(NotAllowed)
+    }
+    let mut key: Bytes = list.new()
+    runner.caller_key(caller, mut key) ?=> |_| TooLarge
+    std.codec.encode_key(std.codec.key_bytes(), mut key, string.as_bytes(m.message.client_key))
+    let seen = store.fetch(tx, h.class_turns, key) ?=> |_| Storage
+    let Some(s) = store.fetch(tx, h.harness.session, 0u64) ?=> |_| Storage else {
+        return Error(Conflict)
+    }
+    if !option.is_some(seen) && s.active_run != None {
+        return Error(Conflict)
+    }
+    let before = store.info(mut tx).id.version - 1u64
+    let pos = s.next_pos
+    let Placed(run) = chat_submit_entry(mut tx, h, caller, take m)? else {
+        return Error(Conflict)
+    }
+    if let Some(take prior) = take seen {
+        if prior.run != run {
+            return Error(Conflict)
+        }
+        return Ok(take prior)
+    }
+    let receipt = ClassTurn(run: run, before: before, user_pos: pos)
+    store.put(mut tx, h.class_turns, take key, clone(receipt)) ?=> |_| Storage
+    Ok(take receipt)
+}
+
 pub fn cancel_entry(
     mut tx: store.Tx,
     h: Handles,
@@ -827,14 +975,26 @@ pub fn settle_release_entry(
 }
 
 pub fn place(mut r: runner.Registry[Grants, Handles]) -> Result[(), runner.RegisterError] {
+    register_notes(mut r, BYTES, BYTES)
+}
+
+pub fn class_place(mut r: runner.Registry[Grants, Handles]) -> Result[(), runner.RegisterError] {
+    register_notes(mut r, 2097152u64, 4194304u64)
+}
+
+fn register_notes(
+    mut r: runner.Registry[Grants, Handles],
+    transact_bytes: u64,
+    effect_bytes: u64,
+) -> Result[(), runner.RegisterError] {
     lash.register_standard(
         mut r,
         code.describe(advance),
         code.describe(effect),
         code.describe(settle),
         harness_handles,
-        BYTES,
-        BYTES,
+        transact_bytes,
+        effect_bytes,
     )?
     runner.transact_recovered(mut r, code.describe(submit_entry), BYTES, runner.DEFAULT_STEPS)?
     runner.transact_recovered(
@@ -915,6 +1075,16 @@ fn helper_grants(
     Ok(HelperGrants(handles: clone(h), context: runner.share_trigger_context(ctx)))
 }
 
+fn first_sentence(line: String) -> String {
+    let mut words = string.from("Summary: ")
+    if let Some(at) = string.find(line, 0u64, ".") {
+        string.push(mut words, string.slice(line, 0u64, at + 1u64))
+    } else {
+        string.push(mut words, line)
+    }
+    take words
+}
+
 // Answers with the first sentence of the newest user message.
 fn helper_model(
     g: HelperGrants,
@@ -927,22 +1097,11 @@ fn helper_model(
             last = clone(t)
         }
     }
-    let mut first: Bytes = list.new()
-    for b in string.into_bytes(take last) {
-        list.push(mut first, b)
-        if b == 46u8 {
-            break
-        }
-    }
-    let mut words = string.from("Summary: ")
-    if let Ok(take s) = string.from_utf8(take first) {
-        string.push(mut words, s)
-    }
     let (reply, replied): (Sender[lash.Answer], Receiver[lash.Answer]) = channel.new(1u64)
     let _ = channel.send(
         reply,
         lash.Answer(
-            text: take words,
+            text: first_sentence(last),
             calls: list.new(),
             stop: "end",
             usage: lash.Usage(
@@ -1024,6 +1183,14 @@ fn helper_place(
 // The helper's service: it owns the helper place's directory and, per ask,
 // submits the text, runs the place until it is idle and reads the answer.
 pub type HelperAsk: cross = Summarize(Shared[String], Client[Option[Shared[Bytes]]])
+
+pub fn summarize_service(take inbox: Inbox[HelperAsk]) waits {
+    while let Ok(take ask) = conn.receive(inbox) {
+        let Summarize(take line, reply) = take ask
+        let result = string.into_bytes(first_sentence(line))
+        let _ = conn.send(reply, Some(shared.new(take result)))
+    }
+}
 
 pub type HelperSeed: send {
     inbox: Inbox[HelperAsk],

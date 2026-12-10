@@ -1,0 +1,451 @@
+#!/usr/bin/env python3
+"""Run OpenWebUI laws against a local Fleet deploying Lash with --model scripted."""
+
+import argparse
+import base64
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
+from dataclasses import dataclass, field
+import hashlib
+import hmac
+import http.client
+import json
+import os
+import subprocess
+import time
+from urllib.parse import quote, urlsplit
+from uuid import uuid4
+
+
+TIMEOUT = 15
+REMEMBER = "Remember Thursday"
+SAVED = "Saved Thursday"
+RECALL = "Recall"
+READY = "Reply with READY and nothing else."
+
+
+def require(condition, message):
+    if not condition:
+        raise AssertionError(message)
+
+
+def user(text):
+    return {"role": "user", "content": text}
+
+
+def assistant(text):
+    return {"role": "assistant", "content": text}
+
+
+def builtin_tools():
+    return [{
+        "type": "function",
+        "function": {
+            "name": "search_web",
+            "description": "Search the web",
+            "parameters": {"type": "object"},
+        },
+    }]
+
+
+def base64url(value):
+    return base64.urlsafe_b64encode(value).rstrip(b"=")
+
+
+def sign_user(subject, secret):
+    claims = json.dumps({
+        "iss": "open-webui", "sub": subject, "exp": int(time.time()) + 300,
+    }).encode()
+    body = base64url(b'{"alg":"HS256","typ":"JWT"}') + b"." + base64url(claims)
+    signature = hmac.digest(secret.encode(), body, hashlib.sha256)
+    return (body + b"." + base64url(signature)).decode("ascii")
+
+
+@dataclass
+class Completion:
+    place: str
+    deltas: list = field(default_factory=list)
+    reasoning: list = field(default_factory=list)
+    finishes: list = field(default_factory=list)
+    usages: list = field(default_factory=list)
+    done: bool = False
+    completed_at: float = 0.0
+    events: list = field(default_factory=list)
+
+    @property
+    def content(self):
+        return "".join(self.deltas)
+
+    def accept(self, data):
+        if data == "[DONE]":
+            self.done = True
+            self.completed_at = time.monotonic()
+            self.events.append("done")
+            return
+        chunk = json.loads(data)
+        require("error" not in chunk, "completion reported an SSE error")
+        for choice in chunk["choices"]:
+            delta = choice["delta"]
+            if delta.get("content"):
+                self.deltas.append(delta["content"])
+                self.events.append("content")
+            if delta.get("reasoning_content"):
+                self.reasoning.append(delta["reasoning_content"])
+                self.events.append("reasoning")
+            if choice.get("finish_reason"):
+                self.finishes.append(choice["finish_reason"])
+                self.events.append("finish")
+        if chunk.get("usage") is not None:
+            self.usages.append(chunk["usage"])
+            self.events.append("usage")
+
+    def check_stopped(self):
+        require(self.done and self.finishes == ["stop"], "missing stop or [DONE]")
+
+
+def sse_data(response):
+    lines = []
+    deadline = time.monotonic() + TIMEOUT
+    while raw := response.readline():
+        require(time.monotonic() <= deadline, "SSE deadline elapsed")
+        line = raw.decode("utf-8").rstrip("\r\n")
+        if not line:
+            if lines:
+                yield "\n".join(lines)
+                lines.clear()
+        elif line.startswith("data:"):
+            lines.append(line[5:].removeprefix(" "))
+
+
+class Fleet:
+    def __init__(self, args, env=None, restart=None):
+        self.args = args
+        self.env = os.environ if env is None else env
+        self.restart_host = restart
+        self.url = urlsplit(args.url)
+        require(
+            self.url.scheme == "http"
+            and self.url.hostname in {"127.0.0.1", "::1", "localhost"}
+            and self.url.port is not None
+            and self.url.path in {"", "/"}
+            and self.url.username is None
+            and not self.url.query
+            and not self.url.fragment,
+            "expected a local Fleet HTTP address with an explicit port",
+        )
+        self.bearer = self.env["LASH_GATEWAY_TOKEN"]
+        self.jwt_secret = self.env["LASH_OPENWEBUI_JWT_SECRET"]
+        self.run_id = uuid4().hex
+
+    def principal(self, label):
+        return sign_user(f"fleet-law-{self.run_id}-{label}", self.jwt_secret)
+
+    def redact(self, text):
+        return text.replace(self.bearer, "[redacted]").replace(self.jwt_secret, "[redacted]")
+
+    def headers(self, jwt):
+        return {
+            "Authorization": f"Bearer {self.bearer}",
+            "X-OpenWebUI-User-Jwt": jwt,
+        }
+
+    @contextmanager
+    def http(self, method, path, headers=None, body=None, chunked=False):
+        conn = http.client.HTTPConnection(self.url.hostname, self.url.port, timeout=TIMEOUT)
+        try:
+            conn.request(method, path, body=body, headers=headers or {}, encode_chunked=chunked)
+            with conn.getresponse() as response:
+                yield response
+        finally:
+            conn.close()
+
+    def get(self, path, jwt, status=200):
+        with self.http("GET", path, self.headers(jwt)) as response:
+            require(response.status == status, f"GET {path} returned {response.status}, wanted {status}")
+            return json.load(response) if status == 200 else None
+
+    @contextmanager
+    def stream(self, jwt, chat, messages, *, tools=False, chunked=False):
+        payload = {"model": "scripted", "stream": True, "messages": messages}
+        if tools:
+            payload.update({
+                "tools": builtin_tools(),
+                "tool_choice": "auto",
+                "stream_options": {"include_usage": True},
+                "metadata": {"chat_id": chat},
+            })
+        body = json.dumps(payload).encode()
+        if chunked:
+            middle = len(body) // 2
+            body = iter((body[:middle], body[middle:]))
+        headers = self.headers(jwt)
+        headers.update({
+            "Content-Type": "application/json",
+            "X-OpenWebUI-Chat-Id": chat,
+            "X-OpenWebUI-Message-Id": uuid4().hex,
+        })
+        with self.http("POST", "/v1/chat/completions", headers, body, chunked) as response:
+            require(response.status == 200, f"streaming chat returned HTTP {response.status}, wanted 200")
+            require(
+                response.headers.get_content_type() == "text/event-stream",
+                "streaming chat did not return text/event-stream",
+            )
+            place = response.headers.get("X-Lash-Session")
+            require(place, "completion has no child Place key in X-Lash-Session")
+            seen = Completion(place)
+            yield seen, sse_data(response)
+
+    def complete(self, jwt, chat, messages, **options):
+        with self.stream(jwt, chat, messages, **options) as (seen, data):
+            consume(seen, data)
+            return seen
+
+    def operator(self, *args):
+        command = [self.args.hirsel, *args, "--context", self.args.context, "--json"]
+        result = subprocess.run(command, env=self.env, capture_output=True, timeout=TIMEOUT, check=False)
+        require(result.returncode == 0, f"operator command {' '.join(args)} exited {result.returncode}")
+        return json.loads(result.stdout)["result"]
+
+    def assignment(self, place):
+        assignments = self.operator("host", "show")["assignments"]
+        matches = [row for row in assignments if row["group"] == place and row["current"]]
+        require(len(matches) == 1, f"expected one current Fleet assignment for Place {place}")
+        require(place != self.args.hub, "completion named the Hub instead of a class child")
+        return matches[0]
+
+    def session_path(self, place, action):
+        return f"/sessions/{quote(place, safe='')}/{action}"
+
+    def history(self, jwt, place):
+        page = self.get(self.session_path(place, "history?before=64&lines=64"), jwt)
+        return [(row["at"], tuple(row["line"]["Line"])) for row in page["rows"] if "Line" in row["line"]]
+
+    def restart(self):
+        before = self.operator("status", "--group", self.args.hub, "--ready")
+        if self.restart_host is not None:
+            self.restart_host()
+        else:
+            action = subprocess.run([self.args.restart_command], env=self.env, capture_output=True, timeout=60, check=False)
+            require(action.returncode == 0, f"scratch Fleet restart exited {action.returncode}")
+        after = self.operator("status", "--group", self.args.hub, "--ready")
+        require(before["store_id"] and before["store_id"] == after["store_id"], "restart changed the Hub Store")
+        require(before["generation"] != after["generation"], "Hub serving generation did not change")
+
+
+def consume(seen, data):
+    for event in data:
+        seen.accept(event)
+        if seen.done:
+            break
+    seen.check_stopped()
+
+
+def turns(history):
+    return [(role, text) for _, (role, text) in history if role in {"user", "assistant"}]
+
+
+def tool_completion(fleet, jwt, chat):
+    seen = fleet.complete(jwt, chat, [user(REMEMBER)], tools=True)
+    require(seen.content == SAVED, f"note-add answer was {seen.content!r}")
+    require(len(seen.deltas) >= 2, "assistant content was not incremental")
+    reasoning = "".join(seen.reasoning)
+    require("note_add" in reasoning and "added note 0" in reasoning, "missing actual note_add tool progress")
+    require(seen.events.index("reasoning") < seen.events.index("content"), "tool progress arrived after the answer")
+    require(len(seen.usages) == 1 and seen.usages[0]["total_tokens"] == 30, "missing exact turn usage")
+    require(seen.events[-3:] == ["finish", "usage", "done"], "incorrect SSE final event order")
+    return seen
+
+
+def law_openwebui_default_tools_accepted(fleet):
+    jwt = fleet.principal("tools")
+    seen = tool_completion(fleet, jwt, "default-tools")
+    fleet.assignment(seen.place)
+    require(fleet.get("/sessions", jwt) == [seen.place], "principal did not own exactly one session Place")
+
+
+def law_multiturn_durable_session_and_restart(fleet):
+    jwt = fleet.principal("restart")
+    first = tool_completion(fleet, jwt, "restart")
+    assignment = fleet.assignment(first.place)
+    child = fleet.operator("status", "--group", first.place)
+    history = fleet.history(jwt, first.place)
+    fleet.restart()
+    second = fleet.complete(jwt, "restart", [user(REMEMBER), assistant(SAVED), user(RECALL)])
+    require(second.place == first.place, "restart or continuation changed the child Place")
+    require(second.content == "Thursday", "saved note disappeared on restart")
+    require(fleet.assignment(second.place)["place"] == assignment["place"], "restart changed the assigned Fleet Place")
+    reopened_child = fleet.operator("status", "--group", second.place)
+    require(child["store_id"] and reopened_child["store_id"] == child["store_id"], "restart changed the child Store")
+    require(fleet.get("/sessions", jwt) == [first.place], "continuation registered another child Place")
+    reopened = fleet.history(jwt, second.place)
+    require(reopened[:len(history)] == history, "restart changed the prior transcript")
+    require(turns(reopened[len(history):]) == [("user", RECALL), ("assistant", "Thursday")],
+            "continuation failed to append precisely the new user turn and its answer")
+
+
+def law_edit_and_regenerate_forks_cleanly(fleet):
+    jwt = fleet.principal("fork")
+    first = tool_completion(fleet, jwt, "fork")
+    prefix = fleet.history(jwt, first.place)
+    second = fleet.complete(jwt, "fork", [user(REMEMBER), assistant(SAVED), user(RECALL)])
+    require(second.place == first.place and second.content == "Thursday", "normal follow-up changed the branch")
+    original = fleet.history(jwt, first.place)
+    edited = fleet.complete(jwt, "fork", [user(REMEMBER), assistant(SAVED), user(READY)])
+    require(edited.content == "READY", "edited branch answered with stale context")
+    edit_history = fleet.history(jwt, edited.place)
+    regenerated = fleet.complete(jwt, "fork", [user(REMEMBER)])
+    require(regenerated.content == SAVED, "regenerated branch did not answer the original first turn")
+    places = {first.place, edited.place, regenerated.place}
+    require(len(places) == 3 and set(fleet.get("/sessions", jwt)) == places, "forks did not create separate Places")
+    for place in places:
+        fleet.assignment(place)
+    require(edit_history[:len(prefix)] == prefix, "edit fork failed to copy the immutable common history")
+    require(turns(edit_history[len(prefix):]) == [("user", READY), ("assistant", "READY")], "edited transcript crossed branches")
+    require(fleet.history(jwt, first.place) == original, "fork rewrote the original history")
+    tree = fleet.get(fleet.session_path(first.place, "tree"), jwt)
+    edges = {(edge["parent"], edge["cut"], edge["child"]) for edge in tree}
+    # History positions include the leading status slot. A cut is an entry position.
+    edit_cut = next(at - 1 for at, row in original if row == ("user", RECALL))
+    regenerate_cut = next(at - 1 for at, row in edit_history if row == ("user", REMEMBER))
+    require(edges == {(first.place, edit_cut, edited.place), (edited.place, regenerate_cut, regenerated.place)},
+            "Fleet fork parent or pre-divergence cut is wrong")
+
+
+def law_concurrent_tabs_no_global_lock(fleet):
+    jwt = fleet.principal("concurrent")
+    with fleet.stream(jwt, "slow", [user("Slow tool")]) as (slow, data):
+        for event in data:
+            slow.accept(event)
+            if "clock" in "".join(slow.reasoning):
+                break
+        require(not slow.deltas and not slow.done, "slow tool had already finished at the overlap barrier")
+        require("clock" in "".join(slow.reasoning), "missing slow tool start barrier")
+        require(fleet.get("/sessions", jwt) == [slow.place], "slow Place was not registered before the fast request")
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            pending = pool.submit(consume, slow, data)
+            fast = fleet.complete(jwt, "fast", [user("Fast tab")])
+            pending.result(timeout=TIMEOUT)
+    require(fast.completed_at < slow.completed_at, "fast chat was blocked behind the slow tool")
+    require(slow.place != fast.place, "concurrent chats routed to the same Place")
+    require(slow.deltas[:1] == ["Slo"] and fast.deltas[:1] == ["Fas"], "first delta crossed chat streams")
+    require(slow.content == "Slow tool finished" and fast.content == "Fast tab answered", "answer crossed chat streams")
+    require(set(fleet.get("/sessions", jwt)) == {slow.place, fast.place}, "unexpected concurrent session ownership")
+    require(fleet.assignment(slow.place)["place"] != fleet.assignment(fast.place)["place"], "chats share a Fleet Place ID")
+    require(turns(fleet.history(jwt, slow.place)) == [
+        ("user", "Slow tool"), ("assistant", ""), ("assistant", "Slow tool finished"),
+    ], "slow Place history contains another chat")
+    require(turns(fleet.history(jwt, fast.place)) == [
+        ("user", "Fast tab"), ("assistant", "Fast tab answered"),
+    ], "fast Place history contains another chat")
+
+
+def law_same_chat_id_is_scoped_to_caller(fleet):
+    alice = fleet.principal("alice")
+    bob = fleet.principal("bob")
+    chat_id = "same-chat-id"
+    red = fleet.complete(alice, chat_id, [user("my color is red")])
+    blue = fleet.complete(bob, chat_id, [user("my color is blue")])
+    require(red.content == "noted" and blue.content == "noted", "scripted first turns did not complete")
+    require(red.place != blue.place, "identical chat ID shared a Place across signed-in callers")
+    fleet.assignment(red.place)
+    fleet.assignment(blue.place)
+    for jwt, own, other, color in [(alice, red.place, blue.place, "red"), (bob, blue.place, red.place, "blue")]:
+        require(fleet.get("/sessions", jwt) == [own], "session listing exposed a different user")
+        fleet.get(fleet.session_path(other, "history?before=64&lines=64"), jwt, status=404)
+        follow = [user(f"my color is {color}"), assistant("noted"), user("which?")]
+        seen = fleet.complete(jwt, chat_id, follow)
+        require(seen.place == own and seen.content == color, "caller continuity crossed a Place boundary")
+        require(turns(fleet.history(jwt, own)) == [(m["role"], m["content"]) for m in follow] + [("assistant", color)],
+                "durable history crossed caller boundaries")
+
+
+def law_midstream_disconnect_cancels_lash_run(fleet):
+    jwt = fleet.principal("cancel")
+    with fleet.stream(jwt, "cancel", [user("Cancel this stream")]) as (seen, data):
+        for event in data:
+            seen.accept(event)
+            if seen.deltas:
+                break
+        require(seen.deltas == ["partial"] and not seen.done, "stream did not expose the blocked model's early draft")
+        disconnected_at = time.monotonic()
+    deadline = disconnected_at + TIMEOUT
+    while time.monotonic() < deadline:
+        status = fleet.get(fleet.session_path(seen.place, "status"), jwt)
+        if status["status"] == "cancelled":
+            break
+        require(status["status"] != "answered", "the child's in-flight run answered after disconnect")
+        time.sleep(0.1)
+    else:
+        raise AssertionError("child did not commit a cancelled run after the socket closed")
+    fleet.assignment(seen.place)
+    require(turns(fleet.history(jwt, seen.place)) == [("user", "Cancel this stream")],
+            "cancelled upstream produced an assistant receipt")
+
+    # Operator status does not wake the Place. The fixture model waits 60 seconds
+    # after its first delta, so a clean unload within 20 seconds requires cancellation.
+    while time.monotonic() < disconnected_at + 20:
+        child = fleet.operator("status", "--group", seen.place)
+        if child["health"] == "Cold":
+            require(child["last_exit"]["status"] == {"code": 0}, "cancelled child exited without a clean stop")
+            return
+        time.sleep(0.1)
+    raise AssertionError("child did not unload while the scripted model would still be waiting")
+
+
+def law_large_request_and_hold_approval(fleet):
+    jwt = fleet.principal("approve")
+    first = tool_completion(fleet, jwt, "approve")
+    prompt = "Delete Thursday" + " " * 105_000
+    held = fleet.complete(jwt, "approve", [user(REMEMBER), assistant(SAVED), user(prompt)], chunked=True)
+    require(held.place == first.place, "large edit did not route to the existing Place")
+    require("/approve" in held.content and "note_delete" in "".join(held.reasoning), "missing actionable tool approval hold")
+    require(fleet.get(fleet.session_path(first.place, "status"), jwt)["status"] == "waiting",
+            "the child did not record the approval hold")
+    approved = fleet.complete(jwt, "approve", [user("/approve")])
+    require(approved.place == first.place and approved.content == "Deleted Thursday", "approval did not settle the held child run")
+    fleet.assignment(first.place)
+
+
+LAWS = {law.__name__: law for law in (
+    law_openwebui_default_tools_accepted,
+    law_multiturn_durable_session_and_restart,
+    law_edit_and_regenerate_forks_cleanly,
+    law_concurrent_tabs_no_global_lock,
+    law_same_chat_id_is_scoped_to_caller,
+    law_midstream_disconnect_cancels_lash_run,
+    law_large_request_and_hold_approval,
+)}
+
+
+def run_laws(fleet, selected):
+    failures = 0
+    for name in selected:
+        try:
+            LAWS[name](fleet)
+            print(f"PASS {name}", flush=True)
+        except (AssertionError, KeyError, ValueError, OSError, http.client.HTTPException, subprocess.TimeoutExpired) as error:
+            print(f"FAIL {name}: {fleet.redact(str(error))}", flush=True)
+            failures += 1
+    return int(failures != 0)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("url", help="local Fleet ingress, such as http://127.0.0.1:18463")
+    parser.add_argument("--context", required=True, help="operator context pinned to the test Fleet")
+    parser.add_argument("--hub", default="lash-hub", help="name of the deployed Hub workload")
+    parser.add_argument("--hirsel", default="hirsel", help="Hirsel executable for read-only operator commands")
+    parser.add_argument("--restart-command", help="executable that restarts and waits for the same scratch Fleet")
+    parser.add_argument("--law", action="append", choices=tuple(LAWS), help="run a selected law (repeatable)")
+    args = parser.parse_args()
+    for name in ("LASH_GATEWAY_TOKEN", "LASH_OPENWEBUI_JWT_SECRET"):
+        if not os.environ.get(name):
+            parser.error(f"set {name} to the scripted Fleet's fixture value")
+    selected = args.law or LAWS
+    if not args.restart_command and "law_multiturn_durable_session_and_restart" in selected:
+        parser.error("--restart-command is required for law_multiturn_durable_session_and_restart")
+    return run_laws(Fleet(args), selected)
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

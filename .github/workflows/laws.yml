@@ -27,7 +27,7 @@ jobs:
       - run: |
           hirsel fetch harness --locked
           hirsel fmt --check .
-          for member in harness harness/serve harness/ts-client/gateway notes; do
+          for member in harness harness/serve harness/ts-client/gateway notes lash_session lash_hub; do
             hirsel check "$member" --frozen
             hirsel audit "$member" --locked
           done
@@ -70,6 +70,25 @@ jobs:
             ($expected | ids | unique) == ($actual | ids) and
             all($actual[]; .engine == $backend and .source == "executed" and .passed)
           ' "$laws" "$results"
+
+  fleet-openwebui:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        backend: [cranelift, llvm]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup-hirsel
+      - name: Run OpenWebUI laws on a local Fleet
+        env:
+          BACKEND: ${{ matrix.backend }}
+        run: |
+          hirsel fetch . --locked
+          python3 -B tests/run_fleet_openwebui.py --backend "$BACKEND"
 
   scripted:
     runs-on: ubuntu-24.04

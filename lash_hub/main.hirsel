@@ -1,0 +1,367 @@
+type App: send {
+    sessions: places.Places,
+    token: Secret,
+    jwt: Secret,
+    router: Sender[RouterRequest],
+    inbox: Option[Receiver[StoreRequest]],
+    delivery: Option[Receiver[Delivery]],
+    model: String,
+    net: Net,
+    tasks: Tasks,
+    random: Random,
+    clock: Clock,
+}
+
+fn connect(app: App) -> App {
+    App(
+        sessions: app.sessions,
+        router: channel.sender(app.router),
+        inbox: None,
+        delivery: None,
+        token: secret.share(app.token),
+        jwt: secret.share(app.jwt),
+        model: clone(app.model),
+        net: app.net,
+        tasks: app.tasks,
+        random: app.random,
+        clock: app.clock,
+    )
+}
+
+fn json[T: codec](status: u16, value: T) -> Result[std.http.Outcome, std.http.HandlerError] {
+    let codec: std.json.Format[T] = result.unwrap(std.json.interop(IgnoreUnknown))
+    let response = std.http.response_typed(status, codec, value) ?=> |_| InvalidStream
+    Ok(Reply(take response))
+}
+
+fn error(status: u16) -> Result[std.http.Outcome, std.http.HandlerError] {
+    json(status, lash.gateway_http.error_reply(status))
+}
+
+fn authenticate(req: std.http.Request, app: App) -> Result[(store.Caller, Bytes), u16] waits {
+    let raw = std.http.field(req, b"authorization") ?=> |_| 401u16
+    let jwt = match std.http.field(req, b"x-openwebui-user-jwt") {
+        Some(s) => Some(clone(s)),
+        None => None,
+    }
+    lash.gateway_http.verified_openai(app.clock, app.token, app.jwt, raw, jwt)
+}
+
+fn health(
+    _req: std.http.Request,
+    _r: Region,
+    mut _out: std.http.Responder,
+    _state: runner.HttpConnection[Bytes, Tables, App],
+) -> Result[std.http.Outcome, std.http.HandlerError] {
+    let mut reply = std.http.response(200u16, b"{\"status\":\"ok\",\"engine\":\"lash\"}", false)?
+    std.http.content_type(mut reply, ApplicationJson)?
+    Ok(Reply(take reply))
+}
+
+fn models(
+    req: std.http.Request,
+    _r: Region,
+    mut _out: std.http.Responder,
+    state: runner.HttpConnection[Bytes, Tables, App],
+) -> Result[std.http.Outcome, std.http.HandlerError] waits {
+    let app = runner.http_app(state)
+    if let Error(code) = authenticate(req, app) {
+        return error(code)
+    }
+    json(200u16, lash.gateway_http.models(app.model))
+}
+
+fn wire(app: App, reach: places.Reach, token: Bytes) -> Result[runner.client.Client, u16] waits {
+    let source = runner.credential.fixed(clone(token))
+    let keys = runner.client.entry_keys(code.describe(session.main.place)) ?=> |_| 503u16
+    let route = runner.wire_client.place_route(app.sessions, app.net, reach, System, places.wire)
+    Ok(
+        runner.client.open(
+            app.tasks,
+            runner.client.client_cost(source),
+            take route,
+            1u32,
+            app.clock,
+            app.random,
+            keys,
+            notes.main.wire().socket,
+            take source,
+            None,
+            10000u64,
+        )
+            ?=> |_| 503u16,
+    )
+}
+
+fn selected_model(argv: Args) -> String {
+    for i in 1u64 .. args.len(argv) {
+        if args.get(argv, i - 1u64) == Some("--model") {
+            if let Some(model) = args.get(argv, i) {
+                return string.from(model)
+            }
+        }
+    }
+    string.from(notes.main.LIVE_MODEL)
+}
+
+fn place(mut reg: runner.Registry[Bytes, Tables]) -> Result[(), runner.RegisterError] {
+    runner.transact_unrecovered(
+        mut reg,
+        code.describe(read_chat),
+        1048576u64,
+        runner.DEFAULT_STEPS,
+    )?
+    runner.transact_unrecovered(
+        mut reg,
+        code.describe(write_chat),
+        1048576u64,
+        runner.DEFAULT_STEPS,
+    )?
+    runner.transact_unrecovered(mut reg, code.describe(tree_at), 1048576u64, runner.DEFAULT_STEPS)
+}
+
+fn http(
+    take seed: App,
+    errors: Stderr,
+    take policy: runner.ServicePolicy,
+) -> runner.PlaceHttp[Bytes, Tables, App] {
+    let mut raw: std.router.Builder[
+        runner.HttpConnection[Bytes, Tables, App],
+    ] = std.router.builder()
+    result.unwrap(std.router.add(mut raw, "GET", "/health", std.router.raw(health)))
+    result.unwrap(std.router.add(mut raw, "GET", "/v1/models", std.router.raw(models)))
+    result.unwrap(std.router.add(mut raw, "GET", "/sessions", std.router.raw(native_route)))
+    result
+        .unwrap(std.router.add(
+        mut raw,
+        "GET",
+        "/sessions/{session}/status",
+        std.router.raw(native_route),
+    ))
+    result
+        .unwrap(std.router.add(
+        mut raw,
+        "GET",
+        "/sessions/{session}/history",
+        std.router.raw(native_route),
+    ))
+    result
+        .unwrap(std.router.add(
+        mut raw,
+        "GET",
+        "/sessions/{session}/tree",
+        std.router.raw(native_route),
+    ))
+    result
+        .unwrap(std.router.add(
+        mut raw,
+        "GET",
+        "/sessions/{session}/waits",
+        std.router.raw(native_route),
+    ))
+    result
+        .unwrap(std.router.add(
+        mut raw,
+        "POST",
+        "/v1/chat/completions",
+        runner.http_stream_route(chat_route, Some(4194304u64), 4194304u64),
+    ))
+    let limits = std.http.Config(
+        sockets_max: 4u64,
+        http_max: 4u64,
+        upgrades_max: 0u64,
+        conns_max: 4u64,
+        ip_sockets_max: 4u64,
+        refuse_max: 1u64,
+        refuse_ms: 1000u64,
+        inbox_cap: 8u64,
+        head_max: 32768u64,
+        fields_max: 64u64,
+        pipeline_max: 8192u64,
+        body_inline: 16384u64,
+        body_max: 4194304u64,
+        out_cap: 1024u64,
+        handler_bytes: 16777216u64,
+        first_head_ms: 2000u64,
+        idle_ms: 5000u64,
+        head_ms: 2000u64,
+        body_ms: 2000u64,
+        handler_ms: 120000u64,
+        write_ms: 2000u64,
+        drain_ms: 500u64,
+        linger_ms: 5u64,
+        drain_max: 1024u64,
+        streams_max: 4u64,
+        state_max: 4096u64,
+        reads_max: 0u64,
+        heartbeat_ms: 0u64,
+        lease: std.stream.DEFAULT_LEASE,
+    )
+    let mut serving = runner.PlaceHttp(
+        raw: take raw,
+        app: runner.HttpApp(seed: take seed, connect: connect, drive: Some(drive_stream)),
+        managed: list.new(),
+        http: take limits,
+        err: errors,
+        relay: runner.RelayConfig(
+            http_max: 4u64,
+            sends_max: 4u64,
+            positions_max: 4u64,
+            arg_max: 131072u64,
+        ),
+        server_bytes: Some(268435456u64),
+        state_bytes: Some(2097152u64),
+        request_bytes: Some(8388608u64),
+        subscription_read_bytes: None,
+        frame_bytes: Some(65536u64),
+        stream_queue: Some(4u64),
+        services: runner.no_services(),
+    )
+    runner.installed_worker(mut serving, take policy, serve_store, 4194304u64)
+    take serving
+}
+
+fn session_config() -> runner.WireConfig {
+    let mut session = runner.wire_defaults(65536u64, std.http_origin.native_origin())
+    session.n_granted = 131072u64
+    session.n_pool = 33554432u64
+    take session
+}
+
+fn place_setup[S: send](
+    dir: Dir,
+    clock: Clock,
+    random: Random,
+    tasks: Tasks,
+    args: Args,
+    take grants: Option[runner.Grants[Bytes, Tables, S]],
+    take http: Option[runner.PlaceHttp[Bytes, Tables, App]],
+) -> Result[runner.HostedConfig[Bytes, Tables, S, App], Exit] {
+    Ok(runner.HostedConfig(
+        directory: dir,
+        sizes: store.default_settings(),
+        selection: runner.launch_selection(args)?,
+        place: code.describe(place),
+        n_place: 1048576u64,
+        schema: code.describe(declare_chats),
+        session: session_config(),
+        max_sessions: 4u64,
+        proxies: list.new(),
+        publisher_bytes: Some(8388608u64),
+        tasks,
+        clock,
+        random,
+        stop: runner.Stop(lag_ms: 0u64, grace_ms: 2000u64),
+        wire: Some(runner.wire(code.describe(bind_store), 65536u64, runner.DEFAULT_STEPS)),
+        grants: take grants,
+        triggers: None,
+        idle: None,
+        http: take http,
+        members: None,
+    ))
+}
+
+pub fn main(
+    data: Dir,
+    clock: Clock,
+    random: Random,
+    tasks: Tasks,
+    args: Args,
+    errors: Stderr,
+    net: Net,
+    gateway_token: Secret,
+    jwt_secret: Secret,
+    sessions: places.Places,
+) -> Result[(), Exit] waits {
+    let Some(
+        _,
+    ) = runner.launch_factory(
+        clock,
+        code.describe(place),
+        code.describe(declare_chats),
+        code.describe(serve),
+    )? else {
+        return Ok(())
+    }
+    let none: Option[runner.Grants[Bytes, Tables, ()]] = None
+    runner.store_hosted(place_setup(data, clock, random, tasks, args, take none, None)?)
+}
+
+fn serve(
+    data: Dir,
+    clock: Clock,
+    random: Random,
+    tasks: Tasks,
+    args: Args,
+    errors: Stderr,
+    net: Net,
+    gateway_token: Secret,
+    jwt_secret: Secret,
+    sessions: places.Places,
+) -> Result[(), Exit] waits {
+    let router = start_router(clock, tasks)
+    let service_token = lash.gateway.local_credential(random)
+    let (
+        source,
+        source_task,
+    ) = runner.credential.source(
+        tasks,
+        runner.client.worker_cost(CredentialSource),
+        clone(service_token),
+        store_token,
+    )
+        ?=> |_| Exit(status: 1u8)
+    let policy = runner.service_policy(
+        random,
+        source,
+        store_caller(),
+        [
+            runner.local.callee(runner.client.unrecovered_entry(code.describe(read_chat))),
+            runner.local.callee(runner.client.unrecovered_entry(code.describe(write_chat))),
+            runner.local.callee(runner.client.unrecovered_entry(code.describe(tree_at))),
+        ],
+    )
+    let app = App(
+        sessions,
+        clock,
+        random,
+        tasks,
+        net,
+        router: channel.sender(router.to),
+        inbox: None,
+        delivery: None,
+        model: selected_model(args),
+        token: secret.share(gateway_token),
+        jwt: secret.share(jwt_secret),
+    )
+    let grants: runner.Grants[
+        Bytes,
+        Tables,
+        Bytes,
+    ] = runner.Grants(
+        attempt: None,
+        call: None,
+        claim: None,
+        bind: Some(runner.Mint(
+            seed: take service_token,
+            mint: mint_store,
+            mint_bytes: 4096u64,
+            mint_steps: runner.DEFAULT_STEPS,
+        )),
+    )
+    let serving = runner.serve_hosted(
+        args,
+        place_setup(
+            data,
+            clock,
+            random,
+            tasks,
+            args,
+            Some(take grants),
+            Some(http(take app, errors, take policy)),
+        )?,
+    )
+    let _ = task.cancel_join(take source_task)
+    stop_router(take router)
+    take serving
+}

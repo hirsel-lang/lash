@@ -6,9 +6,11 @@ A durable LLM agent harness written in [Hirsel](https://hirsel.ai), and an examp
   with a development gateway (`harness/serve`) and a TypeScript client (`harness/ts-client`).
 - [notes](notes/README.md): an offline notes agent with tools and an approval step.
 
-The repository is one Hirsel workspace (`hirsel.hcfg`) whose members are `harness`,
-`harness/serve`, `harness/ts-client/gateway` and `notes`. Run the commands below from the
-repository root.
+The OpenWebUI gateway runs as a Fleet Place. `lash_hub` authenticates HTTP requests,
+streams OpenAI completions, and stores each caller’s chat-to-Place bindings.
+Each `lash_session` child owns its notes, transcript, and pending approvals.
+
+Run the commands below from the workspace root.
 
 ## The Hirsel toolchain
 
@@ -35,4 +37,17 @@ hirsel check harness
 hirsel test harness
 ```
 
-The same commands take `notes`, `harness/serve` and `harness/ts-client/gateway`.
+The same commands take `notes`, `harness/serve`, `harness/ts-client/gateway`,
+`lash_hub`, and `lash_session`. To exercise both Places on a local Fleet with the
+scripted notes model, run the suite for each backend.
+
+```sh
+python3 tests/run_fleet_openwebui.py --backend cranelift
+python3 tests/run_fleet_openwebui.py --backend llvm
+```
+
+`deployment/build-stack.sh OUT BACKEND` writes `OUT/stack.hcfg` and its immutable
+recipes under `OUT/code`. The Stack binds the Hub to a process-isolated class of
+up to 256 sessions and permits forks. Its sealed secret names are
+`lash_gateway_token` and `lash_jwt` for the Hub and `lash_api_key` for the
+session template. OpenWebUI connects to the Hub’s loopback listener at `/v1`.

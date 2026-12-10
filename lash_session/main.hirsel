@@ -1,0 +1,313 @@
+type Seed: send {
+    services: notes.main.Services,
+    child: lash.ClassSession,
+    preview: Option[Sender[notes.main.PreviewAsk]],
+}
+
+pub type Turn = notes.main.ClassTurn
+
+fn initialize(
+    mut tx: store.Tx,
+    h: notes.main.Handles,
+    caller: runner.Caller,
+    take opening: lash.ClassOpening,
+) -> Result[(), lash.Refused] {
+    lash.initialize_class_session(mut tx, h.harness, caller, take opening)
+}
+
+fn read_preview(
+    g: notes.main.Grants,
+    caller: runner.Caller,
+    take _arg: (),
+) -> Result[Option[lash.preview.Draft], Capacity] waits {
+    let Some(child) = view g.class_session else {
+        return Ok(None)
+    }
+    let Some(to) = view g.preview else {
+        return Ok(None)
+    }
+    if lash.class_reader(child) != caller {
+        return Ok(None)
+    }
+    let (
+        reply,
+        replied,
+    ): (notes.main.PreviewAsk, Receiver[Option[lash.preview.Draft]]) = channel.new(1u64)
+    if let Error(_) = channel.send(to, take reply) {
+        return Ok(None)
+    }
+    match channel.receive(replied) {
+        Ok(take draft) => Ok(take draft),
+        Error(_) => Ok(None),
+    }
+}
+
+fn serve_previews(
+    take start: (lash.preview.Door, String, store.Caller, Receiver[notes.main.PreviewAsk]),
+) waits {
+    let (take door, take group, take caller, take inbox) = take start
+    let obs = lash.preview.observe(door, group, caller)
+    while let Ok(take reply) = channel.receive(inbox) {
+        let draft = match view obs {
+            Some(watch) => lash.preview.read(watch),
+            None => None,
+        }
+        let _ = channel.send(reply, take draft)
+    }
+    if let Some(take watch) = take obs {
+        lash.preview.unobserve(take watch)
+    }
+}
+
+pub fn place(
+    mut reg: runner.Registry[notes.main.Grants, notes.main.Handles],
+) -> Result[(), runner.RegisterError] {
+    notes.main.class_place(mut reg)?
+    runner.transact_recovered(mut reg, code.describe(initialize), 2097152u64, runner.DEFAULT_STEPS)?
+    runner.transact_recovered(
+        mut reg,
+        code.describe(notes.main.class_submit_entry),
+        2097152u64,
+        runner.DEFAULT_STEPS,
+    )?
+    runner.granted(mut reg, code.describe(read_preview), notes.main.BYTES, runner.DEFAULT_STEPS)
+}
+
+pub fn open_entry() -> runner.client.Callee[lash.ClassOpening, Result[(), lash.Refused]] {
+    runner.client.transact_entry(code.describe(initialize))
+}
+
+pub fn submit_entry() -> runner.client.Callee[lash.ChatSubmit, Result[Turn, lash.Refused]] {
+    runner.client.transact_entry(code.describe(notes.main.class_submit_entry))
+}
+
+pub fn preview_entry() -> runner.client.Callee[(), Option[lash.preview.Draft]] {
+    runner.client.granted_entry(code.describe(read_preview))
+}
+
+fn mint(
+    s: Seed,
+    h: notes.main.Handles,
+    ctx: runner.TriggerContext,
+) -> Result[notes.main.Grants, Capacity] {
+    let mut g = notes.main.make_grants(s.services, h, ctx)?
+    g.class_session = Some(clone(s.child))
+    Ok(take g)
+}
+
+fn mint_bind(s: Seed, h: notes.main.Handles, input: ()) -> Result[notes.main.Grants, Capacity] {
+    let mut g = notes.main.bind_grants(s.services, h, input)?
+    g.class_session = Some(clone(s.child))
+    g.preview = match s.preview {
+        Some(to) => Some(channel.sender(to)),
+        None => None,
+    }
+    Ok(take g)
+}
+
+fn bind(
+    g: notes.main.Grants,
+    header: Bytes,
+) -> Result[runner.BindAnswer[runner.BoundCaller], runner.BindRefusal] {
+    let Some(child) = view g.class_session else {
+        return Error(Rejected)
+    }
+    lash.bind_class_session(child, header)
+}
+
+fn config[S: send](
+    data: Dir,
+    clock: Clock,
+    random: Random,
+    tasks: Tasks,
+    args: Args,
+    take grants: Option[runner.Grants[notes.main.Grants, notes.main.Handles, S]],
+) -> Result[runner.HostedConfig[notes.main.Grants, notes.main.Handles, S, ()], Exit] {
+    let mut wire = notes.main.wire()
+    wire.n_granted = 131072u64
+    wire.n_pool = 33554432u64
+    Ok(runner.HostedConfig(
+        directory: data,
+        sizes: notes.main.sizes(),
+        selection: runner.launch_selection(args)?,
+        place: code.describe(place),
+        n_place: 1048576u64,
+        schema: code.describe(notes.main.schema),
+        session: take wire,
+        max_sessions: 8u64,
+        proxies: list.new(),
+        publisher_bytes: Some(4194304u64),
+        tasks,
+        clock,
+        random,
+        stop: runner.Stop(lag_ms: 0u64, grace_ms: 2000u64),
+        wire: Some(runner.wire(code.describe(bind), 16384u64, runner.DEFAULT_STEPS)),
+        grants: take grants,
+        triggers: Some(runner.TriggerConfig(
+            entries: lash.entries(result.unwrap(notes.main.wired())),
+            author: store.Caller(issuer: 0u8, subject: list.new()),
+        )),
+        idle: Some(10000u64),
+        http: None,
+        members: None,
+    ))
+}
+
+pub fn main(
+    data: Dir,
+    clock: Clock,
+    random: Random,
+    tasks: Tasks,
+    args: Args,
+    seed: places.Seed,
+    net: Net,
+    telemetry: Telemetry,
+    out: Stdout,
+    api_key: Secret,
+) -> Result[(), Exit] waits {
+    let Some(
+        _,
+    ) = runner.launch_factory(
+        clock,
+        code.describe(place),
+        code.describe(notes.main.schema),
+        code.describe(serve),
+    )? else {
+        return Ok(())
+    }
+    let none: Option[runner.Grants[notes.main.Grants, notes.main.Handles, ()]] = None
+    runner.store_hosted(config(data, clock, random, tasks, args, take none)?)
+}
+
+fn serve(
+    data: Dir,
+    clock: Clock,
+    random: Random,
+    tasks: Tasks,
+    args: Args,
+    seed: places.Seed,
+    net: Net,
+    telemetry: Telemetry,
+    out: Stdout,
+    api_key: Secret,
+) -> Result[(), Exit] waits {
+    let child = lash.class_session(seed) ?=> |_| Exit(status: 1u8)
+    let group = string.from(places.key_text(places.seed_place(seed)))
+    let model = lash.class_model(child)
+    let address = if model == "scripted" {
+        None
+    } else {
+        let until = At(clock, std.clock.deadline_after_ms(host.mono_ns(clock), 5000u64))
+        let mut ips: List[Ip] = list.new()
+        std.net.lookup(net, mut ips, notes.main.OPENROUTER, until) ?=> |_| Exit(status: 1u8)
+        let mut found: Option[Addr] = None
+        for ip in ips {
+            if let V4(..) = ip {
+                found = Some(Addr(ip: ip, port: 443u16))
+                break
+            }
+        }
+        let Some(address) = found else {
+            return Error(Exit(status: 1u8))
+        }
+        Some(address)
+    }
+    let (
+        to,
+        inbox,
+    ): (
+        Client[notes.main.HelperAsk],
+        Inbox[notes.main.HelperAsk],
+    ) = result.unwrap(conn.new(2u64, bytes 0u64))
+    let helping = task.spawn(tasks, bytes 1048576u64, take inbox, notes.main.summarize_service)
+    let previews = lash.preview.start(tasks, 1048576u64, 4096u64)
+    let door = lash.preview.door(previews)
+    let (
+        preview,
+        preview_requests,
+    ): (Sender[notes.main.PreviewAsk], Receiver[notes.main.PreviewAsk]) = channel.new(8u64)
+    let observing = task.spawn(
+        tasks,
+        bytes 262144u64,
+        (
+            lash.preview.copy_door(door),
+            clone(group),
+            lash.class_reader(child),
+            take preview_requests,
+        ),
+        serve_previews,
+    )
+    let live = match address {
+        Some(
+            a,
+        ) => Some(notes.main.Live(
+            net,
+            address: a,
+            key: secret.share(api_key),
+            out,
+            preview: lash.preview.producer(door),
+            group: clone(group),
+            model: string.from(model),
+        )),
+        None => None,
+    }
+    let services = notes.main.Services(
+        helper: conn.client(to),
+        clock,
+        live: take live,
+        stream: Some(notes.main.Stream(
+            door: lash.preview.producer(door),
+            group: take group,
+            step: None,
+        )),
+    )
+    let bind_seed = Seed(
+        child: clone(child),
+        services: notes.main.Services(helper: conn.client(to), clock, live: None, stream: None),
+        preview: None,
+    )
+    let call_seed = Seed(
+        child: clone(child),
+        services: notes.main.copy_services(bind_seed.services),
+        preview: Some(take preview),
+    )
+    let mut calls = runner.triggers.empty_entries()
+    result
+        .unwrap(runner.triggers.allow(
+        mut calls,
+        result.unwrap(runner.triggers.granted(code.describe(read_preview))),
+    ))
+    let grants = runner.Grants(
+        attempt: Some(runner.Mint(
+            seed: Seed(services: take services, child: take child, preview: None),
+            mint: mint,
+            mint_bytes: 1048576u64,
+            mint_steps: runner.DEFAULT_STEPS,
+        )),
+        call: Some(runner.CallMint(
+            mint: runner.Mint(
+                seed: take call_seed,
+                mint: mint_bind,
+                mint_bytes: 65536u64,
+                mint_steps: runner.DEFAULT_STEPS,
+            ),
+            entries: take calls,
+        )),
+        claim: None,
+        bind: Some(runner.Mint(
+            seed: take bind_seed,
+            mint: mint_bind,
+            mint_bytes: 65536u64,
+            mint_steps: runner.DEFAULT_STEPS,
+        )),
+    )
+    let ran = runner.serve_hosted(
+        args,
+        config(data, clock, random, tasks, args, Some(take grants))?,
+    )
+    let _ = task.join(take observing)
+    lash.preview.stop(take previews)
+    let _ = take to
+    let _ = task.join(take helping)
+    take ran
+}
