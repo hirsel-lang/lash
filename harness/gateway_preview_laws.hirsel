@@ -217,6 +217,7 @@ fn preview_run(
     chunks: u64,
     enabled: bool,
     revoke: bool,
+    cut: Option[PreviewCut],
 ) -> Result[(), u64] waits {
     let mut name = string.with_capacity(32u64)
     let root = result.unwrap(host.mkdtemp(parent, mut name))
@@ -310,6 +311,11 @@ fn preview_run(
         return Error(11u64)
     }
     let dir = result.unwrap(std.dir.narrow(root, "s0"))
+    let input = match cut {
+        Some(CancelDraft) => "preview cancel",
+        Some(DropDraft) => "preview fallback",
+        None => "preview it",
+    }
     let (
         posted,
         _,
@@ -320,7 +326,7 @@ fn preview_run(
         "POST",
         "/sessions/0/messages",
         posting(me, s, 0u64),
-        json(lash.Submit(client_key: "p1", text: "preview it")),
+        json(lash.Submit(client_key: "p1", text: clone(input))),
     )
     if posted != 202u16 {
         return Error(12u64)
@@ -335,6 +341,87 @@ fn preview_run(
         return Error(13u64)
     }
     let _ = conn.send(first, ())
+    if let Some(choice) = cut {
+        let seen = first_draft(mut tab, mut decoder)
+        let _ = take tab
+        if let Some(draft) = seen {
+            if draft.text != "blue " || draft.offset != 0u64 {
+                return Error(50u64)
+            }
+        } else {
+            return Error(50u64)
+        }
+        let Ok(release) = conn.receive(inbox) else {
+            return Error(51u64)
+        }
+        if choice == CancelDraft {
+            let entry = runner.fixture.transact_entry(code.describe(cancel_preview_run))
+            if let Ok(
+                (Ok(Cancelled), _),
+            ) = call_routed(door, 0u64, me, None, entry, 0u64, tasks, clock, random, net) {} else {
+                return Error(52u64)
+            }
+        }
+        let _ = conn.send(release, ())
+        let Some(_) = down_within(door, 0u64, clock) else {
+            return Error(53u64)
+        }
+        if !cut_spend(dir, clock, random, tasks, choice) {
+            return Error(54u64)
+        }
+        let observer = option
+            .unwrap(lash.preview.observe(
+            lash.preview.door(hub),
+            "s0",
+            result.unwrap(lash.gateway.local_identity(me)),
+        ))
+        if let Some(_) = lash.preview.read(observer) {
+            return Error(55u64)
+        }
+        lash.preview.unobserve(take observer)
+        let (
+            posted,
+            _,
+        ) = http(
+            net,
+            clock,
+            port,
+            "POST",
+            "/sessions/0/messages",
+            posting(me, s, 1u64),
+            json(lash.Submit(client_key: "p2", text: "again")),
+        )
+        if posted != 202u16 {
+            return Error(56u64)
+        }
+        let mut reader = browser(net, clock, port, me)?
+        let mut dec = std.sse.decoder(65536u64)
+        let mut follow: List[(u64, Bytes)] = list.new()
+        let mut expected: List[
+            (u64, Bytes),
+        ] = [row_of(0u64, Status("answered")), row_of(1u64, Line("user", clone(input)))]
+        let terminal = if choice == CancelDraft {
+            4u64
+        } else {
+            5u64
+        }
+        if choice == DropDraft {
+            list.push(mut expected, row_of(3u64, Line("assistant", "green")))
+        }
+        list.push(mut expected, row_of(terminal - 1u64, Line("user", "again")))
+        list.push(mut expected, row_of(terminal, Line("assistant", "fresh")))
+        if !read_until_row(mut reader, mut dec, mut follow, "answered", terminal)
+            || !same_rows(follow, expected) {
+            return Error(57u64)
+        }
+        let _ = take reader
+        lash.gateway_http.halt(take served)
+        let _ = task.cancel_join(take tracing)
+        let _ = lash.gateway.stop(take g)
+        lash.preview.stop(take hub)
+        result.unwrap(std.dir.remove_all(parent, name))
+        return Ok(())
+    }
     let mut shown_key: Option[lash.preview.Key] = None
     if enabled {
         let Some(p) = first_draft(mut tab, mut decoder) else {
@@ -582,12 +669,16 @@ fn test_preview_journal_and_reconnect(
     net: Net,
     telemetry: Telemetry,
 ) -> Result[(), u64] waits {
-    preview_run(parent, clock, random, tasks, net, telemetry, 10u64, false, false)
+    preview_run(parent, clock, random, tasks, net, telemetry, 10u64, false, false, None)
         ?=> |n| (100u64 + n)
-    preview_run(parent, clock, random, tasks, net, telemetry, 10u64, true, false)
+    preview_run(parent, clock, random, tasks, net, telemetry, 10u64, true, false, None)
         ?=> |n| (200u64 + n)
-    preview_run(parent, clock, random, tasks, net, telemetry, 10000u64, true, false)
+    preview_run(parent, clock, random, tasks, net, telemetry, 10000u64, true, false, None)
         ?=> |n| (300u64 + n)
+    for cut in [CancelDraft, DropDraft] {
+        preview_run(parent, clock, random, tasks, net, telemetry, 10u64, true, false, Some(cut))
+            ?=> |n| (400u64 + n)
+    }
     Ok(())
 }
 
@@ -700,4 +791,90 @@ fn test_preview_slow_observer_and_retry(tasks: Tasks, clock: Clock) -> Result[()
     lash.preview.unobserve(take other)
     lash.preview.stop(take hub)
     Ok(())
+}
+
+type PreviewCut: key + send = CancelDraft | DropDraft
+
+fn interrupted_preview(r: lash.Request) -> Option[PreviewCut] {
+    for entry in r.messages {
+        match entry {
+            User("preview cancel") => return Some(CancelDraft),
+            User("preview fallback") => return Some(DropDraft),
+            _ => (),
+        }
+    }
+    None
+}
+
+fn cut_answer(text: String) -> lash.Answer {
+    lash.Answer(text: clone(text), calls: list.new(), stop: "stop", usage: usage())
+}
+
+fn interrupted_preview_model(
+    g: Grants,
+    take r: lash.Request,
+    cut: PreviewCut,
+    mut sink: Option[lash.preview.Source],
+) -> Result[lash.Answer, lash.ModelFault] waits {
+    let n = list.len(r.messages)
+    if n > 1u64 {
+        // Only a reopened request with the literal expected history earns
+        // the reply checked by the fresh reader.
+        let valid = match cut {
+            CancelDraft => n == 2u64
+                && match (r.messages[0], r.messages[1]) {
+                    (User("preview cancel"), User("again")) => true,
+                    _ => false,
+                },
+            DropDraft => n == 3u64
+                && match (r.messages[0], r.messages[1], r.messages[2]) {
+                    (
+                        User("preview fallback"),
+                        Assistant(a),
+                        User("again"),
+                    ) => a.text == "green" && list.len(a.calls) == 0u64,
+                    _ => false,
+                },
+        }
+        return if valid {
+            Ok(cut_answer("fresh"))
+        } else {
+            Error(Rejected("unsettled draft leaked into the next request"))
+        }
+    }
+    if !r.stream {
+        return Ok(cut_answer("green"))
+    }
+    let b = provider.bounds()
+    let mut decoder = provider.decoder(b)
+    let mut stream = provider.stream(OpenAi, b)
+    let wire =
+        b"data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"blue \",\"tool_calls\":[{\"index\":0,\"id\":\"partial\",\"type\":\"function\",\"function\":{\"name\":\"tally\",\"arguments\":\"{\"}}]}}]}\n\n"
+    ask_service(g.s.model) ?=> |_| Rejected("preview start unavailable")
+    let _ = provider.feed(mut decoder, mut stream, wire)?
+    if let Some(mut out) = sink {
+        lash.preview.delta(mut out, stream.text)
+    }
+    ask_service(g.s.model) ?=> |_| StreamDropped("draft connection closed")
+    provider.answer(take stream)
+}
+
+fn cut_spend(dir: Dir, clock: Clock, random: Random, tasks: Tasks, mode: PreviewCut) -> bool waits {
+    let mut db = result.unwrap(store.open(tasks, dir, clock, random, runner.triggers.law_options()))
+    let h = result.unwrap(store.bind_declaration(mut db, Open, lash.declare_tables))
+    let rd = result.unwrap(store.reader(db))
+    let snap = store.snapshot(db)
+    let run = option.unwrap(result.unwrap(store.get(rd, snap, h.runs, 0u64)))
+    let tool = lash.EffectKey(run: 0u64, round: 0u64, kind: lash.TOOL, ordinal: 0u64)
+    let absent = match result.unwrap(store.get(rd, snap, h.effects, tool)) {
+        None => true,
+        Some(_) => false,
+    }
+    let finish = match (mode, clone(run.phase)) {
+        (CancelDraft, Finished(Cancelled)) => run.spend.known == 0u64,
+        (DropDraft, Finished(Answered)) => run.spend.known == 15u64,
+        _ => false,
+    }
+    result.unwrap(store.close(take db))
+    absent && finish && run.spend.reserved == 0u64 && run.spend.unresolved == 4096u64
 }

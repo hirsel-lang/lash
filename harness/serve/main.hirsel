@@ -90,6 +90,7 @@ fn listen(
     let stream = Some(notes.main.Stream(
         door: lash.preview.producer(lash.preview.door(hub)),
         group: "",
+        step: None,
     ))
     let seed = notes.main.Services(
         helper: conn.client(ask),

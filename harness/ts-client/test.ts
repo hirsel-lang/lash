@@ -99,11 +99,47 @@ const upstream = await new Promise<number>((ok, fail) => {
 });
 
 // ---- the same-origin server, with faults the checks switch on ----
-let dropAnswer = false; // forward the next POST, then cut the browser's connection unanswered
+let dropAnswer: "headers" | "body" | null = null;
+let severBody: (() => void) | null = null;
+type Post = { path: string; key?: string; credential?: string; body: string };
+const posts: Post[] = [];
 let dropped = 0;
 let busyHistory = false;
 let history503s = 0;
 let streamsOpened = 0;
+let unicodePreview = false;
+let droppedPreview = false;
+const previewOffsets: number[] = [];
+const lf = Buffer.from("\n\n");
+
+function relayPreview(answer: http.IncomingMessage, res: http.ServerResponse) {
+  let pending = Buffer.alloc(0);
+  answer.on("data", (chunk: Buffer) => {
+    pending = Buffer.concat([pending, chunk]);
+    for (let cut; (cut = pending.indexOf(lf)) >= 0; ) {
+      const event = pending.subarray(0, cut + lf.length);
+      pending = pending.subarray(cut + lf.length);
+      if (event.toString("utf8").startsWith("event: preview-delta\n")) {
+        const payload = JSON.parse(event.toString("utf8").split("\n")[1].slice(6));
+        previewOffsets.push(payload.at);
+        if (payload.at === 8 && !droppedPreview) {
+          droppedPreview = true;
+          continue;
+        }
+      }
+      const cjk = event.indexOf(Buffer.from("界"));
+      const emoji = event.indexOf(Buffer.from("🙂"));
+      const split = cjk >= 0 ? cjk : emoji;
+      if (split < 0) {
+        res.write(event);
+      } else {
+        res.write(event.subarray(0, split + 1));
+        res.write(event.subarray(split + 1));
+      }
+    }
+  });
+  answer.on("end", () => res.end(pending));
+}
 const streams = new Set<http.ServerResponse>();
 const files: Record<string, [string, string]> = {
   "/": ["text/html", readFileSync(new URL("example.html", here), "utf8")],
@@ -119,12 +155,34 @@ const server = http.createServer((req, res) => {
     return;
   }
   const drop = req.method === "POST" && dropAnswer;
-  if (drop) dropAnswer = false;
+  if (drop) dropAnswer = null;
+  if (req.method === "POST") {
+    const chunks: Buffer[] = [];
+    req.on("data", (chunk: Buffer) => chunks.push(chunk));
+    req.on("end", () => posts.push({
+      path: req.url!, key: req.headers["idempotency-key"] as string | undefined,
+      credential: req.headers.authorization, body: Buffer.concat(chunks).toString("utf8"),
+    }));
+  }
   if (req.url?.includes("/events")) { streamsOpened += 1; streams.add(res); res.on("close", () => streams.delete(res)); }
   const up = http.request({ port: upstream, host: "127.0.0.1", path: req.url, method: req.method, headers: req.headers }, (answer) => {
-    if (drop) { dropped += 1; answer.resume(); answer.on("end", () => req.socket.destroy()); return; }
+    if (drop) {
+      dropped += 1;
+      if (drop === "headers") {
+        answer.resume();
+        answer.on("end", () => res.destroy());
+      } else {
+        const { "transfer-encoding": _, ...headers } = answer.headers;
+        res.writeHead(answer.statusCode ?? 502, headers);
+        severBody = () => res.destroy();
+        answer.once("data", (chunk: Buffer) => res.write(chunk.subarray(0, 3)));
+        answer.resume();
+      }
+      return;
+    }
     res.writeHead(answer.statusCode ?? 502, answer.headers);
-    answer.pipe(res);
+    if (unicodePreview && req.url?.startsWith("/sessions/0/events")) relayPreview(answer, res);
+    else answer.pipe(res);
   });
   up.on("error", () => res.destroy());
   res.on("close", () => up.destroy());
@@ -152,7 +210,7 @@ async function transcript(session = 0): Promise<Map<number, string>> {
   }
   abort.abort();
   const rows = new Map<number, string>();
-  for (const m of text.slice(0, text.indexOf("event: batch\n")).matchAll(/^data: (.*)$/gm)) {
+  for (const m of text.slice(0, text.indexOf("event: batch\n")).matchAll(/(?:^|\n)data: ([^\n]*)/g)) {
     const row = JSON.parse(m[1]);
     rows.set(row.at, JSON.stringify(row.line));
   }
@@ -187,9 +245,8 @@ const check = (what: string, ok: boolean) => { if (!ok) throw new Error(`${what}
 const assistant = (s: State | null) => s?.rows.filter((r) => "Line" in r.line && r.line.Line[0] === "assistant").at(-1);
 const users = (rows: Map<number, string>) => [...rows.values()].filter((l) => l.includes('"user"')).length;
 let forkClient: Client | null = null;
-let forkReader: Client | null = null;
 const close = () => {
-  client.stop(); forkClient?.stop(); forkReader?.stop();
+  client.stop(); forkClient?.stop();
   server.close();
   for (const s of streams) s.destroy();
   gateway.stdin.end();
@@ -206,7 +263,7 @@ try {
   await until("the first image", () => state?.live === true);
 
   // A send whose answer is lost is resent at the same position and runs once.
-  dropAnswer = true;
+  dropAnswer = "headers";
   const sent = await client.send("The team meeting moved to Thursday.", "k1");
   check("a lost answer is resent and answered", dropped === 1 && sent.status === 202 && client.position === 1);
   await until("the approval hold", () => state?.status === "waiting");
@@ -214,9 +271,31 @@ try {
   const waits = await client.pendingWaits();
   check("note_delete is the pending approval", waits.length === 1 && waits[0].run === 0 && waits[0].round === 1 && waits[0].ordinal === 1);
   const { run, round, ordinal, key } = waits[0];
-  dropAnswer = true;
-  const ruled = await client.decide({ run, round, ordinal, key, allow: true });
-  check("the decision is approved once", dropped === 2 && ruled.status === 200 && ruled.body === "Approved" && client.position === 2);
+  const decision = { run, round, ordinal, key, allow: true };
+  const approvalStart = posts.length;
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = async (...args) => {
+    const response = await originalFetch(...args);
+    if (severBody && response.url.endsWith("/decisions")) {
+      const reader = response.clone().body!.getReader();
+      const { value } = await reader.read();
+      const cut = severBody;
+      severBody = null;
+      cut();
+      void reader.cancel().catch(() => undefined);
+      assert.equal(response.status, 200);
+      assert.equal(new TextDecoder().decode(value), '"Ap');
+    }
+    return response;
+  };
+  dropAnswer = "body";
+  try {
+    const ruled = await client.decide(decision);
+    check("a lost approval body returns the committed receipt",
+      dropped === 2 && ruled.status === 200 && ruled.body === "Approved" && client.position === 2);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
   await until("the first answer", () => state?.status === "answered");
   const forkAt = assistant(state)!.at;
   const pinned = await transcript();
@@ -232,6 +311,18 @@ try {
   drafts.length = 0;
   check("a second send", (await client.send("Thanks.", "k2")).status === 202);
   await until("the second answer", () => state?.status === "answered" && state.draft === null && assistant(state)?.at !== undefined && drafts.length > 2);
+  const approvalPosts = posts.slice(approvalStart);
+  const [original, replay, successor] = approvalPosts;
+  check("approval replay kept its credential, bytes, stream, and position",
+    approvalPosts.length === 3 && original.path === "/sessions/0/decisions" &&
+    replay.path === original.path && original.credential === `Bearer ${me}` &&
+    original.credential === replay.credential && original.body === JSON.stringify(decision) &&
+    original.body === replay.body && original.key === `"${client.stream}.1"` && original.key === replay.key &&
+    successor.path === "/sessions/0/messages" && successor.key === `"${client.stream}.2"`);
+  const secondRows = [...(await transcript())].sort(([a], [b]) => a - b)
+    .map(([, row]) => row)
+    .filter((row) => row === '{"Line":["tool","c4"]}' || row === '{"Line":["user","Thanks."]}');
+  assert.deepEqual(secondRows, ['{"Line":["tool","c4"]}', '{"Line":["user","Thanks."]}']);
   const second = assistant(state)!;
   const answerText = "Line" in second.line ? second.line.Line[1] : "";
   check("every draft is a slice of the answer",
@@ -262,27 +353,90 @@ try {
   check("a reset keeps only the new image", (state?.rows.length ?? 0) <= 4 && state!.older);
   while (await client.loadOlder());
   check("paging after a reset rebuilds the transcript", flat(held(state!)) === flat(await transcript()));
-  // Fork the first answer's cutoff after two more turns have reached the source.
-  const forkSession = await client.fork(forkAt, "fork");
-  check("a repeated fork key returns the same session", (await client.fork(forkAt, "fork")) === forkSession);
-  let forkState: State | null = null;
-  forkClient = new Client({ base, session: forkSession, credential: me, onChange: (s) => { forkState = s; } });
-  forkClient.start();
-  check("the fork accepts its own turn", (await forkClient.send("fork only", "f1")).status === 202);
-  await until("the fork's answer", () => forkState?.status === "answered" && (assistant(forkState)?.at ?? 0) > forkAt);
-  forkClient.stop();
+  // Branch twice at the first answer, then fork a child from red's own answer.
+  const red = await client.fork(forkAt, "red");
+  const blue = await client.fork(forkAt, "blue");
+  assert.equal(await client.fork(forkAt, "red"), red);
 
-  let forkImage: State | null = null;
-  forkReader = new Client({ base, session: forkSession, credential: me, tail: 1, page: 64, onChange: (s) => { forkImage = s; } });
-  forkReader.start();
-  await until("the fork tail", () => forkImage?.live === true && forkImage.status === "answered");
-  while (await forkReader.loadOlder());
-  const forkRows = held(forkImage!);
-  const inherited = new Map([...forkRows].filter(([at]) => at <= forkAt));
-  check("fork paging sees the pinned prefix and its own rows",
-    flat(inherited) === flat(pinned) && flat(forkRows) === flat(await transcript(forkSession)) &&
-    users(forkRows) === 2 && [...forkRows.values()].includes(JSON.stringify({ Line: ["user", "fork only"] })));
-  forkReader.stop();
+  type Line = ["user" | "assistant", string];
+  const branchLines = (rows: Map<number, string>) => [...rows].sort(([a], [b]) => a - b)
+    .filter(([at]) => at > forkAt).map(([, row]) => JSON.parse(row).Line);
+  const prefix = (rows: Map<number, string>) => new Map([...rows].filter(([at]) => at > 0 && at <= forkAt));
+  const checkBranch = async (id: number, suffix: Line[]) => {
+    const rows = await transcript(id);
+    assert.equal(flat(prefix(rows)), flat(prefix(pinned)));
+    assert.deepEqual(branchLines(rows), suffix);
+  };
+  const branchTurn = async (id: number, text: string, key: string, answer: string, fork = false) => {
+    let image: State | null = null;
+    forkClient = new Client({ base, session: id, credential: me, tail: 1, page: 2, onChange(s) { image = s; } });
+    forkClient.start();
+    try {
+      await until("the selected branch image", () => image?.live === true);
+      const before = assistant(image)?.at ?? forkAt;
+      assert.equal((await forkClient.send(text, key)).status, 202);
+      await until("the selected branch answer", () =>
+        image?.status === "answered" && (assistant(image)?.at ?? 0) > before);
+      assert.deepEqual(assistant(image)?.line, { Line: ["assistant", answer] });
+      while (await forkClient.loadOlder());
+      assert.equal(flat(held(image!)), flat(await transcript(id)));
+      if (fork) return await forkClient.fork(assistant(image)!.at, "leaf");
+    } finally {
+      forkClient.stop();
+    }
+  };
+
+  const redSuffix: Line[] = [["user", "my color is red"], ["assistant", "noted"]];
+  const blueSuffix: Line[] = [["user", "my color is blue"], ["assistant", "noted"]];
+  const leaf = (await branchTurn(red, "my color is red", "red-fact", "noted", true))!;
+  await branchTurn(blue, "my color is blue", "blue-fact", "noted");
+  await checkBranch(red, redSuffix);
+  await checkBranch(blue, blueSuffix);
+  await branchTurn(blue, "which?", "blue-resume", "blue");
+  blueSuffix.push(["user", "which?"], ["assistant", "blue"]);
+  await checkBranch(red, redSuffix);
+  await checkBranch(blue, blueSuffix);
+  await branchTurn(red, "which?", "red-resume", "red");
+  await checkBranch(leaf, redSuffix);
+  redSuffix.push(["user", "which?"], ["assistant", "red"]);
+  await checkBranch(red, redSuffix);
+  await checkBranch(blue, blueSuffix);
+  await branchTurn(leaf, "which?", "leaf-resume", "red");
+  await checkBranch(leaf, redSuffix);
+  await checkBranch(red, redSuffix);
+  await checkBranch(blue, blueSuffix);
+  console.log("ok saved branch IDs select independent transcripts and prompts");
+
+  // Observe each draft before allowing the scripted model to publish the next.
+  unicodePreview = true;
+  const beforeUnicode = streamsOpened;
+  for (const stream of streams) stream.destroy();
+  await until("Unicode stream", () => streamsOpened > beforeUnicode && state?.live === true);
+  const unicodeStart = assistant(state)!.at;
+  const unicodeText = "A界🙂x tail";
+  assert.equal((await client.send("unicode preview", "unicode")).status, 202);
+  await until("the Unicode model's thinking image", () => state?.status === "thinking");
+  await command("preview-next");
+  await until("split CJK preview", () => state?.draft?.text === "A界");
+  assert.equal(state!.draft!.offset, 0);
+  await command("preview-next");
+  await until("split emoji delta", () => state?.draft?.text === "A界🙂");
+  assert.equal(new TextEncoder().encode(state!.draft!.text).length, 8);
+  await command("preview-next");
+  await until("dropped Unicode delta", () => droppedPreview);
+  const beforeGap = streamsOpened;
+  await command("preview-next");
+  await until("image after the gap", () =>
+    streamsOpened > beforeGap && state?.live === true && state.draft?.text === unicodeText);
+  assert.deepEqual(previewOffsets, [4, 8, 9]);
+  await command("preview-next");
+  await until("committed Unicode answer", () =>
+    state?.status === "answered" && state.draft === null && (assistant(state)?.at ?? 0) > unicodeStart);
+  assert.deepEqual(assistant(state)?.line, { Line: ["assistant", unicodeText] });
+  unicodePreview = false;
+  while (await client.loadOlder());
+  assert.equal(flat(held(state!)), flat(await transcript()));
+  console.log("ok split UTF-8 previews recover from a missing delta and commit literal U+2028");
 
   async function settleRelease(decision: ReleaseDecision, expected: string) {
     const previous = assistant(state)!.at;

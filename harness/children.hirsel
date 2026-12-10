@@ -644,14 +644,8 @@ fn check_child_policy[G: send, App: inert + send](
         name: clone(call.name),
         args: Inline(clone(owner.request.args)),
     )
-    let repaired_ok = match repaired(t, a.limits, mut repaired_call) {
-        Ok(
-            (),
-        ) => same_args(repaired_call.args, call.args)
-            && checked_arguments(t, a.limits, repaired_call.args) == Ok(()),
-        Error(_) => false,
-    }
-    if !repaired_ok {
+    if admitted_arguments(t, a.limits, mut repaired_call) != Ok(())
+        || !same_args(repaired_call.args, call.args) {
         return Ok(false)
     }
     let run = child_run(tx, h, key)?

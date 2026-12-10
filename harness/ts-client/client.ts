@@ -115,18 +115,19 @@ export class Client {
 
   private post(path: string, body: string): Promise<{ status: number; body: unknown }> {
     const run = async () => {
+      const url = this.url(path);
+      const headers = { ...this.headers(), "Idempotency-Key": `"${this.stream}.${this.position}"`, "Content-Type": "application/json" };
       for (let wait = 50; ; wait = Math.min(wait * 2, 2000)) {
-        let r: Response | null = null;
+        let answer: { status: number; text: string } | undefined;
         try {
-          r = await fetch(this.url(path), {
-            method: "POST", body,
-            headers: { ...this.headers(), "Idempotency-Key": `"${this.stream}.${this.position}"`, "Content-Type": "application/json" },
-          });
-        } catch { /* no answer: resend the same bytes at the same position */ }
-        if (r && r.status !== 503) {
-          if (r.status !== 401 && r.status !== 403) this.position += 1;
-          const text = await r.text();
-          return { status: r.status, body: text ? JSON.parse(text) : null };
+          const r = await fetch(url, { method: "POST", body, headers });
+          if (r.status === 503) await r.body?.cancel();
+          else answer = { status: r.status, text: await r.text() };
+        } catch { /* an incomplete reply leaves the request at the same position */ }
+        if (answer) {
+          const { status, text } = answer;
+          if (status !== 401 && status !== 403) this.position += 1;
+          return { status, body: text ? JSON.parse(text) : null };
         }
         if (this.stopped) throw new Error("client stopped");
         await new Promise((ok) => setTimeout(ok, wait));

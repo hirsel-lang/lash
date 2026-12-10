@@ -928,8 +928,8 @@ pub fn feed(
     }
 }
 
-// The answer, only after the terminator and a stop reason; every tool call's
-// arguments must be JSON.
+// A terminated length-limited reply retains text and usage. Its tool
+// fragments do not become calls, even if a fragment happens to parse.
 pub fn answer(take st: Stream) -> Result[lash.Answer, lash.ModelFault] {
     if !st.done {
         return Error(StreamDropped("stream ended before its terminator"))
@@ -937,8 +937,20 @@ pub fn answer(take st: Stream) -> Result[lash.Answer, lash.ModelFault] {
     if string.byte_len(st.stop) == 0u64 {
         return Error(Rejected("stream ended without a stop reason"))
     }
+    let truncated = match st.dialect {
+        OpenAi => st.stop == "length",
+        Anthropic => st.stop == "max_tokens",
+    }
     let Stream(text: take text, parts: take parts, stop: take stop, usage: take usage, ..) = take st
     let mut calls: List[lash.Call] = list.new()
+    if truncated {
+        return Ok(lash.Answer(
+            text: take text,
+            calls: take calls,
+            stop: take stop,
+            usage: take usage,
+        ))
+    }
     for p in parts {
         let args = if string.byte_len(p.args) == 0u64 {
             "{}"

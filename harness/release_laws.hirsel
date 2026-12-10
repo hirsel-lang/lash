@@ -7,16 +7,29 @@ fn answered_with(
     tasks: Tasks,
     take call: lash.Call,
 ) -> store.Db waits {
+    answered_calls(dir, clock, random, tasks, [take call])
+}
+
+fn answered_calls(
+    dir: Dir,
+    clock: Clock,
+    random: Random,
+    tasks: Tasks,
+    take calls: List[lash.Call],
+) -> store.Db waits {
     let mut db = result.unwrap(store.open(tasks, dir, clock, random, runner.triggers.law_options()))
     let h = result.unwrap(store.bind_declaration(mut db, Migrate, lash.declare_tables))
     let filled = store.run(
         mut db,
         None,
-        (store.copy_env(call), store.copy_env(h)),
+        (store.copy_env(calls), store.copy_env(h)),
         fn(mut tx, call_env) -> Result[(), store.Error] {
-            let mut calls: List[lash.Call] = list.new()
-            list.push(mut calls, clone(call_env.0))
-            let answer = lash.Answer(text: "", calls: take calls, stop: "tool_use", usage: usage())
+            let answer = lash.Answer(
+                text: "",
+                calls: clone(call_env.0),
+                stop: "tool_use",
+                usage: usage(),
+            )
             store.put(mut tx, call_env.1.entries, 0u64, User("go"))?
             store.put(mut tx, call_env.1.entries, 1u64, Assistant(clone(answer)))?
             store.put(

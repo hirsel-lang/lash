@@ -221,7 +221,8 @@ pub type Live: cross {
 // A scripted session's draft: the preview hub and the session's group.
 pub type Stream: cross {
     door: lash.preview.Producer,
-    group: String
+    group: String,
+    step: Option[Client[Client[()]]]
 }
 
 pub type Services: cross {
@@ -245,7 +246,15 @@ pub fn copy_stream(s: Option[Stream], group: String) -> Option[Stream] {
     let Some(d) = view s else {
         return None
     }
-    Some(Stream(door: lash.preview.copy_producer(d.door), group: string.from(group)))
+    let step = match d.step {
+        Some(next) => Some(conn.client(next)),
+        None => None,
+    }
+    Some(Stream(
+        door: lash.preview.copy_producer(d.door),
+        group: string.from(group),
+        step: take step,
+    ))
 }
 
 pub fn copy_live(l: Live, group: String) -> Live {
@@ -362,12 +371,25 @@ fn returned(r: lash.Request, id: String) -> String {
 
 // Three rounds, chosen by how many tool results the request carries.
 fn scripted_model(g: Grants, take r: lash.Request) -> Result[lash.Answer, lash.ModelFault] waits {
+    let test_script = match g.stream {
+        Some(stream) => match stream.step {
+            Some(_) => true,
+            None => false,
+        },
+        None => false,
+    }
     let mut results = 0u64
     let mut prompt = string.new()
+    let mut color = string.new()
     for e in r.messages {
         match e {
             User(text) => {
                 prompt = string.from(text)
+                if text == "my color is red" {
+                    color = "red"
+                } else if text == "my color is blue" {
+                    color = "blue"
+                }
             },
             ToolResult(_, _, _) => {
                 results += 1u64
@@ -381,6 +403,12 @@ fn scripted_model(g: Grants, take r: lash.Request) -> Result[lash.Answer, lash.M
         words = "READY"
     } else if prompt == "Reply with FORKED and nothing else." {
         words = "FORKED"
+    } else if test_script && (prompt == "my color is red" || prompt == "my color is blue") {
+        words = "noted"
+    } else if test_script && prompt == "which?" {
+        words = take color
+    } else if test_script && prompt == "unicode preview" {
+        words = "A界🙂x tail"
     } else if let Some((written, result)) = scripted_release(r) {
         if let Some(text) = result {
             words = string.from(text)
@@ -478,6 +506,19 @@ fn scripted_release(r: lash.Request) -> Option[(bool, Option[String])] {
     }
 }
 
+fn preview_step(step: Client[Client[()]]) -> Result[(), lash.ModelFault] waits {
+    let (
+        reply,
+        replied,
+    ): (
+        Client[()],
+        Inbox[()],
+    ) = conn.new(1u64, bytes 0u64) ?=> |_| Rejected("preview step unavailable")
+    conn.send(step, take reply) ?=> |_| Rejected("preview step unavailable")
+    conn.receive(replied) ?=> |_| Rejected("preview step unavailable")
+    Ok(())
+}
+
 // The scripted answer, its text drafted in eight pieces over about a second.
 fn scripted_stream(
     g: Grants,
@@ -485,6 +526,21 @@ fn scripted_stream(
     mut sink: Option[lash.preview.Source],
 ) -> Result[lash.Answer, lash.ModelFault] waits {
     let answer = scripted_model(g, take request)?
+    if answer.text == "A界🙂x tail" {
+        if let Some(stream) = view g.stream {
+            if let Some(step) = view stream.step {
+                // The gateway attaches its draft observer before the thinking image.
+                preview_step(step)?
+                for piece in ["A界", "🙂", "x", " tail"] {
+                    if let Some(mut p) = sink {
+                        lash.preview.delta(mut p, piece)
+                    }
+                    preview_step(step)?
+                }
+                return Ok(take answer)
+            }
+        }
+    }
     let n = string.byte_len(answer.text)
     if list.len(answer.calls) == 0u64 && n > 0u64 {
         let mut from = 0u64

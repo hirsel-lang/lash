@@ -193,7 +193,9 @@ fn tally(read_handle: store.Reader, snap: store.Snapshot, h: lash.Handles, n: u6
     t
 }
 
-type Cut: send = Reached(bool, bool) | Beyond
+type Cut: send = Reached(bool, bool, DeliveryCut) | Beyond
+
+type DeliveryCut: key + send = OtherCut | ReceiptLost | ReceiptSurvived
 
 const MATRIX_IDLE_MS: u64 = 100u64
 
@@ -268,24 +270,37 @@ fn matrix_case(
     cut_seed: u64,
 ) -> Cut waits {
     let (seed_dir, seed_server) = mount(tasks, clock, std.sim.fs.new(), std.sim.world.plan(0u64))
-    if scenario == ToolAndAnswer {
-        seed_session(seed_dir, clock, random, tasks)
-    } else {
+    if scenario == ApprovalAndPark {
         seed_with(seed_dir, clock, random, tasks, matrix_agent(), result.unwrap(matrix_wired()))
+    } else {
+        let mut agent = crash_agent()
+        if scenario == DuplicateModel {
+            agent.charge = BoundedDuplicate(1u64)
+        }
+        seed_with(seed_dir, clock, random, tasks, agent, result.unwrap(wired()))
     }
     let (seeded, _) = unmount(take seed_dir, take seed_server)
     let mut faults = std.sim.world.plan(site)
     std.sim.world.script(mut faults, site, Eio)
-    let (model, model_in): (Sender[ModelAsk], Receiver[ModelAsk]) = channel.new(4u64)
-    let (tool, tool_in): (Sender[ToolAsk], Receiver[ToolAsk]) = channel.new(4u64)
-    let models = task.spawn(
-        tasks,
-        bytes 65536u64,
-        MatrixModel(inbox: take model_in, scenario: scenario),
-        matrix_model,
-    )
-    let tools = task.spawn(tasks, bytes 65536u64, take tool_in, answering_tools)
-    let services = Services(model: take model, tool: take tool, blobs: None)
+    let (services, models, tools) = if scenario == DuplicateModel {
+        let mut first = script_step(0u64, 0u64, script_text("OK"))
+        first.messages = Some([User("bump it")])
+        let mut retry = script_step(0u64, 0u64, script_text("OK"))
+        retry.attempt = 1u64
+        retry.messages = Some([User("bump it")])
+        open_peer(tasks, [take first, take retry], 1048576u64)
+    } else {
+        let (model, model_in): (Sender[ModelAsk], Receiver[ModelAsk]) = channel.new(4u64)
+        let (tool, tool_in): (Sender[ToolAsk], Receiver[ToolAsk]) = channel.new(4u64)
+        let models = task.spawn(
+            tasks,
+            bytes 65536u64,
+            MatrixModel(inbox: take model_in, scenario: scenario),
+            matrix_model,
+        )
+        let tools = task.spawn(tasks, bytes 65536u64, take tool_in, answering_tools)
+        (Services(model: take model, tool: take tool, blobs: None), take models, take tools)
+    }
     let (first_dir, first_server) = mount(tasks, clock, take seeded, take faults)
     let (
         first,
@@ -326,6 +341,7 @@ fn matrix_case(
         let _ = task.join(take tools)
         return Beyond
     }
+    let first_deliveries = model_asked(services)
     let mut cut = take image
     let mut cutting = std.sim.world.plan(cut_seed)
     std.sim.fs.crash(mut cut, mut cutting)
@@ -366,6 +382,57 @@ fn matrix_case(
         .unwrap(result.unwrap(store.get(result.unwrap(store.reader(db)), snap, h.session, 0u64)))
     let run = option
         .unwrap(result.unwrap(store.get(result.unwrap(store.reader(db)), snap, h.runs, 0u64)))
+    let duplicated = if scenario == DuplicateModel {
+        let request_key = lash.EffectKey(run: 0u64, round: 0u64, kind: lash.MODEL, ordinal: 0u64)
+        let reader = result.unwrap(store.reader(db))
+        let effect = option.unwrap(result.unwrap(store.get(reader, snap, h.effects, request_key)))
+        let reply = result.unwrap(store.get(reader, snap, h.entries, 2u64))
+        let requests = peer_requests(services)
+        let mut coherent = true
+        for request in requests {
+            if request.key != b"\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00"
+                || !same_messages(request.messages, [User("bump it")])
+                || (list.len(requests) == 2u64 && bytes_of(request) != bytes_of(requests[0])) {
+                coherent = false
+            }
+        }
+        let unsettled = if effect.dispatches == 2u64 {
+            4096u64
+        } else {
+            0u64
+        }
+        let terminal = match (clone(run.phase), reply) {
+            (
+                Finished(Answered),
+                Some(Assistant(answer)),
+            ) => answer.text == "OK" && list.len(answer.calls) == 0u64,
+            _ => false,
+        }
+        let delivery = if list.len(requests) == 2u64 {
+            ReceiptLost
+        } else if first_deliveries == 1u64 && effect.dispatches == 1u64 {
+            ReceiptSurvived
+        } else {
+            OtherCut
+        }
+        Some((
+            coherent
+                && terminal
+                && session.active_run == None
+                && session.next_pos == 3u64
+                && ran == 0u64
+                && list.len(requests) >= 1u64
+                && list.len(requests) <= effect.dispatches
+                && effect.dispatches <= 2u64
+                && (first_deliveries == 1u64 || list.len(requests) == 1u64)
+                && run.spend.known == 15u64
+                && run.spend.reserved == 0u64
+                && run.spend.unresolved == unsettled,
+            delivery,
+        ))
+    } else {
+        None
+    }
     let t = tally(result.unwrap(store.reader(db)), snap, h, session.next_pos)
     let extra = scenario == ApprovalAndPark
     let approvals = !extra || approval_rows(result.unwrap(store.reader(db)), snap, h, t.answers)
@@ -381,6 +448,9 @@ fn matrix_case(
     let _ = take t2
     let _ = task.join(take models)
     let _ = task.join(take tools)
+    if let Some((ok, delivery)) = duplicated {
+        return Reached(first_ended && second_ended && ok, poisoned, delivery)
+    }
     let doubts = if doubt {
         1u64
     } else {
@@ -433,6 +503,7 @@ fn matrix_case(
             && shape
             && approvals,
         poisoned,
+        OtherCut,
     )
 }
 
@@ -475,21 +546,27 @@ fn check_matrix(
 ) -> () waits {
     let mut site = 0u64
     let mut poisoned = 0u64
+    let mut lost_receipt = false
+    let mut survived_receipt = false
     loop {
         let job = MatrixJob(clock, random, tasks, net, telemetry, scenario, site)
         let cut = result
             .unwrap(task.join(task.spawn(tasks, bytes MATRIX_CASE_BYTES, take job, matrix_job)))
         match cut {
             Beyond => break,
-            Reached(true, saw_poison) => if saw_poison {
-                poisoned += 1u64
+            Reached(true, saw_poison, delivery) => {
+                if saw_poison {
+                    poisoned += 1u64
+                }
+                lost_receipt = lost_receipt || delivery == ReceiptLost
+                survived_receipt = survived_receipt || delivery == ReceiptSurvived
             },
-            Reached(false, _) => {
+            Reached(false, _, _) => {
                 let mut why = string.from(
-                    if scenario == ToolAndAnswer {
-                        "tool crash matrix: filesystem operation "
-                    } else {
-                        "approval and park crash matrix: filesystem operation "
+                    match scenario {
+                        ToolAndAnswer => "tool crash matrix: filesystem operation ",
+                        ApprovalAndPark => "approval and park crash matrix: filesystem operation ",
+                        DuplicateModel => "paid-call crash matrix: filesystem operation ",
                     },
                 )
                 string.push_u64(mut why, site)
@@ -504,6 +581,9 @@ fn check_matrix(
     }
     if poisoned == 0u64 {
         fail("crash matrix: no EIO exited an online head with a poison error")
+    }
+    if scenario == DuplicateModel && !(lost_receipt && survived_receipt) {
+        fail("paid-call crash matrix missed one side of the receipt commit")
     }
 }
 
@@ -520,25 +600,43 @@ fn test_crash_matrix(
         // The ordinary law sweeps every site. A campaign seed samples a
         // scenario, EIO site and crash image, with a reached site required.
         let mut plan = std.sim.world.plan(seed)
-        let scenario = if std.sim.world.pick(mut plan, 2u64) == 0u64 {
-            ToolAndAnswer
-        } else {
-            ApprovalAndPark
+        let scenario = match std.sim.world.pick(mut plan, 3u64) {
+            0u64 => ToolAndAnswer,
+            1u64 => ApprovalAndPark,
+            _ => DuplicateModel,
         }
         let site = std.sim.world.pick(mut plan, 256u64)
         let cut_seed = std.sim.world.pick(mut plan, 0xffffffffffffffffu64)
         match matrix_case(clock, random, tasks, net, telemetry, scenario, site, cut_seed) {
-            Reached(true, _) => return Ok(()),
-            Reached(false, _) => return Error(()),
+            Reached(true, _, _) => return Ok(()),
+            Reached(false, _, _) => return Error(()),
             Beyond => (),
         }
         match matrix_case(clock, random, tasks, net, telemetry, scenario, site % 20u64, cut_seed) {
-            Reached(true, _) => return Ok(()),
+            Reached(true, _, _) => return Ok(()),
             _ => return Error(()),
         }
     }
     check_matrix(clock, random, tasks, net, telemetry, ToolAndAnswer)
     check_matrix(clock, random, tasks, net, telemetry, ApprovalAndPark)
+    check_matrix(clock, random, tasks, net, telemetry, DuplicateModel)
+    Ok(())
+}
+
+@test
+fn test_ingress_compaction_crash_matrix(
+    clock: Clock,
+    random: Random,
+    tasks: Tasks,
+    net: Net,
+    telemetry: Telemetry,
+) -> Result[(), ()] waits {
+    check_ingress_cuts(clock, random, tasks)
+    for delivered in 0u64 .. 3u64 {
+        if !queued_compaction_cut(clock, random, tasks, net, telemetry, delivered) {
+            fail("queued compaction disagreed after cut with \(delivered) deliveries")
+        }
+    }
     Ok(())
 }
 
@@ -632,16 +730,17 @@ fn late_model_service(take seed: LateModelSeed) -> () waits {
     let mut asked = 0u64
     while let Ok(take request) = channel.receive(inbox) {
         match take request {
-            Ask(after_tool, reply) => {
+            Ask(r, reply) => {
                 asked += 1u64
                 if asked == 1u64 && hold_ms > 0u64 {
                     std.clock.sleep_ns(clock, hold_ms * 1000000u64)
                 }
-                let _ = channel.send(reply, scripted_answer(after_tool))
+                let _ = channel.send(reply, Ok(scripted_answer(request_after_tool(r))))
             },
             Asked(reply) => {
                 let _ = channel.send(reply, asked)
             },
+            Requests(_) => fail("this peer has no request journal"),
         }
     }
 }
@@ -662,6 +761,7 @@ fn late_tool_service(take seed: LateToolSeed) -> () waits {
             Ran(reply) => {
                 let _ = channel.send(reply, ran)
             },
+            Mutations(_) => fail("this peer has no mutation journal"),
         }
     }
 }
@@ -1150,4 +1250,653 @@ fn catalog_agent() -> lash.Agent[Grants, ()] {
     a.mcp_peer = Some(code.describe(unused_peer))
     list.push(mut a.gates, lash.Gate(name: "approval", check: code.describe(hold_gate)))
     a
+}
+
+fn write_37(
+    mut tx: store.Tx,
+    h: lash.Handles,
+    app: (),
+    inv: lash.Invoke,
+) -> Result[lash.Reply, lash.Fault] {
+    fixture_status(mut tx, h, 41u64, "37")?
+    Ok(Now(string.into_bytes("set 37")))
+}
+
+fn read_37(
+    mut tx: store.Tx,
+    h: lash.Handles,
+    app: (),
+    inv: lash.Invoke,
+) -> Result[lash.Reply, lash.Fault] {
+    let row = store.fetch(tx, h.views, 41u64) ?=> |_| Unavailable
+    let Some(Status(text)) = row else {
+        return Error(Unavailable)
+    }
+    Ok(Now(string.into_bytes("read \(text)")))
+}
+
+@test
+fn test_inside_round_reads_the_previous_member_write(
+    parent: Dir,
+    clock: Clock,
+    random: Random,
+    tasks: Tasks,
+) -> Result[(), String] waits {
+    let mut name = string.with_capacity(32u64)
+    let dir = result.unwrap(host.mkdtemp(parent, mut name))
+    let calls: List[
+        lash.Call,
+    ] = [
+        lash.Call(id: "a", name: "set", args: Inline(b"{}")),
+        lash.Call(id: "b", name: "read", args: Inline(b"{}")),
+    ]
+    let mut db = answered_calls(dir, clock, random, tasks, clone(calls))
+    let h = result.unwrap(store.bind_declaration(mut db, Open, lash.declare_tables))
+    let seeded = store.run(
+        mut db,
+        None,
+        h,
+        fn(mut tx, h) -> Result[(), lash.Fault] {
+            fixture_status(mut tx, h, 41u64, "0")
+        },
+    )
+    if let Ok(Committed(_)) = seeded {} else {
+        return Error("the initial register did not commit")
+    }
+    let mut a = crash_agent()
+    list.push(mut a.tools, lash.inside("set", "sets the register", "{}", code.describe(write_37)))
+    list.push(mut a.tools, lash.inside("read", "reads the register", "{}", code.describe(read_37)))
+    for _ in 0u64 .. 3u64 {
+        kick(mut db, a)
+    }
+    let mut step = script_step(0u64, 1u64, script_text("read"))
+    step
+        .messages = Some([
+        User("go"),
+        tool_answer(calls),
+        ToolResult("a", Returned(Inline(b"set 37")), lash.Presented(text: "set 37", error: false)),
+        ToolResult(
+            "b",
+            Returned(Inline(b"read 37")),
+            lash.Presented(text: "read 37", error: false),
+        ),
+    ])
+    let request = asked_at(mut db, 0u64, 1u64)
+    let ok = check_peer_prompt(tasks, h, take request, take step)
+        && read_fixture_status(db, h, 41u64) == "37"
+    result.unwrap(store.close(take db))
+    result.unwrap(std.dir.remove_all(parent, name))
+    if ok {
+        Ok(())
+    } else {
+        Error("the model did not see the ordered write and dependent read")
+    }
+}
+
+fn blob_wire_matches(dialect: provider.Dialect, r: lash.Request, expected: String) -> bool {
+    let model = provider.Model(
+        dialect: dialect,
+        name: "scripted",
+        max_tokens: 32u64,
+        cache_control: Off,
+    )
+    let wire = result.unwrap(provider.body(model, r))
+    let (id, body) = match dialect {
+        Anthropic => ("/messages/2/content/0/tool_use_id", "/messages/2/content/0/content"),
+        OpenAi => ("/messages/2/tool_call_id", "/messages/2/content"),
+    }
+    region json {
+        let doc = result.unwrap(std.json.parse(json, wire))
+        if let (
+            Some(Str(call)),
+            Some(Str(body_text)),
+        ) = (std.json.pointer(doc, id), std.json.pointer(doc, body)) {
+            text.as_string(call) == "c1" && text.as_string(body_text) == expected
+        } else {
+            false
+        }
+    }
+}
+
+fn blob_wire_place(
+    mut r: runner.Registry[Grants, lash.Handles],
+) -> Result[(), runner.RegisterError] {
+    // The inline case settles and records both the raw result and its 64 KiB
+    // presentation. The spill cases store a small reference and excerpt.
+    lash.register_standard(
+        mut r,
+        code.describe(advance),
+        code.describe(effect),
+        code.describe(settle),
+        lash.select_handles,
+        1048576u64,
+        8388608u64,
+    )
+}
+
+fn law_blob_wire(
+    parent: Dir,
+    clock: Clock,
+    random: Random,
+    tasks: Tasks,
+    net: Net,
+    telemetry: Telemetry,
+) -> bool waits {
+    let (blob, server) = blob_fixture(tasks, clock, random, BLOB_SIZE, 7u64)
+    let (world, _) = std.sim.world.new(2u64, 0u64, 0u64)
+    let (stop, finishing): (Sender[()], Receiver[()]) = channel.new(1u64)
+    let keeper = task.spawn(
+        tasks,
+        bytes 65536u64,
+        KeepServer(world: take world, real: clock, stop: take finishing),
+        keep_blob_server,
+    )
+    let mut matched = true
+    for (
+        args,
+        count,
+        suffix,
+    ) in [
+        ("{\"inline\":true}", 65536u64, "A"),
+        ("{}", 65537u64, "A"),
+        ("{\"different\":true}", 65537u64, "Z"),
+    ] {
+        let mut name = string.with_capacity(32u64)
+        let dir = result.unwrap(host.mkdtemp(parent, mut name))
+        seed_session(dir, clock, random, tasks)
+        let (tool, tool_in): (Sender[ToolAsk], Receiver[ToolAsk]) = channel.new(4u64)
+        let tools = task.spawn(tasks, bytes 262144u64, take tool_in, blob_tools)
+        let mut first = script_step(
+            0u64,
+            0u64,
+            Typed(Ok(lash.Answer(
+                text: "",
+                calls: [bump_call(clone(args))],
+                stop: "tool_use",
+                usage: usage(),
+            ))),
+        )
+        first.messages = Some([User("bump it")])
+        let (
+            model,
+            models,
+        ) = open_model_peer(
+            tasks,
+            [take first, script_step(0u64, 1u64, script_text("done"))],
+            2097152u64,
+        )
+        let s = Services(model: take model, tool: take tool, blobs: Some(copy_blob_fixture(blob)))
+        let mut settings = blob_settings(
+            dir,
+            clock,
+            random,
+            tasks,
+            net,
+            telemetry,
+            copy_services(s),
+        )
+        settings.place = code.describe(blob_wire_place)
+        let (life, _stop_life, _) = launch(tasks, take settings)
+        let _ = result.unwrap(result.unwrap(task.join(take life)))
+        let mut db = result
+            .unwrap(store.open(tasks, dir, clock, random, runner.triggers.law_options()))
+        let req = asked_at(mut db, 0u64, 1u64)
+        let actual = entry_at(mut db, 3u64)
+        let mut expected = if count == 65536u64 {
+            repeated_text("A", count)
+        } else {
+            repeated_text("A", 2037u64)
+        }
+        if count == BLOB_SIZE {
+            string.push(mut expected, "\n[61464 bytes omitted]\n")
+            string.push(mut expected, repeated_text(suffix, 2036u64))
+        }
+        let bytes_ok = match actual {
+            Some(
+                ToolResult("c1", Returned(Inline(raw)), _),
+            ) if count == 65536u64 => raw == blob_bytes(65536u64),
+            Some(ToolResult("c1", Returned(Blob(reference)), _)) if count == BLOB_SIZE => {
+                let mut client = result.unwrap(blob_client(blob))
+                let until = s3.deadline_after_ms(client, 1000u64)
+                let readback = result
+                    .unwrap(lash.read_blob(mut client, reference, BLOB_SIZE, until))
+                let mut original = repeated_text("A", 32768u64)
+                string.push(mut original, repeated_text(suffix, 32769u64))
+                readback == string.as_bytes(original) && reference.excerpt == Some(clone(expected))
+            },
+            _ => false,
+        }
+        matched = matched
+            && bytes_ok
+            && blob_wire_matches(Anthropic, req, expected)
+            && blob_wire_matches(OpenAi, req, expected)
+        result.unwrap(store.close(take db))
+        drop(take s)
+        result.unwrap(task.join(take models))
+        result.unwrap(task.join(take tools))
+        result.unwrap(std.dir.remove_all(parent, name))
+    }
+    result.unwrap(channel.send(stop, ()))
+    result.unwrap(task.join(take keeper))
+    drop(take blob)
+    let _ = result.unwrap(task.join(take server))
+    matched
+}
+
+fn queued_compaction_cut(
+    clock: Clock,
+    random: Random,
+    tasks: Tasks,
+    net: Net,
+    telemetry: Telemetry,
+    delivered: u64,
+) -> bool waits {
+    let (dir, server) = mount(tasks, clock, std.sim.fs.new(), std.sim.world.plan(0u64))
+    initialize_chat(dir, clock, random, tasks, Only(list.new()))
+    let alice = result.unwrap(lash.gateway.local_identity(steer_alice()))
+    let mut agent = crash_agent()
+    agent.charge = BoundedDuplicate(1u64)
+    let (seen, arrived): (Sender[()], Receiver[()]) = channel.new(1u64)
+    let (release, held): (Sender[()], Receiver[()]) = channel.new(1u64)
+    let mut starting = script_step(0u64, 0u64, script_text("before complete"))
+    starting.messages = Some([User("before")])
+    starting.barrier = Some((take seen, take held))
+    let mut replay = script_step(0u64, 0u64, script_text("before complete"))
+    replay.attempt = 1u64
+    replay.messages = Some([User("before")])
+    let mut next = script_step(1u64, 0u64, script_text("after complete"))
+    next.messages = Some([Inform("S"), User("after")])
+    let (peer, model, tools) = open_peer(tasks, [take starting, take replay, take next], 1048576u64)
+    let _ = result
+        .unwrap(chat_lodge_as(
+        dir,
+        clock,
+        random,
+        tasks,
+        "start",
+        Input(NextTurn, "before"),
+        agent,
+        alice,
+    ))
+    let cfg = wired_settings_of(
+        code.describe(online_chat_place),
+        lash.entries(result.unwrap(wired())),
+        dir,
+        clock,
+        random,
+        tasks,
+        net,
+        telemetry,
+        copy_services(peer),
+        None,
+    )
+    let socket = clone(cfg.session.socket)
+    let (running, stop, ready) = launch(tasks, take cfg)
+    let until = At(clock, host.mono_ns(clock) + 5000000000u64)
+    result.unwrap(channel.receive_until(arrived, until))
+    let mut queued = true
+    if delivered > 0u64 {
+        let mut a = online_chat_client(clock, random, tasks, net, ready, socket, steer_alice())
+        queued = queued_at(online_chat_lodge(mut a, "compact", Command(Compact("S"))), 1u64)
+        if delivered > 1u64 {
+            queued = queued
+                && queued_at(online_chat_lodge(mut a, "after", Input(NextTurn, "after")), 2u64)
+        }
+        runner.fixture.close(take a)
+    }
+    result.unwrap(channel.send(stop, ()))
+    let _ = result.unwrap(result.unwrap(task.join(take running)))
+    result.unwrap(channel.send(release, ()))
+    let (take before, _) = unmount(take dir, take server)
+    let mut cut = take before
+    let mut plan = std.sim.world.plan(delivered + 1u64)
+    std.sim.fs.crash(mut cut, mut plan)
+    let (image, restored) = mount(tasks, clock, take cut, std.sim.world.plan(0u64))
+    // Retry both original caller/key/item triples in enqueue order.
+    let cmd = result
+        .unwrap(chat_lodge_as(
+        image,
+        clock,
+        random,
+        tasks,
+        "compact",
+        Command(Compact("S")),
+        agent,
+        alice,
+    ))
+    let input = result
+        .unwrap(chat_lodge_as(
+        image,
+        clock,
+        random,
+        tasks,
+        "after",
+        Input(NextTurn, "after"),
+        agent,
+        alice,
+    ))
+    let cfg = wired_settings_of(
+        code.describe(online_chat_place),
+        lash.entries(result.unwrap(wired())),
+        image,
+        clock,
+        random,
+        tasks,
+        net,
+        telemetry,
+        copy_services(peer),
+        Some(IDLE_MS),
+    )
+    let (life, _stop_life, _) = launch(tasks, take cfg)
+    let _ = result.unwrap(result.unwrap(task.join(take life)))
+    let mut db = result
+        .unwrap(store.open(tasks, image, clock, random, runner.triggers.law_options()))
+    let dispositions = match (
+        disposition_as(mut db, alice, "compact"),
+        disposition_as(mut db, alice, "after"),
+    ) {
+        (Some(Applied), Some(Placed(1u64))) => true,
+        _ => false,
+    }
+    result.unwrap(store.close(take db))
+    let history = chat_log(image, clock, random, tasks)
+    let first = peer_requests(peer)
+    let cfg = wired_settings_of(
+        code.describe(online_chat_place),
+        lash.entries(result.unwrap(wired())),
+        image,
+        clock,
+        random,
+        tasks,
+        net,
+        telemetry,
+        copy_services(peer),
+        Some(IDLE_MS),
+    )
+    let (life, _stop_life, _) = launch(tasks, take cfg)
+    let _ = result.unwrap(result.unwrap(task.join(take life)))
+    let last = peer_requests(peer)
+    let expected: List[
+        lash.Entry,
+    ] = [
+        User("before"),
+        chat_answer("before complete"),
+        User("after"),
+        chat_answer("after complete"),
+    ]
+    let matches = queued
+        && queued_at(cmd, 1u64)
+        && queued_at(input, 2u64)
+        && dispositions
+        && same_messages(history, expected)
+        && same_messages(chat_log(image, clock, random, tasks), expected)
+        && list.len(first) == 3u64
+        && bytes_of(first[0]) == bytes_of(first[1])
+        && same_messages(first[2].messages, [Inform("S"), User("after")])
+        && bytes_of(first) == bytes_of(last)
+        && list.len(peer_mutations(peer)) == 0u64
+    let _ = unmount(take image, take restored)
+    drop(take peer)
+    result.unwrap(task.join(take model))
+    result.unwrap(task.join(take tools))
+    matches
+}
+
+type OrderedBatchPeer: send {
+    inbox: Receiver[ToolAsk],
+    after_b: Sender[()],
+    release_a: Receiver[()],
+}
+
+fn ordered_batch_peer(take seed: OrderedBatchPeer) waits {
+    let OrderedBatchPeer(
+        inbox: take inbox,
+        after_b: take after_b,
+        release_a: take release_a,
+    ) = take seed
+    let mut mutations: List[Bytes] = list.new()
+    let mut withheld: Option[Sender[Bytes]] = None
+    let mut returned_b = false
+    while let Ok(take asked) = channel.receive(inbox) {
+        match take asked {
+            Run(take raw, take reply) => {
+                match raw {
+                    b"{\"op\":\"a\"}" => {
+                        withheld = Some(take reply)
+                    },
+                    b"{\"op\":\"b\"}" => {
+                        list.push(mut mutations, take raw)
+                        result.unwrap(channel.send(reply, string.into_bytes("blue")))
+                        returned_b = true
+                    },
+                    b"{\"op\":\"issue\"}" => {
+                        list.push(mut mutations, take raw)
+                        result.unwrap(channel.send(reply, string.into_bytes("ticket-37")))
+                    },
+                    b"{\"op\":\"redeem\",\"ticket\":\"ticket-37\"}" => {
+                        list.push(mut mutations, take raw)
+                        result.unwrap(channel.send(reply, string.into_bytes("paid")))
+                    },
+                    _ => fail("unexpected tool arguments reached the external peer"),
+                }
+                if returned_b {
+                    if let Some(take a) = replace(mut withheld, None) {
+                        result.unwrap(channel.send(after_b, ()))
+                        result.unwrap(channel.receive(release_a))
+                        list.push(mut mutations, string.into_bytes("{\"op\":\"a\"}"))
+                        result.unwrap(channel.send(a, string.into_bytes("red")))
+                    }
+                }
+            },
+            Ran(reply) => {
+                let _ = channel.send(reply, list.len(mutations))
+            },
+            Mutations(reply) => {
+                let _ = channel.send(reply, clone(mutations))
+            },
+        }
+    }
+}
+
+fn batch_call(id: String, args: Bytes) -> lash.Call {
+    lash.Call(id: clone(id), name: "bump", args: Inline(clone(args)))
+}
+
+fn batch_answer(calls: List[lash.Call]) -> ScriptedReply {
+    Typed(Ok(lash.Answer(text: "", calls: clone(calls), stop: "tool_use", usage: usage())))
+}
+
+fn batch_result(id: String, content: String) -> lash.Entry {
+    ToolResult(
+        clone(id),
+        Returned(Inline(string.into_bytes(clone(content)))),
+        lash.Presented(text: clone(content), error: false),
+    )
+}
+
+@test
+fn test_outside_results_keep_batch_order_and_round_dependencies(
+    parent: Dir,
+    clock: Clock,
+    random: Random,
+    tasks: Tasks,
+    net: Net,
+    telemetry: Telemetry,
+) -> Result[(), String] waits {
+    for parallel in [true, false] {
+        let (dir, name) = open_scripted_session(parent, clock, random, tasks, All)
+        let mut steps: List[ScriptedStep] = list.new()
+        let mut history: List[lash.Entry] = [User("batch")]
+        let mut effects: List[Bytes] = list.new()
+        let finished = if parallel {
+            let a = b"{\"op\":\"a\"}"
+            let b = b"{\"op\":\"b\"}"
+            let calls: List[lash.Call] = [batch_call("a", a), batch_call("b", b)]
+            list.push(mut steps, script_step(0u64, 0u64, batch_answer(calls)))
+            list.push(mut history, tool_answer(calls))
+            list.push(mut history, batch_result("a", "red"))
+            list.push(mut history, batch_result("b", "blue"))
+            list.push(mut effects, clone(b))
+            list.push(mut effects, clone(a))
+            1u64
+        } else {
+            let issue = b"{\"op\":\"issue\"}"
+            let redeem = b"{\"op\":\"redeem\",\"ticket\":\"ticket-37\"}"
+            let issued: List[lash.Call] = [batch_call("issue", issue)]
+            let redeemed: List[lash.Call] = [batch_call("redeem", redeem)]
+            list.push(mut steps, script_step(0u64, 0u64, batch_answer(issued)))
+            list.push(mut history, tool_answer(issued))
+            list.push(mut history, batch_result("issue", "ticket-37"))
+            let mut next = script_step(0u64, 1u64, batch_answer(redeemed))
+            next.messages = Some(clone(history))
+            list.push(mut steps, take next)
+            list.push(mut history, tool_answer(redeemed))
+            list.push(mut history, batch_result("redeem", "paid"))
+            list.push(mut effects, clone(issue))
+            list.push(mut effects, clone(redeem))
+            2u64
+        }
+        let text = if parallel {
+            "red then blue"
+        } else {
+            "paid"
+        }
+        let mut done = script_step(0u64, finished, script_text(text))
+        done.messages = Some(clone(history))
+        list.push(mut steps, take done)
+        list.push(mut history, chat_answer(text))
+
+        let (model, models) = open_model_peer(tasks, take steps, 1048576u64)
+        let (tool, tool_in): (Sender[ToolAsk], Receiver[ToolAsk]) = channel.new(4u64)
+        let (after_b, seen): (Sender[()], Receiver[()]) = channel.new(1u64)
+        let (release_a, waiting): (Sender[()], Receiver[()]) = channel.new(1u64)
+        let tools = task.spawn(
+            tasks,
+            bytes 262144u64,
+            OrderedBatchPeer(inbox: take tool_in, after_b: take after_b, release_a: take waiting),
+            ordered_batch_peer,
+        )
+        let peer = Services(model: take model, tool: take tool, blobs: None)
+        let _ = result
+            .unwrap(chat_lodge(dir, clock, random, tasks, "batch", Input(NextTurn, "batch")))
+        let (
+            life,
+            _stop,
+            _,
+        ) = launch(
+            tasks,
+            settings(dir, clock, random, tasks, net, telemetry, copy_services(peer), Some(IDLE_MS)),
+        )
+        if parallel {
+            result
+                .unwrap(channel.receive_until(seen, At(clock, host.mono_ns(clock) + 5000000000u64)))
+            result.unwrap(channel.send(release_a, ()))
+        }
+        let _ = result.unwrap(result.unwrap(task.join(take life)))
+        if !same_messages(chat_log(dir, clock, random, tasks), history)
+            || bytes_of(peer_mutations(peer)) != bytes_of(effects) {
+            return Error(
+                "tool completion order changed presentation or an argument arrived before its dependency",
+            )
+        }
+        drop(take peer)
+        result.unwrap(task.join(take models))
+        result.unwrap(task.join(take tools))
+        result.unwrap(std.dir.remove_all(parent, name))
+    }
+    Ok(())
+}
+
+// An EIO may interrupt the open, the admission write, or the durability
+// acknowledgement. Redelivery below is the same caller and request in every case.
+fn submit_before_cut(dir: Dir, clock: Clock, random: Random, tasks: Tasks) waits {
+    let Ok(
+        take opened,
+    ) = store.open(tasks, dir, clock, random, runner.triggers.law_options()) else {
+        return ()
+    }
+    let mut db = take opened
+    if let Ok(h) = store.bind_declaration(mut db, Open, lash.declare_tables) {
+        let w = result.unwrap(wired())
+        let ran = store.run(
+            mut db,
+            None,
+            (store.copy_env(h), store.copy_env(w)),
+            fn(mut tx, env) -> Result[lash.Disposition, lash.Refused] {
+                lash.submit(
+                    mut tx,
+                    env.0,
+                    crash_agent(),
+                    env.1,
+                    alice(),
+                    NextTurn,
+                    lash.Submit(client_key: "start", text: "before"),
+                )
+            },
+        )
+        if let Ok(Committed(done)) = ran {
+            let _ = store.durable(mut db, done.ticket)
+        }
+    }
+    // The deliberate EIO can poison this first handle. Verify the recovered
+    // image instead, while retaining teardown verification for healthy cuts.
+    if let Some(io) = store.observe_teardown_poison(mut db) {
+        if let Other(5) = io {
+            store.allow_unverified_teardown(mut db)
+        } else {
+            fail("the ingress cut poisoned the store with an unexpected error")
+        }
+    }
+    let _ = store.close(take db)
+}
+
+fn check_ingress_cuts(clock: Clock, random: Random, tasks: Tasks) waits {
+    let (fresh, store_task) = mount(tasks, clock, std.sim.fs.new(), std.sim.world.plan(0u64))
+    initialize_chat(fresh, clock, random, tasks, Only(list.new()))
+    let (initial, _) = unmount(take fresh, take store_task)
+    let mut original = take initial
+    let mut site = 0u64
+    loop {
+        // Mount the same initial durable image for every fresh fault schedule.
+        let mut fault_plan = std.sim.world.plan(site)
+        std.sim.world.script(mut fault_plan, site, Eio)
+        let (first, mounting) = mount(tasks, clock, take original, take fault_plan)
+        submit_before_cut(first, clock, random, tasks)
+        let (changed, after) = unmount(take first, take mounting)
+        let mut plan = take after
+        let mut cut = take changed
+        if let Some(_) = std.sim.world.take_fault(mut plan, site) {
+            break
+        }
+        let mut crash = std.sim.world.plan(site + 1u64)
+        std.sim.fs.crash(mut cut, mut crash)
+        let (second, reopening) = mount(tasks, clock, take cut, std.sim.world.plan(0u64))
+        let disposition = chat_lodge(
+            second,
+            clock,
+            random,
+            tasks,
+            "start",
+            Input(NextTurn, "before"),
+        )
+        let mut db = result
+            .unwrap(store.open(tasks, second, clock, random, runner.triggers.law_options()))
+        let request = asked_at(mut db, 0u64, 0u64)
+        result.unwrap(store.close(take db))
+        let remained = match disposition {
+            Ok(Placed(0u64)) => true,
+            _ => false,
+        }
+        if !remained
+            || !same_messages(request.messages, [User("before")])
+            || !same_messages(chat_log(second, clock, random, tasks), [User("before")]) {
+            fail("ingress crash matrix disagreed at filesystem operation \(site)")
+        }
+        let _ = unmount(take second, take reopening)
+        let (fresh, mounting) = mount(tasks, clock, std.sim.fs.new(), std.sim.world.plan(0u64))
+        initialize_chat(fresh, clock, random, tasks, Only(list.new()))
+        let (reset, _) = unmount(take fresh, take mounting)
+        original = take reset
+        site += 1u64
+    }
 }

@@ -80,6 +80,9 @@ fn scripted_model(
     take r: lash.Request,
     mut sink: Option[lash.preview.Source],
 ) -> Result[lash.Answer, lash.ModelFault] waits {
+    if let Some(case) = interrupted_preview(r) {
+        return interrupted_preview_model(g, take r, case, mut sink)
+    }
     if g.s.chunks > 0u64 {
         return streaming_model(g, take r, mut sink)
     }
@@ -278,7 +281,11 @@ fn submit_entry(
     take m: lash.Submit,
 ) -> Result[lash.Disposition, lash.Refused] {
     let w = wired()?
-    lash.submit(mut tx, h, gated_agent(), w, caller, NextTurn, take m)
+    let mut a = gated_agent()
+    if m.text == "preview fallback" {
+        a.charge = BoundedDuplicate(1u64)
+    }
+    lash.submit(mut tx, h, a, w, caller, NextTurn, take m)
 }
 
 fn decide_entry(
@@ -300,6 +307,15 @@ fn revoke_reader(
     lash.set_reader(mut tx, h, caller, false)
 }
 
+fn cancel_preview_run(
+    mut tx: store.Tx,
+    h: lash.Handles,
+    caller: store.Caller,
+    take run: u64,
+) -> Result[lash.Finish, lash.Refused] {
+    lash.cancel(mut tx, h, wired()?, caller, run)
+}
+
 fn place(mut r: runner.Registry[Grants, lash.Handles]) -> Result[(), runner.RegisterError] {
     lash.register_standard(
         mut r,
@@ -313,6 +329,12 @@ fn place(mut r: runner.Registry[Grants, lash.Handles]) -> Result[(), runner.Regi
     runner.transact_recovered(mut r, code.describe(submit_entry), BYTES, runner.DEFAULT_STEPS)?
     runner.transact_recovered(mut r, code.describe(decide_entry), BYTES, runner.DEFAULT_STEPS)?
     runner.transact_recovered(mut r, code.describe(revoke_reader), BYTES, runner.DEFAULT_STEPS)?
+    runner.transact_recovered(
+        mut r,
+        code.describe(cancel_preview_run),
+        BYTES,
+        runner.DEFAULT_STEPS,
+    )?
     lash.pending_waits_entry(mut r, BYTES, runner.DEFAULT_STEPS)?
     let windows: std.codec.Codec[lash.View] = std.codec.of()
     runner.query_as(

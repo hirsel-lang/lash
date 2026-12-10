@@ -889,7 +889,7 @@ fn admit_member[G: send, App: inert + send](
     let mut call = take given
     let phase: EffectPhase = match take candidate {
         None => Settled(Tool(Gone)),
-        Some(t) => match admitted_arguments(h, t, a.limits, mut call) {
+        Some(t) => match admitted_arguments(t, a.limits, mut call) {
             Error(take why) => Settled(Tool(Failed(take why))),
             Ok(()) => match verdict(tx, h, a, Ask(caller: clone(caller), call: clone(call))) {
                 Pass => Pending,
@@ -927,16 +927,12 @@ fn admit_member[G: send, App: inert + send](
 }
 
 fn admitted_arguments[G: send, App: inert + send](
-    h: Handles,
     t: Tool[G, App],
     l: Limits,
     mut call: Call,
 ) -> Result[(), String] {
     repaired(t, l, mut call)?
-    if let Some(_) = h.children {
-        checked_arguments(t, l, call.args)?
-    }
-    Ok(())
+    checked_arguments(t, l, call.args)
 }
 
 fn member_deadline(now_ms: u64, wait_ms: u64, parent: Option[u64]) -> u64 {

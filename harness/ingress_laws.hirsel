@@ -229,3 +229,589 @@ fn test_ingress_orders_at_boundaries(
         Error(bad)
     }
 }
+
+fn open_scripted_chat(
+    parent: Dir,
+    clock: Clock,
+    random: Random,
+    tasks: Tasks,
+) -> (Dir, String) waits {
+    open_scripted_session(parent, clock, random, tasks, Only(list.new()))
+}
+
+fn open_scripted_session(
+    parent: Dir,
+    clock: Clock,
+    random: Random,
+    tasks: Tasks,
+    narrow: lash.Narrow,
+) -> (Dir, String) waits {
+    let mut name = string.with_capacity(32u64)
+    let dir = result.unwrap(host.mkdtemp(parent, mut name))
+    initialize_chat(dir, clock, random, tasks, narrow)
+    (dir, take name)
+}
+
+fn initialize_chat(
+    dir: Dir,
+    clock: Clock,
+    random: Random,
+    tasks: Tasks,
+    narrow: lash.Narrow,
+) waits {
+    let mut db = result.unwrap(store.open(tasks, dir, clock, random, runner.triggers.law_options()))
+    let h = result.unwrap(store.bind_declaration(mut db, Migrate, lash.declare_tables))
+    let opened = store.run(
+        mut db,
+        None,
+        (store.copy_env(h), store.copy_env(narrow)),
+        fn(mut tx, env) -> Result[(), lash.Refused] {
+            lash.open_session(mut tx, env.0, "scripted", clone(env.1))
+        },
+    )
+    let Ok(Committed(done)) = take opened else {
+        fail("could not open a scripted chat")
+    }
+    result.unwrap(store.durable(mut db, done.ticket))
+    result.unwrap(store.close(take db))
+}
+
+fn scripted_chat_place(
+    mut r: runner.Registry[Grants, lash.Handles],
+) -> Result[(), runner.RegisterError] {
+    lash.register_standard(
+        mut r,
+        code.describe(advance),
+        code.describe(effect),
+        code.describe(settle),
+        lash.select_handles,
+        BYTES,
+        1048576u64,
+    )
+}
+
+fn scripted_chat_life(
+    dir: Dir,
+    clock: Clock,
+    random: Random,
+    tasks: Tasks,
+    net: Net,
+    telemetry: Telemetry,
+    peer: Services,
+) waits {
+    let (
+        life,
+        _stop,
+        _,
+    ) = launch(
+        tasks,
+        settings_of(
+            code.describe(scripted_chat_place),
+            lash.entries(result.unwrap(wired())),
+            dir,
+            clock,
+            random,
+            tasks,
+            net,
+            telemetry,
+            copy_services(peer),
+            Some(IDLE_MS),
+        ),
+    )
+    let _ = result.unwrap(result.unwrap(task.join(take life)))
+}
+
+fn chat_lodge(
+    dir: Dir,
+    clock: Clock,
+    random: Random,
+    tasks: Tasks,
+    key: String,
+    take item: lash.Item,
+) -> Result[lash.Disposition, lash.Refused] waits {
+    chat_lodge_using(dir, clock, random, tasks, key, take item, crash_agent())
+}
+
+fn chat_lodge_using(
+    dir: Dir,
+    clock: Clock,
+    random: Random,
+    tasks: Tasks,
+    key: String,
+    take item: lash.Item,
+    a: lash.Agent[Grants, ()],
+) -> Result[lash.Disposition, lash.Refused] waits {
+    chat_lodge_as(dir, clock, random, tasks, key, take item, a, alice())
+}
+
+fn chat_lodge_as(
+    dir: Dir,
+    clock: Clock,
+    random: Random,
+    tasks: Tasks,
+    key: String,
+    take item: lash.Item,
+    a: lash.Agent[Grants, ()],
+    caller: store.Caller,
+) -> Result[lash.Disposition, lash.Refused] waits {
+    let mut db = result.unwrap(store.open(tasks, dir, clock, random, runner.triggers.law_options()))
+    let h = result.unwrap(store.bind_declaration(mut db, Open, lash.declare_tables))
+    let w = result.unwrap(wired())
+    let ran = store.run(
+        mut db,
+        None,
+        (
+            store.copy_env(h),
+            store.copy_env(w),
+            store.copy_env(key),
+            store.copy_env(item),
+            store.copy_env(a),
+            store.copy_env(caller),
+        ),
+        fn(mut tx, env) -> Result[lash.Disposition, lash.Refused] {
+            match env.3 {
+                Input(
+                    when,
+                    text,
+                ) => lash.submit(
+                    mut tx,
+                    env.0,
+                    env.4,
+                    env.1,
+                    clone(env.5),
+                    clone(when),
+                    lash.Submit(client_key: clone(env.2), text: clone(text)),
+                ),
+                Command(
+                    command,
+                ) => lash.command(
+                    mut tx,
+                    env.0,
+                    env.4,
+                    env.1,
+                    clone(env.5),
+                    clone(env.2),
+                    clone(command),
+                ),
+            }
+        },
+    )
+    let value: Result[lash.Disposition, lash.Refused] = match take ran {
+        Ok(Committed(done)) => {
+            result.unwrap(store.durable(mut db, done.ticket))
+            Ok(clone(done.value))
+        },
+        Ok(Aborted(undone)) => Error(clone(undone.value)),
+        _ => fail("could not lodge a scripted chat input"),
+    }
+    result.unwrap(store.close(take db))
+    take value
+}
+
+fn chat_log(dir: Dir, clock: Clock, random: Random, tasks: Tasks) -> List[lash.Entry] waits {
+    let mut db = result.unwrap(store.open(tasks, dir, clock, random, runner.triggers.law_options()))
+    let h = result.unwrap(store.bind_declaration(mut db, Open, lash.declare_tables))
+    let reader = result.unwrap(store.reader(db))
+    let snap = store.snapshot(db)
+    let s = option.unwrap(result.unwrap(store.get(reader, snap, h.session, 0u64)))
+    let mut entries: List[lash.Entry] = list.new()
+    for pos in 0u64 .. s.next_pos {
+        let entry = option.unwrap(result.unwrap(store.get(reader, snap, h.entries, pos)))
+        if let System(_) = entry {} else {
+            list.push(mut entries, take entry)
+        }
+    }
+    result.unwrap(store.close(take db))
+    take entries
+}
+
+fn chat_answer(text: String) -> lash.Entry {
+    Assistant(lash.Answer(text: clone(text), calls: list.new(), stop: "end", usage: usage()))
+}
+
+fn answer_color(r: lash.Request) -> lash.Answer {
+    let mut color = ""
+    for entry in r.messages {
+        match entry {
+            User("my color is red") => {
+                color = "red"
+            },
+            User("change to blue") => {
+                color = "blue"
+            },
+            _ => (),
+        }
+    }
+    lash.Answer(text: take color, calls: list.new(), stop: "end", usage: usage())
+}
+
+@test
+fn test_chat_history_and_duplicate_ingress(
+    parent: Dir,
+    clock: Clock,
+    random: Random,
+    tasks: Tasks,
+    net: Net,
+    telemetry: Telemetry,
+) -> Result[(), String] waits {
+    let texts: List[String] = ["my color is red", "change to blue", "which?"]
+    let replies: List[String] = ["noted", "updated", "blue"]
+    let mut steps: List[ScriptedStep] = list.new()
+    let mut expected: List[lash.Entry] = list.new()
+    for i in 0u64 .. list.len(texts) {
+        list.push(mut expected, User(clone(texts[i])))
+        let reply = if i == 2u64 {
+            Read(code.describe(answer_color))
+        } else {
+            script_text(replies[i])
+        }
+        let mut step = script_step(i, 0u64, take reply)
+        step.messages = Some(clone(expected))
+        list.push(mut steps, take step)
+        list.push(mut expected, chat_answer(replies[i]))
+    }
+    let (dir, name) = open_scripted_chat(parent, clock, random, tasks)
+    let (peer, model, tools) = open_peer(tasks, take steps, 1048576u64)
+    for i in 0u64 .. list.len(texts) {
+        match chat_lodge(dir, clock, random, tasks, "\(i)", Input(NextTurn, clone(texts[i]))) {
+            Ok(Placed(run)) if run == i => (),
+            _ => return Error("the chat input did not place in its own run"),
+        }
+        scripted_chat_life(dir, clock, random, tasks, net, telemetry, peer)
+    }
+    match chat_lodge(dir, clock, random, tasks, "0", Input(NextTurn, clone(texts[0]))) {
+        Ok(Placed(0u64)) => (),
+        _ => return Error("redelivery lost the original disposition"),
+    }
+    scripted_chat_life(dir, clock, random, tasks, net, telemetry, peer)
+    if !same_messages(chat_log(dir, clock, random, tasks), expected) {
+        return Error("the transcript lost a correction or repeated a turn")
+    }
+    let requests = peer_requests(peer)
+    let expected_last = list.slice(expected, 0u64, 5u64)
+    if list.len(requests) != 3u64 || !same_messages(requests[2u64].messages, expected_last) {
+        return Error("the model received a different turn sequence")
+    }
+    drop(take peer)
+    result.unwrap(task.join(take model))
+    result.unwrap(task.join(take tools))
+    result.unwrap(std.dir.remove_all(parent, name))
+    Ok(())
+}
+
+@test
+fn test_ingress_preserves_empty_and_bounds_utf8(
+    parent: Dir,
+    clock: Clock,
+    random: Random,
+    tasks: Tasks,
+    net: Net,
+    telemetry: Telemetry,
+) -> Result[(), String] waits {
+    let limit = repeated_text("é", 32768u64)
+    let mut beyond = clone(limit)
+    string.push(mut beyond, "x")
+    for (
+        input,
+        refused,
+    ) in [("", false), (" \n ", false), (take limit, false), (take beyond, true)] {
+        let (dir, name) = open_scripted_chat(parent, clock, random, tasks)
+        let submitted = chat_lodge(dir, clock, random, tasks, "same", Input(NextTurn, clone(input)))
+        let accepted = if refused {
+            if let Error(TooLarge) = submitted {} else {
+                return Error("a 65,537 byte submission was admitted")
+            }
+            if let Ok(
+                Placed(0u64),
+            ) = chat_lodge(dir, clock, random, tasks, "same", Input(NextTurn, "valid")) {} else {
+                return Error("the oversize refusal consumed the submission key")
+            }
+            "valid"
+        } else {
+            if let Ok(Placed(0u64)) = submitted {} else {
+                return Error("an input at or below 65,536 bytes was refused")
+            }
+            clone(input)
+        }
+        let mut step = script_step(0u64, 0u64, script_text("echoed"))
+        let messages: List[lash.Entry] = [User(clone(accepted))]
+        step.messages = Some(clone(messages))
+        let (peer, model, tools) = open_peer(tasks, [take step], 4194304u64)
+        scripted_chat_life(dir, clock, random, tasks, net, telemetry, peer)
+        let requests = peer_requests(peer)
+        if list.len(requests) != 1u64
+            || !same_messages(requests[0].messages, messages)
+            || !same_messages(
+                chat_log(dir, clock, random, tasks),
+                [User(clone(accepted)), chat_answer("echoed")],
+            ) {
+            return Error("ingress altered the accepted user bytes or created a refused turn")
+        }
+        drop(take peer)
+        result.unwrap(task.join(take model))
+        result.unwrap(task.join(take tools))
+        result.unwrap(std.dir.remove_all(parent, name))
+    }
+    Ok(())
+}
+
+type ScriptedIngress: codec + send {
+    key: String,
+    item: lash.Item,
+}
+
+fn scripted_ingress(
+    mut tx: store.Tx,
+    h: lash.Handles,
+    caller: store.Caller,
+    take m: ScriptedIngress,
+) -> Result[lash.Disposition, lash.Refused] {
+    let w = wired()?
+    match m.item {
+        Input(
+            when,
+            text,
+        ) => lash.submit(
+            mut tx,
+            h,
+            crash_agent(),
+            w,
+            caller,
+            clone(when),
+            lash.Submit(client_key: clone(m.key), text: clone(text)),
+        ),
+        Command(c) => lash.command(mut tx, h, crash_agent(), w, caller, clone(m.key), clone(c)),
+    }
+}
+
+fn online_chat_place(
+    mut r: runner.Registry[Grants, lash.Handles],
+) -> Result[(), runner.RegisterError] {
+    scripted_chat_place(mut r)?
+    runner.transact_recovered(mut r, code.describe(scripted_ingress), BYTES, runner.DEFAULT_STEPS)
+}
+
+fn steer_alice() -> Bytes {
+    string.into_bytes("alice___________")
+}
+
+fn steer_bob() -> Bytes {
+    string.into_bytes("bob_____________")
+}
+
+fn online_chat_client(
+    clock: Clock,
+    random: Random,
+    tasks: Tasks,
+    net: Net,
+    ready: Latest[runner.Status],
+    socket: std.wsock.Config,
+    raw: Bytes,
+) -> runner.fixture.Client waits {
+    let place = latest.read(ready)
+    let at = option.unwrap(place.addr)
+    result
+        .unwrap(runner.fixture.client_at(
+        tasks,
+        runner.client.worker_cost(SocketWorkers),
+        net,
+        clock,
+        random,
+        result.unwrap(runner.fixture.entry_keys(code.describe(online_chat_place))),
+        socket,
+        at,
+        Some(lash.gateway.bearer_token(raw)),
+        None,
+        3000u64,
+    ))
+}
+
+fn queued_at(d: lash.Disposition, seq: u64) -> bool {
+    if let Queued(n) = d {
+        return n == seq
+    }
+    false
+}
+
+fn online_chat_lodge(
+    mut c: runner.fixture.Client,
+    key: String,
+    take item: lash.Item,
+) -> lash.Disposition waits {
+    let entry = runner.fixture.transact_entry(code.describe(scripted_ingress))
+    let r = result
+        .unwrap(runner.fixture.call(
+        mut c,
+        entry,
+        ScriptedIngress(key: clone(key), item: take item),
+        3000u32,
+    ))
+    let Returned(Ok(d)) = view r.answer else {
+        fail("the live Place refused scripted ingress")
+    }
+    clone(d)
+}
+
+fn disposition_as(
+    mut db: store.Db,
+    caller: store.Caller,
+    key: String,
+) -> Option[lash.Disposition] waits {
+    let h = result.unwrap(store.bind_declaration(mut db, Open, lash.declare_tables))
+    let raw = lash.InboxKey(caller: clone(caller), client_key: clone(key))
+    match result
+        .unwrap(store.get(result.unwrap(store.reader(db)), store.snapshot(db), h.inbox, raw)) {
+        Some(receipt) => Some(clone(receipt.disposition)),
+        None => None,
+    }
+}
+
+type HeldSteeringTool: send {
+    inbox: Receiver[ToolAsk],
+    seen: Sender[()],
+    release: Receiver[()],
+}
+
+fn held_steering_tool(take seed: HeldSteeringTool) waits {
+    let HeldSteeringTool(inbox: take inbox, seen: take seen, release: take release) = take seed
+    let Run(b"{}", to) = result.unwrap(channel.receive(inbox)) else {
+        fail("the expected checkpoint tool did not run")
+    }
+    result.unwrap(channel.send(seen, ()))
+    result.unwrap(channel.receive(release))
+    let _ = channel.send(to, string.into_bytes("1"))
+}
+
+@test
+fn test_early_input_joins_only_its_callers_checkpoint(
+    parent: Dir,
+    clock: Clock,
+    random: Random,
+    tasks: Tasks,
+    net: Net,
+    telemetry: Telemetry,
+) -> Result[(), String] waits {
+    for tool_checkpoint in [true, false] {
+        let (dir, name) = open_scripted_session(parent, clock, random, tasks, All)
+        let alice = result.unwrap(lash.gateway.local_identity(steer_alice()))
+        let bob = result.unwrap(lash.gateway.local_identity(steer_bob()))
+        let _ = result
+            .unwrap(chat_lodge_as(
+            dir,
+            clock,
+            random,
+            tasks,
+            "start",
+            Input(NextTurn, "start"),
+            crash_agent(),
+            alice,
+        ))
+        let (seen, arrived): (Sender[()], Receiver[()]) = channel.new(1u64)
+        let (release, held): (Sender[()], Receiver[()]) = channel.new(1u64)
+        let (tool, tool_in): (Sender[ToolAsk], Receiver[ToolAsk]) = channel.new(4u64)
+        let mut steps: List[ScriptedStep] = list.new()
+        let mut expected: List[lash.Entry] = [User("start")]
+        let tools = if tool_checkpoint {
+            let calls: List[lash.Call] = [bump_call("{}")]
+            let first = script_step(
+                0u64,
+                0u64,
+                Typed(Ok(lash.Answer(
+                    text: "",
+                    calls: clone(calls),
+                    stop: "tool_use",
+                    usage: usage(),
+                ))),
+            )
+            list.push(mut steps, take first)
+            list.push(mut expected, tool_answer(calls))
+            list.push(
+                mut expected,
+                ToolResult("c1", Returned(Inline(b"1")), lash.Presented(text: "1", error: false)),
+            )
+            list.push(mut expected, User("A"))
+            let mut follow = script_step(0u64, 1u64, script_text("joined A"))
+            follow.messages = Some(clone(expected))
+            list.push(mut steps, take follow)
+            list.push(mut expected, chat_answer("joined A"))
+            task.spawn(
+                tasks,
+                bytes 262144u64,
+                HeldSteeringTool(inbox: take tool_in, seen: take seen, release: take held),
+                held_steering_tool,
+            )
+        } else {
+            let mut first = script_step(0u64, 0u64, script_text("terminal"))
+            first.messages = Some(clone(expected))
+            first.barrier = Some((take seen, take held))
+            list.push(mut steps, take first)
+            list.push(mut expected, chat_answer("terminal"))
+            list.push(mut expected, User("A"))
+            let mut next = script_step(1u64, 0u64, script_text("next A"))
+            next.messages = Some(clone(expected))
+            list.push(mut steps, take next)
+            list.push(mut expected, chat_answer("next A"))
+            task.spawn(tasks, bytes 262144u64, take tool_in, serve_scripted_tools)
+        }
+        let bob_run = if tool_checkpoint {
+            1u64
+        } else {
+            2u64
+        }
+        list.push(mut expected, User("B"))
+        let mut last = script_step(bob_run, 0u64, script_text("next B"))
+        last.messages = Some(clone(expected))
+        list.push(mut steps, take last)
+        list.push(mut expected, chat_answer("next B"))
+        let (model, models) = open_model_peer(tasks, take steps, 1048576u64)
+        let peer = Services(model: take model, tool: take tool, blobs: None)
+        let mut cfg = wired_settings_of(
+            code.describe(online_chat_place),
+            lash.entries(result.unwrap(wired())),
+            dir,
+            clock,
+            random,
+            tasks,
+            net,
+            telemetry,
+            copy_services(peer),
+            Some(IDLE_MS),
+        )
+        cfg.max_sessions = 2u64
+        let socket = clone(cfg.session.socket)
+        let (life, _stop_life, latest) = launch(tasks, take cfg)
+        result.unwrap(channel.receive(arrived))
+        let mut a = online_chat_client(clock, random, tasks, net, latest, socket, steer_alice())
+        let mut b = online_chat_client(clock, random, tasks, net, latest, socket, steer_bob())
+        if !queued_at(online_chat_lodge(mut a, "steer-a", Input(Early, "A")), 1u64)
+            || !queued_at(online_chat_lodge(mut b, "steer-b", Input(Early, "B")), 2u64)
+            || !queued_at(online_chat_lodge(mut a, "steer-a", Input(Early, "A")), 1u64) {
+            return Error("the held run changed or duplicated a queued input")
+        }
+        runner.fixture.close(take a)
+        runner.fixture.close(take b)
+        result.unwrap(channel.send(release, ()))
+        let _ = result.unwrap(result.unwrap(task.join(take life)))
+        let mut db = result
+            .unwrap(store.open(tasks, dir, clock, random, runner.triggers.law_options()))
+        let placed = match (
+            disposition_as(mut db, alice, "steer-a"),
+            disposition_as(mut db, bob, "steer-b"),
+        ) {
+            (Some(Joined(0u64)), Some(Placed(1u64))) => tool_checkpoint,
+            (Some(Placed(1u64)), Some(Placed(2u64))) => !tool_checkpoint,
+            _ => false,
+        }
+        result.unwrap(store.close(take db))
+        if !placed || !same_messages(chat_log(dir, clock, random, tasks), expected) {
+            return Error(
+                "steering crossed a caller, changed a sealed answer, or arrived out of order",
+            )
+        }
+        drop(take peer)
+        result.unwrap(task.join(take models))
+        result.unwrap(task.join(take tools))
+        result.unwrap(std.dir.remove_all(parent, name))
+    }
+    Ok(())
+}

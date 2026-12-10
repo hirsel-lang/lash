@@ -7,9 +7,12 @@ const PLACE_BYTES: u64 = 1048576u64
 const IDLE_MS: u64 = 300u64
 
 // ---- scripted services ----
-type ModelAsk: send = Ask(bool, Sender[lash.Answer]) | Asked(Sender[u64])
+type ModelAsk: send =
+    Ask(lash.Request, Sender[Result[lash.Answer, lash.ModelFault]])
+    | Asked(Sender[u64])
+    | Requests(Sender[List[lash.Request]])
 
-type ToolAsk: send = Run(Bytes, Sender[Bytes]) | Ran(Sender[u64])
+type ToolAsk: send = Run(Bytes, Sender[Bytes]) | Ran(Sender[u64]) | Mutations(Sender[List[Bytes]])
 
 type Services: send {
     model: Sender[ModelAsk],
@@ -81,17 +84,27 @@ fn scripted_answer(after_tool: bool) -> lash.Answer {
     lash.Answer(text: text, calls: take calls, stop: "end", usage: usage())
 }
 
+fn request_after_tool(r: lash.Request) -> bool {
+    for e in r.messages {
+        if let ToolResult(_, _, _) = e {
+            return true
+        }
+    }
+    false
+}
+
 fn model_service(take inbox: Receiver[ModelAsk]) -> () waits {
     let mut asked = 0u64
     while let Ok(take request) = channel.receive(inbox) {
         match take request {
-            Ask(after_tool, reply) => {
+            Ask(r, reply) => {
                 asked += 1u64
-                let _ = channel.send(reply, scripted_answer(after_tool))
+                let _ = channel.send(reply, Ok(scripted_answer(request_after_tool(r))))
             },
             Asked(reply) => {
                 let _ = channel.send(reply, asked)
             },
+            Requests(_) => fail("this peer has no request journal"),
         }
     }
 }
@@ -122,6 +135,7 @@ fn tool_service(take seed: ToolSeed) -> () waits {
             Ran(reply) => {
                 let _ = channel.send(reply, ran)
             },
+            Mutations(_) => fail("this peer has no mutation journal"),
         }
     }
 }
@@ -167,18 +181,18 @@ fn scripted_model(
     take r: lash.Request,
     mut draft: Option[lash.preview.Source],
 ) -> Result[lash.Answer, lash.ModelFault] waits {
-    let mut after_tool = false
-    for e in r.messages {
-        if let ToolResult(_, _, _) = e {
-            after_tool = true
-        }
-    }
-    let (reply, replied): (Sender[lash.Answer], Receiver[lash.Answer]) = channel.new(1u64)
-    if let Error(_) = channel.send(g.model, Ask(after_tool, take reply)) {
+    let (
+        reply,
+        replied,
+    ): (
+        Sender[Result[lash.Answer, lash.ModelFault]],
+        Receiver[Result[lash.Answer, lash.ModelFault]],
+    ) = channel.new(1u64)
+    if let Error(_) = channel.send(g.model, Ask(take r, take reply)) {
         return Error(Rejected("scripted model unavailable"))
     }
     match channel.receive(replied) {
-        Ok(take a) => Ok(take a),
+        Ok(take a) => take a,
         Error(_) => Error(Rejected("scripted model unavailable"))
     }
 }
@@ -592,7 +606,8 @@ fn test_round_bytes_bounded(
             net,
             telemetry,
             std.sim.world.test_seed(seed_grant),
-        ) {
+        )
+        && law_blob_wire(parent, clock, random, tasks, net, telemetry) {
         Ok(())
     } else {
         Error(())
@@ -1339,7 +1354,8 @@ fn test_inside_rolls_back_on_error(
     random: Random,
     tasks: Tasks,
 ) -> Result[(), ()] waits {
-    if law_inside_rolls_back_on_error(parent, clock, random, tasks) {
+    if law_inside_rolls_back_on_error(parent, clock, random, tasks)
+        && check_mixed_round(parent, clock, random, tasks) {
         Ok(())
     } else {
         Error(())
@@ -1980,7 +1996,7 @@ fn test_parked_call_resumes_once(
 }
 
 // ---- the crash matrix ----
-type MatrixScenario: key + send = ToolAndAnswer | ApprovalAndPark
+type MatrixScenario: key + send = ToolAndAnswer | ApprovalAndPark | DuplicateModel
 
 type MatrixAction: codec + send = Approve | WakePark(lash.EffectKey)
 
@@ -2151,7 +2167,7 @@ fn matrix_settings(
     telemetry: Telemetry,
     take s: Services,
 ) -> runner.PlaceConfig[Grants, lash.Handles, Services, ()] {
-    if scenario == ToolAndAnswer {
+    if scenario != ApprovalAndPark {
         return settings(dir, clock, random, tasks, net, telemetry, take s, Some(MATRIX_IDLE_MS))
     }
     let mut allowed = lash.entries(result.unwrap(matrix_wired()))
@@ -2180,8 +2196,9 @@ fn matrix_model(take seed: MatrixModel) -> () waits {
     let mut asked = 0u64
     while let Ok(take request) = channel.receive(inbox) {
         match take request {
-            Ask(after_tool, to) => {
+            Ask(r, to) => {
                 asked += 1u64
+                let after_tool = request_after_tool(r)
                 let mut reply = scripted_answer(after_tool)
                 if !after_tool && scenario == ApprovalAndPark {
                     list.push(
@@ -2189,11 +2206,12 @@ fn matrix_model(take seed: MatrixModel) -> () waits {
                         lash.Call(id: "c2", name: "park", args: Inline(string.into_bytes("{}"))),
                     )
                 }
-                let _ = channel.send(to, take reply)
+                let _ = channel.send(to, Ok(take reply))
             },
             Asked(to) => {
                 let _ = channel.send(to, asked)
             },
+            Requests(_) => fail("this peer has no request journal"),
         }
     }
 }
@@ -2210,6 +2228,7 @@ fn answering_tools(take inbox: Receiver[ToolAsk]) -> () waits {
             Ran(reply) => {
                 let _ = channel.send(reply, ran)
             },
+            Mutations(_) => fail("this peer has no mutation journal"),
         }
     }
 }
@@ -2275,13 +2294,25 @@ fn blob_tools(take inbox: Receiver[ToolAsk]) waits {
     let mut ran = 0u64
     while let Ok(take req) = channel.receive(inbox) {
         match take req {
-            Run(_, take reply) => {
+            Run(args, take reply) => {
                 ran += 1u64
-                let _ = channel.send(reply, blob_bytes(BLOB_SIZE))
+                let body = if args == b"{\"inline\":true}" {
+                    blob_bytes(65536u64)
+                } else if args == b"{\"different\":true}" {
+                    let mut data = blob_bytes(BLOB_SIZE)
+                    for i in 32768u64 .. BLOB_SIZE {
+                        data[i] = 90u8
+                    }
+                    take data
+                } else {
+                    blob_bytes(BLOB_SIZE)
+                }
+                let _ = channel.send(reply, take body)
             },
             Ran(reply) => {
                 let _ = channel.send(reply, ran)
             },
+            Mutations(_) => fail("this peer has no mutation journal"),
         }
     }
 }
@@ -2593,4 +2624,126 @@ fn repeated_text(s: String, n: u64) -> String {
     let mut out = string.new()
     string.push_repeat(mut out, s, n)
     take out
+}
+
+fn check_peer_prompt(
+    tasks: Tasks,
+    h: lash.Handles,
+    take request: lash.Request,
+    take step: ScriptedStep,
+) -> bool waits {
+    let (peer, model, tools) = open_peer(tasks, [take step], 1048576u64)
+    let grants = result.unwrap(bind_grants(peer, h, ()))
+    let mut sink: Option[lash.preview.Source] = None
+    let matches = match scripted_model(grants, take request, mut sink) {
+        Ok(lash.Answer(text: "read", ..)) => true,
+        _ => false,
+    }
+    drop(take grants)
+    drop(take peer)
+    result.unwrap(task.join(take model))
+    result.unwrap(task.join(take tools))
+    matches
+}
+
+fn fixture_status(
+    mut tx: store.Tx,
+    h: lash.Handles,
+    row: u64,
+    text: String,
+) -> Result[(), lash.Fault] {
+    store.put(mut tx, h.views, row, Status(clone(text))) ?=> |_| Unavailable
+    Ok(())
+}
+
+fn read_fixture_status(db: store.Db, h: lash.Handles, row: u64) -> String waits {
+    match result
+        .unwrap(store.get(result.unwrap(store.reader(db)), store.snapshot(db), h.views, row)) {
+        Some(Status(text)) => clone(text),
+        _ => fail("missing fixture row"),
+    }
+}
+
+fn mixed_gate(tx: store.Tx, h: lash.Handles, app: (), asked: lash.Ask) -> lash.Verdict {
+    if asked.call.id == "denied" {
+        Deny("policy")
+    } else {
+        Pass
+    }
+}
+
+fn mixed_tool(
+    mut tx: store.Tx,
+    h: lash.Handles,
+    app: (),
+    inv: lash.Invoke,
+) -> Result[lash.Reply, lash.Fault] {
+    fixture_status(mut tx, h, 41u64 + inv.key.ordinal, "changed")?
+    if inv.key.ordinal == 1u64 {
+        return Error(BadArgs("disk"))
+    }
+    Ok(Now(string.into_bytes("ok")))
+}
+
+fn tool_answer(calls: List[lash.Call]) -> lash.Entry {
+    Assistant(lash.Answer(text: "", calls: clone(calls), stop: "tool_use", usage: usage()))
+}
+
+fn check_mixed_round(parent: Dir, clock: Clock, random: Random, tasks: Tasks) -> bool waits {
+    let mut name = string.with_capacity(32u64)
+    let dir = result.unwrap(host.mkdtemp(parent, mut name))
+    let mut calls: List[lash.Call] = list.new()
+    for id in ["denied", "failed", "allowed"] {
+        list.push(mut calls, lash.Call(id: clone(id), name: "mixed", args: Inline(b"{}")))
+    }
+    let mut db = answered_calls(dir, clock, random, tasks, clone(calls))
+    let h = result.unwrap(store.bind_declaration(mut db, Open, lash.declare_tables))
+    let seeded = store.run(
+        mut db,
+        None,
+        h,
+        fn(mut tx, h) -> Result[(), lash.Fault] {
+            for i in 41u64 .. 44u64 {
+                fixture_status(mut tx, h, i, "original")?
+            }
+            Ok(())
+        },
+    )
+    if let Ok(Committed(_)) = seeded {} else {
+        fail("mixed round could not seed the outside observation")
+    }
+    let mut a = crash_agent()
+    list.push(mut a.gates, lash.Gate(name: "allow another call", check: code.describe(mixed_gate)))
+    list.push(mut a.tools, lash.inside("mixed", "writes a row", "{}", code.describe(mixed_tool)))
+    for _ in 0u64 .. 3u64 {
+        kick(mut db, a)
+    }
+    result.unwrap(store.close(take db))
+    db = result.unwrap(store.open(tasks, dir, clock, random, runner.triggers.law_options()))
+    let h = result.unwrap(store.bind_declaration(mut db, Open, lash.declare_tables))
+    let mut step = script_step(0u64, 1u64, script_text("read"))
+    step
+        .messages = Some([
+        User("go"),
+        tool_answer(calls),
+        ToolResult(
+            "denied",
+            Denied("policy"),
+            lash.Presented(text: "the call was not allowed: policy", error: true),
+        ),
+        ToolResult(
+            "failed",
+            Failed("disk"),
+            lash.Presented(text: "the tool failed: disk", error: true),
+        ),
+        ToolResult("allowed", Returned(Inline(b"ok")), lash.Presented(text: "ok", error: false)),
+    ])
+    let request = asked_at(mut db, 0u64, 1u64)
+    let passed = check_peer_prompt(tasks, h, take request, take step)
+        && read_fixture_status(db, h, 41u64) == "original"
+        && read_fixture_status(db, h, 42u64) == "original"
+        && read_fixture_status(db, h, 43u64) == "changed"
+    result.unwrap(store.close(take db))
+    result.unwrap(std.dir.remove_all(parent, name))
+    passed
 }

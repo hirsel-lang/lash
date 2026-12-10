@@ -1481,3 +1481,170 @@ fn law_warm_bounds(tasks: Tasks, random: Random, seed: Option[u64]) -> Result[()
     result.unwrap(store.close(take db))
     Ok(())
 }
+
+fn openai_mark(tool: String, args: String, stop: String) -> Bytes {
+    string.into_bytes(
+        "data: {\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"call_mark\",\"type\":\"function\",\"function\":{\"name\":\"\(tool)\",\"arguments\":\"\(args)\"}}]}}]}\n\ndata: {\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"\(stop)\"}]}\n\ndata: [DONE]\n\n",
+    )
+}
+
+fn anthropic_mark(stop: String) -> Bytes {
+    string.into_bytes(
+        "event: content_block_start\ndata: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"tool_use\",\"id\":\"call_mark\",\"name\":\"mark\",\"input\":{}}}\n\nevent: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"input_json_delta\",\"partial_json\":\"{\\\"n\\\":7}\"}}\n\nevent: content_block_stop\ndata: {\"type\":\"content_block_stop\",\"index\":0}\n\nevent: message_delta\ndata: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"\(stop)\"}}\n\nevent: message_stop\ndata: {\"type\":\"message_stop\"}\n\n",
+    )
+}
+
+fn marker_is(mutations: List[Bytes], set: bool) -> bool {
+    if set {
+        list.len(mutations) == 1u64 && mutations[0] == b"{\"n\":7}"
+    } else {
+        list.len(mutations) == 0u64
+    }
+}
+
+fn followup(r: lash.Request) -> bool {
+    let n = list.len(r.messages)
+    if n > 0u64 {
+        if let User("again") = r.messages[n - 1u64] {
+            return true
+        }
+    }
+    false
+}
+
+@test
+fn test_length_stops_do_not_execute(
+    parent: Dir,
+    clock: Clock,
+    random: Random,
+    tasks: Tasks,
+    net: Net,
+    telemetry: Telemetry,
+) -> Result[(), String] waits {
+    let cases: List[
+        (provider.Dialect, bool),
+    ] = [(OpenAi, true), (OpenAi, false), (Anthropic, true), (Anthropic, false)]
+    for (dialect, truncated) in cases {
+        let wire = match dialect {
+            OpenAi => openai_mark(
+                "mark",
+                "{\\\"n\\\":7}",
+                if truncated {
+                    "length"
+                } else {
+                    "tool_calls"
+                },
+            ),
+            Anthropic => anthropic_mark(
+                if truncated {
+                    "max_tokens"
+                } else {
+                    "tool_use"
+                },
+            ),
+        }
+        let got = laws.law_wire_mark(
+            parent,
+            clock,
+            random,
+            tasks,
+            net,
+            telemetry,
+            laws.WireCase(dialect: dialect, wire: take wire, composing: false),
+        )
+        if !marker_is(got.mutated_before_reopen, !truncated)
+            || !marker_is(got.mutated_after_reopen, !truncated) {
+            return Error("the external marker changed contrary to the provider stop")
+        }
+        let last = got.requests[list.len(got.requests) - 1u64]
+        if !followup(last) {
+            return Error("the reopened session did not send the follow-up prompt")
+        }
+        if truncated {
+            for item in last.messages {
+                if let Assistant(answer) = item {
+                    for call in answer.calls {
+                        if call.id == "call_mark" {
+                            return Error("the follow-up replayed a truncated tool call")
+                        }
+                    }
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+@test
+fn test_wire_arguments_admitted_uniformly(
+    parent: Dir,
+    clock: Clock,
+    random: Random,
+    tasks: Tasks,
+    net: Net,
+    telemetry: Telemetry,
+) -> Result[(), String] waits {
+    for composing in [false, true] {
+        for (
+            tool,
+            args,
+            expected,
+        ) in [
+            ("mark", "{", "malformed"),
+            ("mark", "{\\\"n\\\":\\\"7\\\"}", "schema"),
+            ("repair_mark", "{\\\"n\\\":\\\"7\\\"}", "repaired"),
+        ] {
+            let got = laws.law_wire_mark(
+                parent,
+                clock,
+                random,
+                tasks,
+                net,
+                telemetry,
+                laws.WireCase(
+                    dialect: OpenAi,
+                    wire: openai_mark(tool, args, "tool_calls"),
+                    composing: composing,
+                ),
+            )
+            if !marker_is(got.mutated_after_reopen, expected == "repaired") {
+                return Error("the external marker saw arguments before uniform admission")
+            }
+            let last = got.requests[list.len(got.requests) - 1u64]
+            if !followup(last) {
+                return Error("the reopened session did not send the follow-up prompt")
+            }
+            if expected == "malformed" {
+                if let Settled(
+                    ModelFailed(Rejected("tool arguments are not JSON for mark")),
+                ) = got.first_effect {} else {
+                    return Error("malformed wire arguments reached settlement as an answer")
+                }
+                for item in last.messages {
+                    if let Assistant(_) = item {
+                        return Error("the malformed wire answer reached the transcript")
+                    }
+                }
+            } else {
+                let mut result: Option[(lash.Outcome, lash.Presented)] = None
+                for item in last.messages {
+                    if let ToolResult("call_mark", outcome, shown) = item {
+                        result = Some((clone(outcome), clone(shown)))
+                    }
+                }
+                match take result {
+                    Some(
+                        (Failed("tool arguments do not match the input schema"), shown),
+                    ) if expected == "schema" && shown.error => (),
+                    Some(
+                        (Returned(Inline(b"marked")), shown),
+                    ) if expected == "repaired" && !shown.error => (),
+                    _ => return Error(
+                        "the model received a different tool result than the admission decision",
+                    ),
+                }
+            }
+        }
+    }
+    Ok(())
+}

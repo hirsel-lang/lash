@@ -237,3 +237,333 @@ fn test_frames_open_once(
         Error(bad)
     }
 }
+
+fn answer_port(r: lash.Request) -> lash.Answer {
+    let mut port = ""
+    for entry in r.messages {
+        match entry {
+            Inform("port=7") => {
+                port = "7"
+            },
+            Inform("port=9") => {
+                port = "9"
+            },
+            _ => (),
+        }
+    }
+    lash.Answer(text: take port, calls: list.new(), stop: "end", usage: usage())
+}
+
+@test
+fn test_explicit_compaction_replays_latest_fact(
+    parent: Dir,
+    clock: Clock,
+    random: Random,
+    tasks: Tasks,
+    net: Net,
+    telemetry: Telemetry,
+) -> Result[(), String] waits {
+    let (dir, name) = open_scripted_chat(parent, clock, random, tasks)
+    let mut steps: List[ScriptedStep] = list.new()
+    let mut history: List[lash.Entry] = list.new()
+    for (run, fact, answer) in [(0u64, "port=7", "7"), (2u64, "port=9", "9")] {
+        let noted = script_step(run, 0u64, script_text("noted"))
+        let mut asked = script_step(run + 1u64, 0u64, Read(code.describe(answer_port)))
+        asked.messages = Some([Inform(clone(fact)), User("port?")])
+        list.push(mut steps, take noted)
+        list.push(mut steps, take asked)
+        list.push(mut history, User(clone(fact)))
+        list.push(mut history, chat_answer("noted"))
+        list.push(mut history, User("port?"))
+        list.push(mut history, chat_answer(answer))
+    }
+    let (peer, model, tools) = open_peer(tasks, take steps, 1048576u64)
+    for (run, fact) in [(0u64, "port=7"), (2u64, "port=9")] {
+        if let Ok(
+            Placed(id),
+        ) = chat_lodge(dir, clock, random, tasks, "fact \(run)", Input(NextTurn, clone(fact))) {
+            if id != run {
+                return Error("the decision was placed in a different turn")
+            }
+        } else {
+            return Error("the decision did not place")
+        }
+        scripted_chat_life(dir, clock, random, tasks, net, telemetry, peer)
+        if let Ok(
+            Applied,
+        ) = chat_lodge(
+            dir,
+            clock,
+            random,
+            tasks, "compact \(run)",
+            Command(Compact(clone(fact))),
+        ) {} else {
+            return Error("the compaction command did not apply at idle")
+        }
+        let _ = result
+            .unwrap(chat_lodge(
+            dir,
+            clock,
+            random,
+            tasks, "question \(run)",
+            Input(NextTurn, "port?"),
+        ))
+        scripted_chat_life(dir, clock, random, tasks, net, telemetry, peer)
+    }
+    if !same_messages(chat_log(dir, clock, random, tasks), history) {
+        return Error("compaction changed old decisions or gave the model an obsolete port")
+    }
+    let requests = peer_requests(peer)
+    for (index, fact) in [(1u64, "port=7"), (3u64, "port=9")] {
+        let r = requests[index]
+        if !same_messages(r.messages, [Inform(clone(fact)), User("port?")])
+            || list.len(r.system) != 0u64
+            || list.len(r.tools) != 0u64 {
+            return Error("the framed request mixed the seed with earlier decisions")
+        }
+    }
+    drop(take peer)
+    result.unwrap(task.join(take model))
+    result.unwrap(task.join(take tools))
+    result.unwrap(std.dir.remove_all(parent, name))
+    Ok(())
+}
+
+fn adopt_chat(
+    parent: Dir,
+    clock: Clock,
+    random: Random,
+    tasks: Tasks,
+    take prefix: lash.Prefix,
+) -> (Dir, String) waits {
+    let mut name = string.with_capacity(32u64)
+    let dir = result.unwrap(host.mkdtemp(parent, mut name))
+    let mut db = result.unwrap(store.open(tasks, dir, clock, random, runner.triggers.law_options()))
+    let h = result.unwrap(store.bind_declaration(mut db, Migrate, lash.declare_tables))
+    let adopted = store.run(
+        mut db,
+        None,
+        (store.copy_env(h), store.copy_env(prefix)),
+        fn(mut tx, env) -> Result[(), lash.Refused] {
+            lash.adopt(mut tx, env.0, clone(env.1))
+        },
+    )
+    let Ok(Committed(done)) = take adopted else {
+        fail("child prefix did not commit")
+    }
+    result.unwrap(store.durable(mut db, done.ticket))
+    result.unwrap(store.close(take db))
+    (dir, take name)
+}
+
+@test
+fn test_fork_cuts_either_side_of_frame(
+    parent: Dir,
+    clock: Clock,
+    random: Random,
+    tasks: Tasks,
+    net: Net,
+    telemetry: Telemetry,
+) -> Result[(), String] waits {
+    let (source, source_name) = open_scripted_chat(parent, clock, random, tasks)
+    let (
+        source_peer,
+        source_model,
+        source_tools,
+    ) = open_peer(
+        tasks,
+        [
+            script_step(0u64, 0u64, script_text("noted")),
+            script_step(1u64, 0u64, script_text("kept")),
+            script_step(2u64, 0u64, script_text("source only")),
+        ],
+        1048576u64,
+    )
+    let _ = result
+        .unwrap(chat_lodge(source, clock, random, tasks, "a", Input(NextTurn, "decision=red")))
+    scripted_chat_life(source, clock, random, tasks, net, telemetry, source_peer)
+    let _ = result
+        .unwrap(chat_lodge(source, clock, random, tasks, "b", Command(Compact("decision=blue"))))
+    let _ = result
+        .unwrap(chat_lodge(source, clock, random, tasks, "c", Input(NextTurn, "retained")))
+    scripted_chat_life(source, clock, random, tasks, net, telemetry, source_peer)
+    let base = 3u64 // user, initial System, assistant
+    let mut db = result
+        .unwrap(store.open(tasks, source, clock, random, runner.triggers.law_options()))
+    let before = result.unwrap(exported(mut db, base))
+    let after = result.unwrap(exported(mut db, base + 1u64))
+    result.unwrap(store.close(take db))
+    let (early, early_name) = adopt_chat(parent, clock, random, tasks, take before)
+    let (late, late_name) = adopt_chat(parent, clock, random, tasks, take after)
+
+    let _ = result
+        .unwrap(chat_lodge(source, clock, random, tasks, "d", Input(NextTurn, "source later")))
+    scripted_chat_life(source, clock, random, tasks, net, telemetry, source_peer)
+    let unframed: List[lash.Entry] = [User("decision=red"), chat_answer("noted")]
+    for (dir, name, framed) in [(early, take early_name, false), (late, take late_name, true)] {
+        let mut expected = clone(unframed)
+        if framed {
+            list.push(mut expected, User("retained"))
+        }
+        let messages: List[lash.Entry] = if framed {
+            [Inform("decision=blue"), User("retained"), User("child")]
+        } else {
+            [User("decision=red"), chat_answer("noted"), User("child")]
+        }
+        let mut turned = script_step(0u64, 0u64, script_text("child only"))
+        turned.messages = Some(clone(messages))
+        let (peer, model, tools) = open_peer(tasks, [take turned], 1048576u64)
+        if !same_messages(chat_log(dir, clock, random, tasks), expected) {
+            return Error("the reopened fork did not retain the literal source prefix")
+        }
+        let _ = result
+            .unwrap(chat_lodge(dir, clock, random, tasks, "child", Input(NextTurn, "child")))
+        scripted_chat_life(dir, clock, random, tasks, net, telemetry, peer)
+        list.push(mut expected, User("child"))
+        list.push(mut expected, chat_answer("child only"))
+        let requests = peer_requests(peer)
+        if !same_messages(requests[0].messages, messages)
+            || !same_messages(chat_log(dir, clock, random, tasks), expected) {
+            return Error("the fork chose a frame outside its cut")
+        }
+        drop(take peer)
+        result.unwrap(task.join(take model))
+        result.unwrap(task.join(take tools))
+        result.unwrap(std.dir.remove_all(parent, name))
+    }
+    if !same_messages(
+        chat_log(source, clock, random, tasks),
+        [
+            User("decision=red"),
+            chat_answer("noted"),
+            User("retained"),
+            chat_answer("kept"),
+            User("source later"),
+            chat_answer("source only"),
+        ],
+    ) {
+        return Error("a child turn changed the source history")
+    }
+    drop(take source_peer)
+    result.unwrap(task.join(take source_model))
+    result.unwrap(task.join(take source_tools))
+    result.unwrap(std.dir.remove_all(parent, source_name))
+    Ok(())
+}
+
+fn pressure_at_six(p: lash.Pressure, cut: u64) -> lash.Pressed {
+    if p.next_pos - p.frame > 6u64 {
+        OpenFrame(lash.FrameOpen(base: cut, reason: "pressure", seed: "old work summarized"))
+    } else {
+        Continue
+    }
+}
+
+fn pressure_valid(tx: store.Tx, p: lash.Pressure) -> lash.Pressed {
+    pressure_at_six(p, 4u64)
+}
+
+fn pressure_split_pair(tx: store.Tx, p: lash.Pressure) -> lash.Pressed {
+    pressure_at_six(p, 3u64)
+}
+
+fn pressure_call() -> lash.Entry {
+    Assistant(lash.Answer(text: "", calls: [bump_call("{}")], stop: "tool_use", usage: usage()))
+}
+
+fn pressure_result() -> lash.Entry {
+    ToolResult("c1", Returned(Inline(b"1")), lash.Presented(text: "1", error: false))
+}
+
+fn seed_pressure_history(mut db: store.Db, n: u64) waits {
+    let h = result.unwrap(store.bind_declaration(mut db, Open, lash.declare_tables))
+    let used = store.run(
+        mut db,
+        None,
+        (store.copy_env(h), store.copy_env(n)),
+        fn(mut tx, env) -> Result[(), store.Error] {
+            store.put(mut tx, env.0.entries, 2u64, pressure_call())?
+            store.put(mut tx, env.0.entries, 3u64, pressure_result())?
+            let texts: List[String] = ["retained", "and", "then"]
+            for i in 4u64 .. env.1 {
+                store.put(mut tx, env.0.entries, i, User(clone(texts[i - 4u64])))?
+            }
+            let Some(take found) = store.fetch(tx, env.0.session, 0u64)? else {
+                return Error(Missing("pressure session"))
+            }
+            let mut session = take found
+            session.next_pos = env.1
+            store.put(mut tx, env.0.session, 0u64, session)
+        },
+    )
+    if let Ok(Committed(_)) = used {} else {
+        fail("pressure history did not commit")
+    }
+}
+
+@test
+fn test_pressure_threshold_and_tool_pair_cut(
+    parent: Dir,
+    clock: Clock,
+    random: Random,
+    tasks: Tasks,
+) -> Result[(), String] waits {
+    for (n, split) in [(5u64, false), (6u64, false), (7u64, false), (7u64, true)] {
+        let mut name = string.with_capacity(32u64)
+        let dir = result.unwrap(host.mkdtemp(parent, mut name))
+        seed_session(dir, clock, random, tasks)
+        let mut db = result
+            .unwrap(store.open(tasks, dir, clock, random, runner.triggers.law_options()))
+        seed_pressure_history(mut db, n)
+        let mut a = crash_agent()
+        a.pressure = Some(
+            if split {
+                code.describe(pressure_split_pair)
+            } else {
+                code.describe(pressure_valid)
+            },
+        )
+        let mut expected: List[lash.Entry] = if n > 6u64 && !split {
+            [Inform("old work summarized"), User("retained")]
+        } else {
+            [User("bump it"), pressure_call(), pressure_result(), User("retained")]
+        }
+        if n >= 6u64 {
+            list.push(mut expected, User("and"))
+        }
+        if n >= 7u64 {
+            list.push(mut expected, User("then"))
+        }
+        let rounds = if n == 7u64 {
+            3u64
+        } else {
+            2u64
+        }
+        let mut steps: List[ScriptedStep] = list.new()
+        for round in 1u64 .. rounds {
+            let mut step = script_step(0u64, round, script_text("read"))
+            step.messages = Some(clone(expected))
+            list.push(mut steps, take step)
+        }
+        let (peer, model, tools) = open_peer(tasks, take steps, 1048576u64)
+        let handles = result.unwrap(store.bind_declaration(mut db, Open, lash.declare_tables))
+        for round in 1u64 .. rounds {
+            at_round(mut db, round)
+            kick(mut db, a)
+            let r = asked_at(mut db, 0u64, round)
+            let g = result.unwrap(bind_grants(peer, handles, ()))
+            let mut sink: Option[lash.preview.Source] = None
+            if let Ok(lash.Answer(text: "read", ..)) = scripted_model(g, take r, mut sink) {} else {
+                return Error(
+                    "pressure applied at the wrong threshold or split a call from its result",
+                )
+            }
+        }
+        drop(take peer)
+        result.unwrap(task.join(take model))
+        result.unwrap(task.join(take tools))
+        result.unwrap(store.close(take db))
+        result.unwrap(std.dir.remove_all(parent, name))
+    }
+    Ok(())
+}

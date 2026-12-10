@@ -1,0 +1,353 @@
+// Each peer belongs to one session. Slots name the round and the number of
+// deliveries of that same request key, so retrying cannot consume another round.
+type ScriptedStep: send {
+    run: u64,
+    round: u64,
+    attempt: u64,
+    messages: Option[List[lash.Entry]],
+    reply: ScriptedReply,
+    barrier: Option[(Sender[()], Receiver[()])]
+}
+
+type ScriptedReply: send =
+    Typed(Result[lash.Answer, lash.ModelFault])
+    | Read(StaticFn[fn(lash.Request) -> lash.Answer])
+    | Wire(provider.Dialect, Bytes)
+
+type ScriptedPeer: send {
+    inbox: Receiver[ModelAsk],
+    steps: List[ScriptedStep]
+}
+
+fn serve_scripted_peer(take peer: ScriptedPeer) waits {
+    let ScriptedPeer(inbox: take inbox, steps: take steps) = take peer
+    let mut requests: List[lash.Request] = list.new()
+    while let Ok(take ask) = channel.receive(inbox) {
+        match take ask {
+            Ask(take request, to) => {
+                let mut attempt = 0u64
+                for past in requests {
+                    if past.key == request.key {
+                        attempt += 1u64
+                    }
+                }
+                let mut at = 0u64
+                let run = result.unwrap(std.codec.take_u64(request.key, mut at))
+                let round = result.unwrap(std.codec.take_u64(request.key, mut at))
+                list.push(mut requests, clone(request))
+                let mut reply: Result[
+                    lash.Answer,
+                    lash.ModelFault,
+                ] = Error(Rejected("no script for run \(run), round \(round), attempt \(attempt)"))
+                for step in steps {
+                    if step.run == run && step.round == round && step.attempt == attempt {
+                        if let Some(expected) = view step.messages {
+                            if !same_messages(request.messages, expected) {
+                                reply = Error(Rejected(
+                                    "unexpected prompt at \(run)/\(round)/\(attempt)",
+                                ))
+                                break
+                            }
+                        }
+                        if let Some((seen, release)) = view step.barrier {
+                            let _ = channel.send(seen, ())
+                            let _ = channel.receive(release)
+                        }
+                        reply = match step.reply {
+                            Typed(answer) => clone(answer),
+                            Read(read) => Ok((code.callable(read))(request)),
+                            Wire(dialect, wire) => provider.read(dialect, provider.bounds(), wire),
+                        }
+                        break
+                    }
+                }
+                let _ = channel.send(to, take reply)
+            },
+            Asked(to) => {
+                let _ = channel.send(to, list.len(requests))
+            },
+            Requests(to) => {
+                let _ = channel.send(to, clone(requests))
+            },
+        }
+    }
+}
+
+fn same_messages(actual: List[lash.Entry], expected: List[lash.Entry]) -> bool {
+    bytes_of(actual) == bytes_of(expected)
+}
+
+fn serve_scripted_tools(take inbox: Receiver[ToolAsk]) waits {
+    let mut mutations: List[Bytes] = list.new()
+    while let Ok(take ask) = channel.receive(inbox) {
+        match take ask {
+            Run(take args, to) => {
+                list.push(mut mutations, take args)
+                let _ = channel.send(to, string.into_bytes("marked"))
+            },
+            Ran(to) => {
+                let _ = channel.send(to, list.len(mutations))
+            },
+            Mutations(to) => {
+                let _ = channel.send(to, clone(mutations))
+            },
+        }
+    }
+}
+
+fn peer_requests(s: Services) -> List[lash.Request] waits {
+    let (to, from): (Sender[List[lash.Request]], Receiver[List[lash.Request]]) = channel.new(1u64)
+    result.unwrap(channel.send(s.model, Requests(take to)))
+    result.unwrap(channel.receive(from))
+}
+
+fn peer_mutations(s: Services) -> List[Bytes] waits {
+    let (to, from): (Sender[List[Bytes]], Receiver[List[Bytes]]) = channel.new(1u64)
+    result.unwrap(channel.send(s.tool, Mutations(take to)))
+    result.unwrap(channel.receive(from))
+}
+
+fn script_step(run: u64, round: u64, take reply: ScriptedReply) -> ScriptedStep {
+    ScriptedStep(
+        run: run,
+        round: round,
+        attempt: 0u64,
+        messages: None,
+        reply: take reply,
+        barrier: None,
+    )
+}
+
+fn script_text(text: String) -> ScriptedReply {
+    Typed(Ok(lash.Answer(text: clone(text), calls: list.new(), stop: "end", usage: usage())))
+}
+
+fn open_peer(
+    tasks: Tasks,
+    take steps: List[ScriptedStep],
+    budget: u64,
+) -> (Services, Task[()], Task[()]) {
+    let (model, models) = open_model_peer(tasks, take steps, budget)
+    let (tool, tools_in): (Sender[ToolAsk], Receiver[ToolAsk]) = channel.new(4u64)
+    let tools = task.spawn(tasks, bytes 262144u64, take tools_in, serve_scripted_tools)
+    (Services(model: take model, tool: take tool, blobs: None), take models, take tools)
+}
+
+fn open_model_peer(
+    tasks: Tasks,
+    take steps: List[ScriptedStep],
+    budget: u64,
+) -> (Sender[ModelAsk], Task[()]) {
+    let (model, inbox): (Sender[ModelAsk], Receiver[ModelAsk]) = channel.new(4u64)
+    let models = task.spawn(
+        tasks,
+        bytes budget,
+        ScriptedPeer(inbox: take inbox, steps: take steps),
+        serve_scripted_peer,
+    )
+    (take model, take models)
+}
+
+const MARK_SCHEMA: String =
+    "{\"type\":\"object\",\"properties\":{\"n\":{\"type\":\"integer\"}},\"required\":[\"n\"]}"
+
+fn repair_mark(args: Bytes) -> Result[Bytes, lash.Fault] {
+    if args == b"{\"n\":\"7\"}" {
+        return Ok(string.into_bytes("{\"n\":7}"))
+    }
+    Error(BadArgs("unexpected repair input"))
+}
+
+fn mark_agent() -> lash.Agent[Grants, ()] {
+    let mut a = lash.agent("mark-law", "scripted", code.describe(scripted_model), ())
+    list.push(
+        mut a.tools,
+        lash.outside("mark", "sets the marker", MARK_SCHEMA, Once, code.describe(bump)),
+    )
+    let mut repair: lash.Tool[
+        Grants,
+        (),
+    ] = lash.outside(
+        "repair_mark",
+        "repairs and sets the marker",
+        MARK_SCHEMA,
+        Once,
+        code.describe(bump),
+    )
+    repair.repair = Some(code.describe(repair_mark))
+    list.push(mut a.tools, take repair)
+    a
+}
+
+fn mark_wiring() -> Result[lash.Wiring, lash.Refused] {
+    lash.wiring(code.describe(mark_advance), code.describe(mark_effect))
+}
+
+fn mark_advance(
+    mut tx: store.Tx,
+    h: lash.Handles,
+    caller: store.Caller,
+    take wake: runner.park.ParkId,
+) -> Result[(), lash.Refused] {
+    lash.advance_park(mut tx, h, mark_agent(), mark_wiring()?, take wake)
+}
+
+fn mark_effect(
+    g: Grants,
+    caller: store.Caller,
+    take key: lash.EffectKey,
+) -> Result[lash.Worked, Capacity] waits {
+    let Some(ctx) = view g.context else {
+        fail("mark: no attempt context")
+    }
+    lash.effect(ctx, g.handles, g, take key, mark_agent(), code.describe(mark_settle), None)
+}
+
+fn mark_settle(
+    mut tx: store.Tx,
+    h: lash.Handles,
+    attempt: runner.triggers.Attempt,
+    take m: lash.Settle,
+) -> Result[lash.Filed, store.Error] {
+    let Ok(w) = mark_wiring() else {
+        return Error(Missing("mark wiring"))
+    }
+    lash.settle(mut tx, h, mark_agent(), w, attempt, take m)
+}
+
+fn mark_place(mut r: runner.Registry[Grants, lash.Handles]) -> Result[(), runner.RegisterError] {
+    lash.register_standard(
+        mut r,
+        code.describe(mark_advance),
+        code.describe(mark_effect),
+        code.describe(mark_settle),
+        lash.select_handles,
+        BYTES,
+        BYTES,
+    )
+}
+
+fn mark_submit(mut db: store.Db, h: lash.Handles, turn: u64, text: String) waits {
+    let ran = store.run(
+        mut db,
+        None,
+        (store.copy_env(h), store.copy_env(turn), store.copy_env(text)),
+        fn(mut tx, env) -> Result[lash.Disposition, lash.Refused] {
+            if env.1 == 0u64 {
+                lash.open_session(mut tx, env.0, "scripted", All)?
+            }
+            lash.submit(
+                mut tx,
+                env.0,
+                mark_agent(),
+                mark_wiring()?,
+                alice(),
+                NextTurn,
+                lash.Submit(client_key: "\(env.1)", text: clone(env.2)),
+            )
+        },
+    )
+    let Ok(Committed(done)) = take ran else {
+        fail("mark: submit did not commit")
+    }
+    let Placed(run) = done.value else {
+        fail("mark: input did not place")
+    }
+    if run != turn {
+        fail("mark: input placed in the wrong run")
+    }
+    result.unwrap(store.durable(mut db, done.ticket))
+}
+
+pub type WireCase: send {
+    dialect: provider.Dialect,
+    wire: Bytes,
+    composing: bool,
+}
+
+pub type MarkObserved: send {
+    requests: List[lash.Request],
+    mutated_before_reopen: List[Bytes],
+    mutated_after_reopen: List[Bytes],
+    first_effect: lash.EffectPhase,
+}
+
+pub fn law_wire_mark(
+    parent: Dir,
+    clock: Clock,
+    random: Random,
+    tasks: Tasks,
+    net: Net,
+    telemetry: Telemetry,
+    take case: WireCase,
+) -> MarkObserved waits {
+    let mut name = string.with_capacity(32u64)
+    let dir = result.unwrap(host.mkdtemp(parent, mut name))
+    let declaration = if case.composing {
+        code.describe(composed_schema)
+    } else {
+        code.describe(lash.declare_tables)
+    }
+    let mut steps: List[ScriptedStep] = list.new()
+    let mut first = script_step(0u64, 0u64, Wire(case.dialect, clone(case.wire)))
+    first.messages = Some([User("set the marker")])
+    list.push(mut steps, take first)
+    list.push(mut steps, script_step(0u64, 1u64, script_text("mark complete")))
+    list.push(mut steps, script_step(1u64, 0u64, script_text("follow-up complete")))
+    let (peer, models, tools) = open_peer(tasks, take steps, 1048576u64)
+    let mut db = result.unwrap(store.open(tasks, dir, clock, random, runner.triggers.law_options()))
+    let h = result.unwrap(store.bind_declaration(mut db, Migrate, code.callable(declaration)))
+    mark_submit(mut db, h, 0u64, "set the marker")
+    result.unwrap(store.close(take db))
+    let mut mutations: List[Bytes] = list.new()
+    for turn in 0u64 .. 2u64 {
+        let mut config = settings_of(
+            code.describe(mark_place),
+            lash.entries(result.unwrap(mark_wiring())),
+            dir,
+            clock,
+            random,
+            tasks,
+            net,
+            telemetry,
+            copy_services(peer),
+            Some(IDLE_MS),
+        )
+        config.schema = declaration
+        let (life, _stop, _) = launch(tasks, take config)
+        let _ = result.unwrap(result.unwrap(task.join(take life)))
+        if turn == 0u64 {
+            mutations = peer_mutations(peer)
+            let mut next = result
+                .unwrap(store.open(tasks, dir, clock, random, runner.triggers.law_options()))
+            let next_h = result
+                .unwrap(store.bind_declaration(mut next, Open, code.callable(declaration)))
+            mark_submit(mut next, next_h, 1u64, "again")
+            result.unwrap(store.close(take next))
+        }
+    }
+    let mut reopened = result
+        .unwrap(store.open(tasks, dir, clock, random, runner.triggers.law_options()))
+    let reopened_h = result
+        .unwrap(store.bind_declaration(mut reopened, Open, code.callable(declaration)))
+    let initial_key = lash.EffectKey(run: 0u64, round: 0u64, kind: lash.MODEL, ordinal: 0u64)
+    let initial = result
+        .unwrap(store.get(
+        result.unwrap(store.reader(reopened)),
+        store.snapshot(reopened),
+        reopened_h.effects,
+        initial_key,
+    ))
+    let observed = MarkObserved(
+        requests: peer_requests(peer),
+        mutated_before_reopen: take mutations,
+        mutated_after_reopen: peer_mutations(peer),
+        first_effect: clone(option.unwrap(take initial).phase),
+    )
+    result.unwrap(store.close(take reopened))
+    drop(take peer)
+    result.unwrap(task.join(take models))
+    result.unwrap(task.join(take tools))
+    result.unwrap(std.dir.remove_all(parent, name))
+    take observed
+}

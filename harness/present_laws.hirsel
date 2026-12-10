@@ -160,3 +160,135 @@ fn test_presentation_recorded(
         Error(bad)
     }
 }
+
+fn scribe(tx: store.Tx, h: lash.Handles, app: ()) -> Result[Option[String], store.Error] {
+    Ok(Some("role=scribe"))
+}
+
+fn rule_short(tx: store.Tx, h: lash.Handles, app: ()) -> Result[Option[String], store.Error] {
+    Ok(Some("rule=short"))
+}
+
+fn rule_long(tx: store.Tx, h: lash.Handles, app: ()) -> Result[Option[String], store.Error] {
+    Ok(Some("rule=long"))
+}
+
+fn scribe_agent(short: bool) -> lash.Agent[Grants, ()] {
+    let mut a = crash_agent()
+    a.charge = BoundedDuplicate(1u64)
+    a
+        .sections = [
+        lash.Section(key: "role", render: code.describe(scribe)),
+        lash.Section(
+            key: "rule",
+            render: if short {
+                code.describe(rule_short)
+            } else {
+                code.describe(rule_long)
+            },
+        ),
+    ]
+    a
+}
+
+fn has_system_wire(dialect: provider.Dialect, r: lash.Request, expected: String) -> bool {
+    let m = provider.Model(
+        dialect: dialect,
+        name: "scripted",
+        max_tokens: 32u64,
+        cache_control: Off,
+    )
+    let doc = result.unwrap(provider.body(m, r))
+    region parsed {
+        let obj = result.unwrap(std.json.parse(parsed, doc))
+        let path = match dialect {
+            Anthropic => "/system",
+            OpenAi => "/messages/0/content",
+        }
+        match std.json.pointer(obj, path) {
+            Some(Str(system)) => text.as_string(system) == expected,
+            _ => false,
+        }
+    }
+}
+
+@test
+fn test_resend_keeps_its_sealed_system_sections(
+    parent: Dir,
+    clock: Clock,
+    random: Random,
+    tasks: Tasks,
+    net: Net,
+    telemetry: Telemetry,
+) -> Result[(), String] waits {
+    let (dir, name) = open_scripted_chat(parent, clock, random, tasks)
+    let (seen, arrived): (Sender[()], Receiver[()]) = channel.new(1u64)
+    let (release, held): (Sender[()], Receiver[()]) = channel.new(1u64)
+    let mut initial = script_step(0u64, 0u64, script_text("done"))
+    initial.barrier = Some((take seen, take held))
+    initial.messages = Some([User("write")])
+    let mut resent = script_step(0u64, 0u64, script_text("done"))
+    resent.attempt = 1u64
+    resent.messages = Some([User("write")])
+    let mut fresh = script_step(1u64, 0u64, script_text("updated"))
+    fresh.messages = Some([User("write"), chat_answer("done"), User("write again")])
+    let (peer, model, tools) = open_peer(tasks, [take initial, take resent, take fresh], 1048576u64)
+    let _ = result
+        .unwrap(chat_lodge_using(
+        dir,
+        clock,
+        random,
+        tasks,
+        "original",
+        Input(NextTurn, "write"),
+        scribe_agent(true),
+    ))
+    let (
+        life,
+        stop,
+        _,
+    ) = launch(
+        tasks,
+        settings(dir, clock, random, tasks, net, telemetry, copy_services(peer), None),
+    )
+    result.unwrap(channel.receive(arrived))
+    result.unwrap(channel.send(stop, ()))
+    let _ = result.unwrap(result.unwrap(task.join(take life)))
+    result.unwrap(channel.send(release, ()))
+    scripted_chat_life(dir, clock, random, tasks, net, telemetry, peer)
+
+    let _ = result
+        .unwrap(chat_lodge_using(
+        dir,
+        clock,
+        random,
+        tasks,
+        "fresh",
+        Input(NextTurn, "write again"),
+        scribe_agent(false),
+    ))
+    scripted_chat_life(dir, clock, random, tasks, net, telemetry, peer)
+    let requests = peer_requests(peer)
+    let dialects: List[provider.Dialect] = [Anthropic, OpenAi]
+    for dialect in dialects {
+        if !has_system_wire(dialect, requests[0], "role=scribe\n\nrule=short")
+            || !has_system_wire(dialect, requests[1], "role=scribe\n\nrule=short")
+            || !has_system_wire(dialect, requests[2], "role=scribe\n\nrule=long") {
+            return Error(
+                "the resend changed the wire system sections or a fresh turn kept old sections",
+            )
+        }
+    }
+    if bytes_of(requests[0]) != bytes_of(requests[1])
+        || !same_messages(
+            chat_log(dir, clock, random, tasks),
+            [User("write"), chat_answer("done"), User("write again"), chat_answer("updated")],
+        ) {
+        return Error("resending changed the sealed request or committed an extra answer")
+    }
+    drop(take peer)
+    result.unwrap(task.join(take model))
+    result.unwrap(task.join(take tools))
+    result.unwrap(std.dir.remove_all(parent, name))
+    Ok(())
+}

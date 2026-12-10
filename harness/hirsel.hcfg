@@ -67,6 +67,7 @@ pkg_v1.Package(
     tests: Some(Tests(
         sources: [
             ("laws.hirsel", "laws"),
+            ("scripted_peer.hirsel", "laws"),
             ("class-laws.hirsel", "laws"),
             ("children_laws.hirsel", "laws"),
             ("laws_place.hirsel", "laws"),

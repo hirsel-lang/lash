@@ -122,6 +122,7 @@ fn scripted_controls(
     random: Random,
     tasks: Tasks,
     net: Net,
+    steps: Inbox[Client[()]],
 ) -> () waits {
     let format: std.json.Format[ScriptedControl] = result.unwrap(std.json.interop(IgnoreUnknown))
     let mut lines = std.io.lines(Stdin(input), 1024u64)
@@ -140,6 +141,14 @@ fn scripted_controls(
         }
         let result = if control.action == "revoke" {
             scripted_revoke(d, credential, clock, random, tasks, net)
+        } else if control.action == "preview-next" {
+            match conn.receive_until(steps, At(clock, host.mono_ns(clock) + 5000000000u64)) {
+                Ok(reply) => match conn.send(reply, ()) {
+                    Ok(()) => Ok(0u64),
+                    Error(_) => Error("preview step expired"),
+                },
+                Error(_) => Error("no preview step ready"),
+            }
         } else {
             Error("unknown command")
         }
@@ -190,6 +199,10 @@ pub fn main(
     let hub = lash.preview.start(tasks, 1048576u64, 4096u64)
     let way: lash.gateway.Doorway = lash.gateway.doorway(notes.main.seed_schema)
     let d = lash.gateway.door_of(way)
+    let (
+        step,
+        steps,
+    ): (Client[Client[()]], Inbox[Client[()]]) = result.unwrap(conn.new(1u64, bytes 0u64))
     let seed = notes.main.Services(
         helper: conn.client(ask),
         clock: clock,
@@ -197,13 +210,14 @@ pub fn main(
         stream: Some(notes.main.Stream(
             door: lash.preview.producer(lash.preview.door(hub)),
             group: "",
+            step: Some(take step),
         )),
     )
     let config = lash.gateway.GatewayConfig(
         root: data,
         options: notes.main.options(),
         factory: scripted_factory(),
-        max_sessions: 2u64,
+        max_sessions: 4u64,
         idle_ms: notes.main.IDLE_MS,
         place_bytes: 134217728u64,
         units: 1u64,
@@ -253,7 +267,7 @@ pub fn main(
         ScriptedWatch(door: lash.gateway.copy_door(d), out: out, clock: clock),
         scripted_downs,
     )
-    scripted_controls(input, out, data, d, clock, random, tasks, net)
+    scripted_controls(input, out, data, d, clock, random, tasks, net, steps)
     let _ = task.cancel_join(take watching)
     lash.gateway_http.halt(take served)
     let _ = lash.gateway.stop(take g)

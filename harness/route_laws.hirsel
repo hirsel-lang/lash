@@ -11,7 +11,7 @@ fn test_gateway_route_acl(
 ) -> Result[(), u64] waits {
     if let Error(
         reason,
-    ) = preview_run(parent, clock, random, tasks, net, telemetry, 10u64, true, true) {
+    ) = preview_run(parent, clock, random, tasks, net, telemetry, 10u64, true, true, None) {
         return Error(100000000u64 + reason)
     }
     cold_routes(parent, clock, random, tasks, net, telemetry)
