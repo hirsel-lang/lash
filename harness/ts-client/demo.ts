@@ -32,7 +32,9 @@ async function until<T>(read: () => T | undefined, problem: string, ms = 90000):
 }
 
 function startGateway(path: string) {
-  const child = spawn(path, []);
+  const child = scripted
+    ? spawn(path, [])
+    : spawn(process.env.HIRSEL || "hirsel", ["launcher", "run", path]);
   gateway = child;
   child.stderr.pipe(process.stderr);
   closed = new Promise((ok) => child.once("close", ok));

@@ -43,5 +43,5 @@ mkdir "$work/data"
 case "$mode" in
     --scripted) node "$here/ts-client/demo.ts" "$work/gateway" --scripted ;;
     --live) OPENROUTER_API_KEY="$OPENROUTER_API_KEY" node "$here/ts-client/demo.ts" "$work/gateway" --live "$@" ;;
-    --gateway) OPENROUTER_API_KEY="$OPENROUTER_API_KEY" "$work/gateway" ;;
+    --gateway) OPENROUTER_API_KEY="$OPENROUTER_API_KEY" "${HIRSEL:-hirsel}" launcher run "$work/gateway" ;;
 esac
