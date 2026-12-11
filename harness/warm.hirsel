@@ -155,7 +155,7 @@ fn effect_active(tx: store.Tx, h: Handles, key: EffectKey) -> Result[bool, store
     let Some(s) = store.fetch(tx, h.session, 0u64)? else {
         return Ok(false)
     }
-    if let Some(_) = store.fetch(tx, h.active, 0u64)? {
+    if let Some(_) = fetch_active_run(tx, h)? {
         return Ok(false)
     }
     Ok(
@@ -178,7 +178,7 @@ fn effect_active_at(
     let Some(s) = store.get(read_handle, snap, h.session, 0u64)? else {
         return Ok(false)
     }
-    if let Some(_) = store.get(read_handle, snap, h.active, 0u64)? {
+    if let Some(_) = get_active_run(read_handle, snap, h)? {
         return Ok(false)
     }
     Ok(

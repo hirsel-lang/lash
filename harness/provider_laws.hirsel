@@ -1297,8 +1297,10 @@ fn warm_answer(
                 attempt,
                 lash.Settle(key: call_env.1, receipt: Some(Model(take answer))),
             )?
-            runner.triggers.finish(mut tx, call_env.0.triggers, attempt, Returned(b""))
-                ?=> |_| Missing("finish warm trigger")
+            match runner.triggers.finish(mut tx, call_env.0.triggers, attempt, Returned(b"")) {
+                Ok(()) | Error(StaleAttempt) => (),
+                Error(_) => return Error(Missing("finish warm trigger")),
+            }
             Ok(filed)
         },
     )

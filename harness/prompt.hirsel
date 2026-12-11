@@ -279,19 +279,17 @@ pub fn request(
         }
         list.push(mut messages, Inform(clone(f.seed)))
     }
-    let mut p = cutoff.frame
-    while p <= cutoff.tail_pos {
-        match read_entry(read_handle, snap, h, p)? {
-            Some(System(take patch)) => if key.kind != SUMMARY {
-                fold(mut system, mut tools, take patch)
+    let entries = read_entries_range(read_handle, snap, h, cutoff.frame, cutoff.tail_pos)?
+    for (p, entry) in entries {
+        match entry {
+            System(patch) => if key.kind != SUMMARY {
+                fold(mut system, mut tools, clone(patch))
             },
-            Some(Note(_, _)) => (),
-            Some(take entry) => if !omitted(cutoff.omit, p) {
-                list.push(mut messages, take entry)
+            Note(_, _) => (),
+            msg => if !omitted(cutoff.omit, p) {
+                list.push(mut messages, clone(msg))
             },
-            None => return Error(Missing("entry")),
         }
-        p += 1u64
     }
     let mut texts: List[String] = list.new()
     for c in system {

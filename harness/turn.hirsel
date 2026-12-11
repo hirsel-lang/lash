@@ -799,7 +799,8 @@ fn trigger_out_of_bytes(
     }
     match kept(runner.triggers.fetch_outcome(tx, h.triggers, id))? {
         Some(OutOfBytes(_, _)) => Ok(true),
-        _ => Ok(false),
+        Some(_) => Ok(false),
+        None => Ok(option.is_none(kept(runner.triggers.fetch_pending(tx, h.triggers, id))?)),
     }
 }
 
@@ -833,6 +834,45 @@ fn seal_with(
     seal_due(mut tx, h, w, key, take e, wake_due, AfterCommit, asst_pos)
 }
 
+fn seal_due_inline(
+    mut tx: store.Tx,
+    h: Handles,
+    w: Wiring,
+    key: EffectKey,
+    take e: Effect,
+    wake_due: Option[u64],
+    due: runner.triggers.Due,
+    asst_pos: Option[u64],
+) -> Result[Option[RunDeadline], Refused] {
+    let mut sealed = take e
+    let id = armed(runner.triggers.write_for(
+        mut tx,
+        h.triggers,
+        w.entries,
+        w.effect,
+        key,
+        due,
+        Obligation(list.new()),
+    ))?
+    let dl: Option[RunDeadline] = if key.kind == WARM {
+        let _ = arm_deadline(mut tx, h, w, key, sealed.deadline)?
+        None
+    } else {
+        let deadline_due = match wake_due {
+            Some(at) => at,
+            None => sealed.deadline,
+        }
+        Some(arm_run_deadline_value(mut tx, h, w, key.run, key, deadline_due)?)
+    }
+    sealed.trigger = Some(id)
+    sealed.phase = Sealed
+    if kept(try_put_compact_sealed(mut tx, h, key, sealed, asst_pos))? {
+        return Ok(dl)
+    }
+    kept(put_effect_full(mut tx, h, key, sealed))?
+    Ok(dl)
+}
+
 fn seal_due(
     mut tx: store.Tx,
     h: Handles,
@@ -843,23 +883,33 @@ fn seal_due(
     due: runner.triggers.Due,
     asst_pos: Option[u64],
 ) -> Result[(), Refused] {
-    let mut sealed = take e
-    let id = armed(runner.triggers.write(mut tx, h.triggers, w.entries, w.effect, key, due))?
-    if key.kind == WARM {
-        let _ = arm_deadline(mut tx, h, w, key, sealed.deadline)?
+    let existing = if key.kind == WARM {
+        None
     } else {
-        let deadline_due = match wake_due {
-            Some(at) => at,
-            None => sealed.deadline,
+        fetch_run_deadline(tx, h, key.run)?
+    }
+    let dl = seal_due_inline(mut tx, h, w, key, take e, wake_due, due, asst_pos)?
+    if let Some(d) = dl {
+        let unchanged = match existing {
+            Some(
+                prev,
+            ) => prev.due == d.due
+                && prev.trigger_ver == d.trigger_ver
+                && prev.trigger_idx == d.trigger_idx,
+            None => false,
         }
-        ensure_run_deadline(mut tx, h, w, key.run, key, deadline_due)?
+        if !unchanged {
+            if let Some(take a) = kept(fetch_active_run(tx, h))? {
+                if a.id == key.run {
+                    let mut next = take a
+                    next.deadline = Some(d)
+                    return kept(put_active_row(mut tx, h, take next))
+                }
+            }
+            kept(store.put(mut tx, h.run_deadlines, key.run, d))?
+        }
     }
-    sealed.trigger = Some(id)
-    sealed.phase = Sealed
-    if kept(try_put_compact_sealed(mut tx, h, key, sealed, asst_pos))? {
-        return Ok(())
-    }
-    kept(put_effect_full(mut tx, h, key, sealed))
+    Ok(())
 }
 
 fn effect_deadline_open(phase: EffectPhase) -> bool {
@@ -882,9 +932,9 @@ fn handle_effect_due[G: send, App: inert + send](
     key: EffectKey,
 ) -> Result[(), Refused] {
     let t = now(mut tx)
-    if let Some(d) = kept(store.fetch(tx, h.run_deadlines, id))? {
+    if let Some(d) = fetch_run_deadline(tx, h, id)? {
         if t >= d.due {
-            let _ = kept(store.delete(mut tx, h.run_deadlines, id))?
+            let _ = clear_run_deadline_row(mut tx, h, id)?
             let tid = trigger_id_in_tx(mut tx, d.trigger_ver, d.trigger_idx)
             cancel_timed_wake(mut tx, h, d.park, tid)?
         }
@@ -927,7 +977,7 @@ fn handle_effect_due[G: send, App: inert + send](
     if after.active_run != Some(id) {
         return Ok(())
     }
-    if let Some(_) = kept(store.fetch(tx, h.run_deadlines, id))? {
+    if let Some(_) = fetch_run_deadline(tx, h, id)? {
         return Ok(())
     }
     let mut earliest: Option[(EffectKey, u64)] = None
@@ -1176,10 +1226,10 @@ fn prepare_request_with[G: send, App: inert + send](
         None
     }
     let due = settle_due(mut tx, from_settle)
-    seal_due(mut tx, h, w, key, take e, wake_due, due, None)?
+    let dl = seal_due_inline(mut tx, h, w, key, take e, wake_due, due, None)?
     run.spend.reserved += a.limits.model_reserve
     run.phase = AwaitingModel(run.round)
-    kept(put_active_run(mut tx, h, s, id, take run))
+    kept(put_active_run_with_deadline(mut tx, h, s, id, take run, dl))
 }
 
 // After recording the answer: one member row per returned call, in model
@@ -1870,7 +1920,7 @@ fn model_closed(
 pub type Permit: codec + send = Go(u64) | Doubt | Shut
 
 fn active(tx: store.Tx, h: Handles, run: u64) -> Result[bool, store.Error] {
-    if let Some(a) = store.fetch(tx, h.active, 0u64)? {
+    if let Some(a) = fetch_active_run(tx, h)? {
         return Ok(a.id == run)
     }
     let Some(s) = store.fetch(tx, h.session, 0u64)? else {
@@ -1890,7 +1940,7 @@ fn active_at(
     h: Handles,
     run: u64,
 ) -> Result[bool, store.Error] waits {
-    if let Some(a) = store.get(read_handle, snap, h.active, 0u64)? {
+    if let Some(a) = get_active_run(read_handle, snap, h)? {
         return Ok(a.id == run)
     }
     let Some(s) = store.get(read_handle, snap, h.session, 0u64)? else {
@@ -1979,13 +2029,13 @@ fn begin(
 // settled, so its reservation becomes unresolved; the reserved bound stays
 // held for the new dispatch.
 fn resend_reserve(mut tx: store.Tx, h: Handles, id: u64, reserve: u64) -> Result[(), store.Error] {
-    if let Some(take a) = store.fetch(tx, h.active, 0u64)? {
+    if let Some(take a) = fetch_active_run(tx, h)? {
         if a.id == id {
             let mut next = take a
             let mut spend = expand_spend(next.spend)
             spend.unresolved += reserve
             next.spend = compact_spend(spend)
-            return store.put(mut tx, h.active, 0u64, take next)
+            return put_active_row(mut tx, h, take next)
         }
     }
     let Some(take found) = store.fetch(tx, h.runs, id)? else {

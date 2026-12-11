@@ -169,7 +169,7 @@ fn session_status(tx: store.Tx, h: Handles) -> Result[String, store.Error] {
         return Ok("idle")
     }
     let mut s = take raw_s
-    let active = store.fetch(tx, h.active, 0u64)?
+    let active = fetch_active_run(tx, h)?
     sync_session(mut s, None, take active)
     let Some(id) = s.active_run else {
         if s.next_run == 0u64 {

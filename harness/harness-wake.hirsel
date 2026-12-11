@@ -90,17 +90,32 @@ fn trigger_id_in_tx(mut tx: store.Tx, ver: u64, idx: u16) -> runner.triggers.Id 
     )
 }
 
-fn ensure_run_deadline(
+fn fetch_run_deadline(
+    tx: store.Tx,
+    h: Handles,
+    run_id: u64,
+) -> Result[Option[RunDeadline], Refused] {
+    if let Some(a) = kept(fetch_active_run(tx, h))? {
+        if a.id == run_id {
+            if let Some(d) = a.deadline {
+                return Ok(Some(d))
+            }
+        }
+    }
+    kept(store.fetch(tx, h.run_deadlines, run_id))
+}
+
+fn arm_run_deadline_value(
     mut tx: store.Tx,
     h: Handles,
     w: Wiring,
     run_id: u64,
     key: EffectKey,
     due: u64,
-) -> Result[(), Refused] {
-    if let Some(existing) = kept(store.fetch(tx, h.run_deadlines, run_id))? {
+) -> Result[RunDeadline, Refused] {
+    if let Some(existing) = fetch_run_deadline(tx, h, run_id)? {
         if existing.due <= due {
-            return Ok(())
+            return Ok(existing)
         }
         let tid = trigger_id_in_tx(mut tx, existing.trigger_ver, existing.trigger_idx)
         cancel_timed_wake(mut tx, h, existing.park, tid)?
@@ -109,22 +124,80 @@ fn ensure_run_deadline(
     if trigger.index > 65535u64 {
         return Error(Storage)
     }
-    kept(store.put(
-        mut tx,
-        h.run_deadlines,
-        run_id,
-        RunDeadline(
-            due: due,
-            park: park,
-            trigger_ver: trigger.version,
-            trigger_idx: int.truncate(trigger.index),
-        ),
+    Ok(RunDeadline(
+        due: due,
+        park: park,
+        trigger_ver: trigger.version,
+        trigger_idx: int.truncate(trigger.index),
     ))
 }
 
-fn disarm_run_deadline(mut tx: store.Tx, h: Handles, run_id: u64) -> Result[(), Refused] {
-    if let Some(deadline) = kept(store.fetch(tx, h.run_deadlines, run_id))? {
+fn ensure_run_deadline(
+    mut tx: store.Tx,
+    h: Handles,
+    w: Wiring,
+    run_id: u64,
+    key: EffectKey,
+    due: u64,
+) -> Result[(), Refused] {
+    let existing = fetch_run_deadline(tx, h, run_id)?
+    if let Some(d) = existing {
+        if d.due <= due {
+            return Ok(())
+        }
+    }
+    let dl = arm_run_deadline_value(mut tx, h, w, run_id, key, due)?
+    if let Some(take a) = kept(fetch_active_run(tx, h))? {
+        if a.id == run_id {
+            let mut next = take a
+            next.deadline = Some(dl)
+            kept(put_active_row(mut tx, h, take next))?
+            if let Some(_) = kept(store.fetch(tx, h.run_deadlines, run_id))? {
+                let _ = kept(store.delete(mut tx, h.run_deadlines, run_id))?
+            }
+            return Ok(())
+        }
+    }
+    kept(store.put(mut tx, h.run_deadlines, run_id, dl))
+}
+
+fn clear_run_deadline_row(
+    mut tx: store.Tx,
+    h: Handles,
+    run_id: u64,
+) -> Result[Option[RunDeadline], Refused] {
+    let mut found: Option[RunDeadline] = None
+    if let Some(take a) = kept(fetch_active_run(tx, h))? {
+        if a.id == run_id && option.is_some(a.deadline) {
+            found = a.deadline
+            let mut next = take a
+            next.deadline = None
+            kept(put_active_row(mut tx, h, take next))?
+        }
+    }
+    if let Some(d) = kept(store.fetch(tx, h.run_deadlines, run_id))? {
         let _ = kept(store.delete(mut tx, h.run_deadlines, run_id))?
+        if option.is_none(found) {
+            found = Some(d)
+        }
+    }
+    Ok(found)
+}
+
+fn disarm_run_deadline(mut tx: store.Tx, h: Handles, run_id: u64) -> Result[(), Refused] {
+    let mut dl: Option[RunDeadline] = None
+    if let Some(a) = kept(fetch_active_run(tx, h))? {
+        if a.id == run_id {
+            dl = a.deadline
+        }
+    }
+    if let Some(d) = kept(store.fetch(tx, h.run_deadlines, run_id))? {
+        let _ = kept(store.delete(mut tx, h.run_deadlines, run_id))?
+        if option.is_none(dl) {
+            dl = Some(d)
+        }
+    }
+    if let Some(deadline) = dl {
         let tid = trigger_id_in_tx(mut tx, deadline.trigger_ver, deadline.trigger_idx)
         cancel_timed_wake(mut tx, h, deadline.park, tid)?
     }

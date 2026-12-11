@@ -24,6 +24,21 @@ fn derive_on_settle[G: send, App: inert + send](a: Agent[G, App], answer: Answer
 // First writer wins. A model receipt records the canonical answer and a tool
 // receipt settles its member. The fenced attempt also advances the run when
 // it can. None records the effect as in doubt.
+fn finish_settle_trigger(
+    mut tx: store.Tx,
+    h: Handles,
+    attempt: runner.triggers.Attempt,
+    worked: Worked,
+) -> Result[(), Refused] {
+    let Some(take raw) = encoded(worked) else {
+        return Ok(())
+    }
+    match runner.triggers.finish(mut tx, h.triggers, attempt, Returned(take raw)) {
+        Ok(()) | Error(StaleAttempt) => Ok(()),
+        Error(_) => Error(Storage),
+    }
+}
+
 pub fn settle[G: send, App: inert + send](
     mut tx: store.Tx,
     h: Handles,
@@ -32,8 +47,17 @@ pub fn settle[G: send, App: inert + send](
     attempt: runner.triggers.Attempt,
     take m: Settle,
 ) -> Result[Filed, store.Error] {
+    let worked: Worked = if m.key.kind == CELL_DRIVER || option.is_some(m.receipt) {
+        Sent
+    } else {
+        Doubted
+    }
     match settle_in(mut tx, h, a, w, attempt, take m) {
-        Ok(d) => Ok(d),
+        Ok(Recorded) => match finish_settle_trigger(mut tx, h, attempt, worked) {
+            Ok(()) => Ok(Recorded),
+            Error(_) => Error(Missing("harness: storage refused the settle")),
+        },
+        Ok(Ignored) => Ok(Ignored),
         Error(Storage) => Error(Missing("harness: storage refused the settle")),
         Error(_) => Error(Missing("harness: settle refused")),
     }
@@ -306,13 +330,14 @@ fn settle_model_fault(
                 } else {
                     At(due)
                 }
-                let trigger = armed(runner.triggers.write(
+                let trigger = armed(runner.triggers.write_for(
                     mut tx,
                     h.triggers,
                     w.entries,
                     w.effect,
                     key,
                     when,
+                    Obligation(list.new()),
                 ))?
                 e.phase = Sealed
                 e.trigger = Some(trigger)

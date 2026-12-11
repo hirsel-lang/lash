@@ -312,14 +312,12 @@ fn context_size(
     let mut omitted_prefix = 0u64
     if estimate.next < end {
         {
-            for pos in estimate.next .. end {
-                let Some(take entry) = kept(entry_in(tx, h, pos))? else {
-                    return Error(Malformed("entry"))
-                }
-                match take entry {
+            let span = entry_in_range(tx, h, estimate.next, end)?
+            for (pos, entry) in span {
+                match entry {
                     System(patch) => context_patch(mut estimate, patch),
                     Note(_, _) => (),
-                    take message => {
+                    message => {
                         let cut = ContextCut(base: pos, before: estimate.message_total)
                         match message {
                             User(_) => {
@@ -428,9 +426,8 @@ fn start_summary[G: send, App: inert + send](
     run.phase = Summarizing
     run.spend.reserved += a.limits.model_reserve
     let key = EffectKey(run: id, round: run.round, kind: SUMMARY, ordinal: 0u64)
-    kept(put_active_run(mut tx, h, s, id, take run))?
     let deadline = now(mut tx) + a.limits.model_ms
-    seal(
+    let dl = seal_due_inline(
         mut tx,
         h,
         w,
@@ -453,5 +450,9 @@ fn start_summary[G: send, App: inert + send](
             stream: true,
             reserve: a.limits.model_reserve,
         ),
-    )
+        None,
+        AfterCommit,
+        None,
+    )?
+    kept(put_active_run_with_deadline(mut tx, h, s, id, take run, dl))
 }

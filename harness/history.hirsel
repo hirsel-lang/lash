@@ -13,6 +13,18 @@ fn can_store_call_ids(calls: List[Call]) -> bool {
     true
 }
 
+fn can_omit_call_ids(calls: List[Call]) -> bool {
+    if !can_store_call_ids(calls) {
+        return false
+    }
+    for call in calls {
+        if call.id != call.name {
+            return false
+        }
+    }
+    true
+}
+
 fn store_entry(mut tx: store.Tx, h: Handles, at: u64, e: Entry) -> Result[(), Refused] {
     let Some(take shown) = line(tx, h, at, e)? else {
         return kept(store.put(mut tx, h.entries, at, clone(e)))
@@ -26,8 +38,8 @@ fn store_entry(mut tx: store.Tx, h: Handles, at: u64, e: Entry) -> Result[(), Re
             // The view row holds the complete canonical entry; no entry_details row needed.
             return kept(store.put(mut tx, h.views, at + 1u64, shown))
         },
-        Assistant(a) if list.len(a.calls) == 0u64 => {
-            // SettledAssistantEvent holds text, usage, and stop; zero calls needs no entry_details.
+        Assistant(a) if list.len(a.calls) == 0u64 || can_omit_call_ids(a.calls) => {
+            // SettledAssistantEvent holds text, calls (with id == name), usage, and stop.
             return kept(store.put(mut tx, h.views, at + 1u64, shown))
         },
         Assistant(a) => {
@@ -93,18 +105,25 @@ fn entry_from_view_only(take shown: View) -> Option[Entry] {
     match take shown {
         Line("user", take text) => Some(User(take text)),
         Line("info", take text) => Some(Inform(take text)),
-        SettledAssistantEvent(
-            take text,
-            take calls,
-            take usage,
-            take stop,
-        ) if list.len(calls)
-            == 0u64 => Some(Assistant(Answer(
-            text: take text,
-            calls: list.new(),
-            stop: take stop,
-            usage: take usage,
-        ))),
+        SettledAssistantEvent(take text, take events, take usage, take stop) => {
+            let mut calls: List[Call] = list.with_capacity(list.len(events))
+            for ev in events {
+                list.push(
+                    mut calls,
+                    Call(
+                        id: clone(ev.name),
+                        name: clone(ev.name),
+                        args: Inline(string.into_bytes(clone(ev.args))),
+                    ),
+                )
+            }
+            Some(Assistant(Answer(
+                text: take text,
+                calls: take calls,
+                stop: take stop,
+                usage: take usage,
+            )))
+        },
         ToolEvent(take id, _, take text, error) => {
             let raw = string.into_bytes(clone(text))
             Some(ToolResult(take id, Returned(Inline(take raw)), Presented(text: take text, error)))
@@ -174,27 +193,48 @@ fn entry_from_view(take detail: EntryDetail, take shown: View) -> Result[Entry, 
     }
 }
 
+fn line_may_have_overflow_entry(text: String) -> bool {
+    let n = string.byte_len(text)
+    n >= EXCERPT_BYTES - 8u64 && n <= EXCERPT_BYTES
+}
+
 pub fn entry_in(tx: store.Tx, h: Handles, at: u64) -> Result[Option[Entry], store.Error] {
-    if let Some(take row) = store.fetch(tx, h.entry_details, at)? {
-        let Some(take shown) = store.fetch(tx, h.views, at + 1u64)? else {
-            return Error(Missing("entry view"))
+    if let Some(take shown) = store.fetch(tx, h.views, at + 1u64)? {
+        let kind: u8 = match shown {
+            Line("user", text) if !line_may_have_overflow_entry(text) => 1u8,
+            Line("info", text) if !line_may_have_overflow_entry(text) => 1u8,
+            Line("user", _) | Line("info", _) => 2u8,
+            SettledAssistantEvent(_, calls, _, _) if list.len(calls) == 0u64 => 1u8,
+            SettledAssistantEvent(_, _, _, _) | ToolEvent(_, _, _, _) => 3u8,
+            _ => 0u8,
         }
-        return Ok(Some(entry_from_view(take row, take shown)?))
+        if kind == 1u8 {
+            return Ok(entry_from_view_only(take shown))
+        }
+        if kind == 2u8 {
+            if let Some(take e) = store.fetch(tx, h.entries, at)? {
+                return Ok(Some(take e))
+            }
+            if let Some(take e) = store.fetch(tx, h.history_entries, at)? {
+                return Ok(Some(take e))
+            }
+            return Ok(entry_from_view_only(take shown))
+        }
+        if kind == 3u8 {
+            if let Some(take row) = store.fetch(tx, h.entry_details, at)? {
+                return Ok(Some(entry_from_view(take row, take shown)?))
+            }
+            if let Some(take row) = store.fetch(tx, h.history_details, at)? {
+                return Ok(Some(entry_from_view(take row, take shown)?))
+            }
+            return Ok(entry_from_view_only(take shown))
+        }
     }
     if let Some(take e) = store.fetch(tx, h.entries, at)? {
         return Ok(Some(take e))
     }
-    if let Some(take row) = store.fetch(tx, h.history_details, at)? {
-        let Some(take shown) = store.fetch(tx, h.views, at + 1u64)? else {
-            return Error(Missing("entry view"))
-        }
-        return Ok(Some(entry_from_view(take row, take shown)?))
-    }
     if let Some(take e) = store.fetch(tx, h.history_entries, at)? {
         return Ok(Some(take e))
-    }
-    if let Some(take shown) = store.fetch(tx, h.views, at + 1u64)? {
-        return Ok(entry_from_view_only(take shown))
     }
     Ok(None)
 }
@@ -205,28 +245,216 @@ pub fn read_entry(
     h: Handles,
     at: u64,
 ) -> Result[Option[Entry], store.Error] waits {
-    let detail = match store.get(reader, snap, h.entry_details, at)? {
-        Some(take row) => Some(take row),
-        None => {
+    if let Some(take shown) = store.get(reader, snap, h.views, at + 1u64)? {
+        let kind: u8 = match shown {
+            Line("user", text) if !line_may_have_overflow_entry(text) => 1u8,
+            Line("info", text) if !line_may_have_overflow_entry(text) => 1u8,
+            Line("user", _) | Line("info", _) => 2u8,
+            SettledAssistantEvent(_, calls, _, _) if list.len(calls) == 0u64 => 1u8,
+            SettledAssistantEvent(_, _, _, _) | ToolEvent(_, _, _, _) => 3u8,
+            _ => 0u8,
+        }
+        if kind == 1u8 {
+            return Ok(entry_from_view_only(take shown))
+        }
+        if kind == 2u8 {
             if let Some(take e) = store.get(reader, snap, h.entries, at)? {
                 return Ok(Some(take e))
             }
-            store.get(reader, snap, h.history_details, at)?
-        },
-    }
-    if let Some(take detail) = take detail {
-        let Some(take shown) = store.get(reader, snap, h.views, at + 1u64)? else {
-            return Error(Missing("entry view"))
+            if let Some(take e) = store.get(reader, snap, h.history_entries, at)? {
+                return Ok(Some(take e))
+            }
+            return Ok(entry_from_view_only(take shown))
         }
-        return Ok(Some(entry_from_view(take detail, take shown)?))
+        if kind == 3u8 {
+            if let Some(take row) = store.get(reader, snap, h.entry_details, at)? {
+                return Ok(Some(entry_from_view(take row, take shown)?))
+            }
+            if let Some(take row) = store.get(reader, snap, h.history_details, at)? {
+                return Ok(Some(entry_from_view(take row, take shown)?))
+            }
+            return Ok(entry_from_view_only(take shown))
+        }
+    }
+    if let Some(take e) = store.get(reader, snap, h.entries, at)? {
+        return Ok(Some(take e))
     }
     if let Some(take e) = store.get(reader, snap, h.history_entries, at)? {
         return Ok(Some(take e))
     }
-    if let Some(take shown) = store.get(reader, snap, h.views, at + 1u64)? {
-        return Ok(entry_from_view_only(take shown))
-    }
     Ok(None)
+}
+
+fn read_entries_range(
+    reader: store.Reader,
+    snap: store.Snapshot,
+    h: Handles,
+    from: u64,
+    upto: u64,
+) -> Result[List[(u64, Entry)], store.Error] waits {
+    let mut out: List[(u64, Entry)] = list.with_capacity(
+        if upto >= from {
+            upto - from + 1u64
+        } else {
+            0u64
+        },
+    )
+    if from > upto {
+        return Ok(take out)
+    }
+    let mut view_rows = store.scan(
+        reader,
+        snap,
+        h.views,
+        Included(from + 1u64),
+        Included(upto + 1u64),
+    )?
+    let mut detail_rows = store.scan(reader, snap, h.entry_details, Included(from), Included(upto))?
+    let mut entry_rows = store.scan(reader, snap, h.entries, Included(from), Included(upto))?
+    let mut cur_view = store.next(reader, mut view_rows)?
+    let mut cur_detail = store.next(reader, mut detail_rows)?
+    let mut cur_entry = store.next(reader, mut entry_rows)?
+    let mut p = from
+    while p <= upto {
+        let mut raw_entry: Option[Entry] = None
+        if let Some((k, _)) = view cur_entry {
+            if k == p {
+                if let Some((_, take e)) = replace(mut cur_entry, None) {
+                    raw_entry = Some(take e)
+                }
+                cur_entry = store.next(reader, mut entry_rows)?
+            }
+        }
+        let mut detail: Option[EntryDetail] = None
+        if let Some((k, _)) = view cur_detail {
+            if k == p {
+                if let Some((_, take d)) = replace(mut cur_detail, None) {
+                    detail = Some(take d)
+                }
+                cur_detail = store.next(reader, mut detail_rows)?
+            }
+        }
+        let mut shown: Option[View] = None
+        if let Some((k, _)) = view cur_view {
+            if k == p + 1u64 {
+                if let Some((_, take v)) = replace(mut cur_view, None) {
+                    shown = Some(take v)
+                }
+                cur_view = store.next(reader, mut view_rows)?
+            }
+        }
+        let resolved: Entry = if let Some(take e) = take raw_entry {
+            take e
+        } else if let Some(take d) = take detail {
+            let Some(take v) = take shown else {
+                return Error(Missing("entry view"))
+            }
+            entry_from_view(take d, take v)?
+        } else if let Some(take v) = take shown {
+            match entry_from_view_only(take v) {
+                Some(take e) => take e,
+                None => match read_entry(reader, snap, h, p)? {
+                    Some(take e) => take e,
+                    None => return Error(Missing("entry")),
+                },
+            }
+        } else {
+            match read_entry(reader, snap, h, p)? {
+                Some(take e) => take e,
+                None => return Error(Missing("entry")),
+            }
+        }
+        list.push(mut out, (p, take resolved))
+        p += 1u64
+    }
+    Ok(take out)
+}
+
+fn entry_in_range(
+    tx: store.Tx,
+    h: Handles,
+    from: u64,
+    end: u64,
+) -> Result[List[(u64, Entry)], Refused] {
+    let mut out: List[(u64, Entry)] = list.with_capacity(
+        if end > from {
+            end - from
+        } else {
+            0u64
+        },
+    )
+    if from >= end {
+        return Ok(take out)
+    }
+    if end - from == 1u64 {
+        let Some(take e) = kept(entry_in(tx, h, from))? else {
+            return Error(Malformed("entry"))
+        }
+        list.push(mut out, (from, take e))
+        return Ok(take out)
+    }
+    let mut view_rows = store.range(tx, h.views, Included(from + 1u64), Excluded(end + 1u64))
+        ?=> |_| Storage
+    let mut detail_rows = store.range(tx, h.entry_details, Included(from), Excluded(end))
+        ?=> |_| Storage
+    let mut entry_rows = store.range(tx, h.entries, Included(from), Excluded(end)) ?=> |_| Storage
+    let mut cur_view = kept(store.next_in(tx, mut view_rows))?
+    let mut cur_detail = kept(store.next_in(tx, mut detail_rows))?
+    let mut cur_entry = kept(store.next_in(tx, mut entry_rows))?
+    let mut p = from
+    while p < end {
+        let mut raw_entry: Option[Entry] = None
+        if let Some((k, _)) = view cur_entry {
+            if k == p {
+                if let Some((_, take e)) = replace(mut cur_entry, None) {
+                    raw_entry = Some(take e)
+                }
+                cur_entry = kept(store.next_in(tx, mut entry_rows))?
+            }
+        }
+        let mut detail: Option[EntryDetail] = None
+        if let Some((k, _)) = view cur_detail {
+            if k == p {
+                if let Some((_, take d)) = replace(mut cur_detail, None) {
+                    detail = Some(take d)
+                }
+                cur_detail = kept(store.next_in(tx, mut detail_rows))?
+            }
+        }
+        let mut shown: Option[View] = None
+        if let Some((k, _)) = view cur_view {
+            if k == p + 1u64 {
+                if let Some((_, take v)) = replace(mut cur_view, None) {
+                    shown = Some(take v)
+                }
+                cur_view = kept(store.next_in(tx, mut view_rows))?
+            }
+        }
+        let resolved: Entry = if let Some(take e) = take raw_entry {
+            take e
+        } else if let Some(take d) = take detail {
+            let Some(take v) = take shown else {
+                return Error(Malformed("entry"))
+            }
+            kept(entry_from_view(take d, take v))?
+        } else if let Some(take v) = take shown {
+            match entry_from_view_only(take v) {
+                Some(take e) => take e,
+                None => match kept(entry_in(tx, h, p))? {
+                    Some(take e) => take e,
+                    None => return Error(Malformed("entry")),
+                },
+            }
+        } else {
+            match kept(entry_in(tx, h, p))? {
+                Some(take e) => take e,
+                None => return Error(Malformed("entry")),
+            }
+        }
+        list.push(mut out, (p, take resolved))
+        p += 1u64
+    }
+    Ok(take out)
 }
 
 const COMPACTED_HISTORY_BYTES: u64 = 32768u64
@@ -536,6 +764,112 @@ fn expand_compact_effect_at(
     }
 }
 
+fn effect_slot_key(key: EffectKey) -> Option[u64] {
+    effect_state_key(key)
+}
+
+fn encode_compact_slot(slot: CompactEffect) -> Bytes {
+    let mut out: Bytes = list.with_capacity(20u64)
+    match slot {
+        SealedModel(tpl, tail, deadline, tver, tidx, reserve, flags) => {
+            list.push(mut out, 0u8)
+            put_varint(mut out, int.widen(tpl))
+            put_varint(mut out, int.widen(tail))
+            put_varint(mut out, deadline)
+            put_varint(mut out, tver)
+            put_varint(mut out, int.widen(tidx))
+            put_varint(mut out, int.widen(reserve))
+            list.push(mut out, flags)
+        },
+        SealedTool(tpl, tail, deadline, tver, tidx, asst_pos, ord) => {
+            list.push(mut out, 1u8)
+            put_varint(mut out, int.widen(tpl))
+            put_varint(mut out, int.widen(tail))
+            put_varint(mut out, deadline)
+            put_varint(mut out, tver)
+            put_varint(mut out, int.widen(tidx))
+            put_varint(mut out, int.widen(asst_pos))
+            put_varint(mut out, int.widen(ord))
+        },
+        SettledModel(tpl, tail, tver, tidx, at, dispatches) => {
+            list.push(mut out, 2u8)
+            put_varint(mut out, int.widen(tpl))
+            put_varint(mut out, int.widen(tail))
+            put_varint(mut out, tver)
+            put_varint(mut out, int.widen(tidx))
+            put_varint(mut out, int.widen(at))
+            list.push(mut out, dispatches)
+        },
+        SettledTool(tpl, tail, tver, tidx, at, dispatches, asst_pos, ord) => {
+            list.push(mut out, 3u8)
+            put_varint(mut out, int.widen(tpl))
+            put_varint(mut out, int.widen(tail))
+            put_varint(mut out, tver)
+            put_varint(mut out, int.widen(tidx))
+            put_varint(mut out, int.widen(at))
+            list.push(mut out, dispatches)
+            put_varint(mut out, int.widen(asst_pos))
+            put_varint(mut out, int.widen(ord))
+        },
+    }
+    take out
+}
+
+fn decode_compact_slot(raw: Bytes) -> Option[CompactEffect] {
+    if list.len(raw) == 0u64 {
+        return None
+    }
+    let tag = raw[0u64]
+    let mut at = 1u64
+    let tpl: u32 = int.truncate(take_varint(raw, mut at)?)
+    let tail: u32 = int.truncate(take_varint(raw, mut at)?)
+    match tag {
+        0u8 => {
+            let deadline = take_varint(raw, mut at)?
+            let tver = take_varint(raw, mut at)?
+            let tidx: u16 = int.truncate(take_varint(raw, mut at)?)
+            let reserve: u32 = int.truncate(take_varint(raw, mut at)?)
+            if at >= list.len(raw) {
+                return None
+            }
+            let flags = raw[at]
+            Some(SealedModel(tpl, tail, deadline, tver, tidx, reserve, flags))
+        },
+        1u8 => {
+            let deadline = take_varint(raw, mut at)?
+            let tver = take_varint(raw, mut at)?
+            let tidx: u16 = int.truncate(take_varint(raw, mut at)?)
+            let asst_pos: u32 = int.truncate(take_varint(raw, mut at)?)
+            let ord: u16 = int.truncate(take_varint(raw, mut at)?)
+            Some(SealedTool(tpl, tail, deadline, tver, tidx, asst_pos, ord))
+        },
+        2u8 => {
+            let tver = take_varint(raw, mut at)?
+            let tidx: u16 = int.truncate(take_varint(raw, mut at)?)
+            let pos: u32 = int.truncate(take_varint(raw, mut at)?)
+            if at >= list.len(raw) {
+                return None
+            }
+            let dispatches = raw[at]
+            Some(SettledModel(tpl, tail, tver, tidx, pos, dispatches))
+        },
+        3u8 => {
+            let tver = take_varint(raw, mut at)?
+            let tidx: u16 = int.truncate(take_varint(raw, mut at)?)
+            let pos: u32 = int.truncate(take_varint(raw, mut at)?)
+            if at >= list.len(raw) {
+                return None
+            }
+            let dispatches = raw[at]
+            at += 1u64
+            let asst_pos: u32 = int.truncate(take_varint(raw, mut at)?)
+            let ord: u16 = int.truncate(take_varint(raw, mut at)?)
+            Some(SettledTool(tpl, tail, tver, tidx, pos, dispatches, asst_pos, ord))
+        },
+        _ => None,
+    }
+}
+
 fn try_put_compact_sealed(
     mut tx: store.Tx,
     h: Handles,
@@ -557,7 +891,7 @@ fn try_put_compact_sealed(
     let Sealed = e.phase else {
         return Ok(false)
     }
-    let Some(sk) = effect_state_key(key) else {
+    let Some(sk) = effect_slot_key(key) else {
         return Ok(false)
     }
     let Some(tid) = e.trigger else {
@@ -594,20 +928,16 @@ fn try_put_compact_sealed(
             let _ = store.delete(mut tx, h.effects, key)?
         }
         delete_effect_state(mut tx, h, key)?
-        store.put(
-            mut tx,
-            h.effect_slots,
-            sk,
-            SealedTool(
-                tpl,
-                int.truncate(e.cutoff.tail_pos),
-                e.deadline,
-                tid.version,
-                int.truncate(tid.index),
-                int.truncate(pos),
-                int.truncate(key.ordinal),
-            ),
-        )?
+        let raw = encode_compact_slot(SealedTool(
+            tpl,
+            int.truncate(e.cutoff.tail_pos),
+            e.deadline,
+            tid.version,
+            int.truncate(tid.index),
+            int.truncate(pos),
+            int.truncate(key.ordinal),
+        ))
+        store.put(mut tx, h.effect_slots, sk, take raw)?
         return Ok(true)
     }
     if option.is_some(e.call) {
@@ -635,20 +965,16 @@ fn try_put_compact_sealed(
         let _ = store.delete(mut tx, h.effects, key)?
     }
     delete_effect_state(mut tx, h, key)?
-    store.put(
-        mut tx,
-        h.effect_slots,
-        sk,
-        SealedModel(
-            tpl,
-            int.truncate(e.cutoff.tail_pos),
-            e.deadline,
-            tid.version,
-            int.truncate(tid.index),
-            int.truncate(e.reserve),
-            flags,
-        ),
-    )?
+    let raw = encode_compact_slot(SealedModel(
+        tpl,
+        int.truncate(e.cutoff.tail_pos),
+        e.deadline,
+        tid.version,
+        int.truncate(tid.index),
+        int.truncate(e.reserve),
+        flags,
+    ))
+    store.put(mut tx, h.effect_slots, sk, take raw)?
     Ok(true)
 }
 
@@ -688,14 +1014,12 @@ fn delete_effect_state(mut tx: store.Tx, h: Handles, key: EffectKey) -> Result[(
 }
 
 fn delete_effect(mut tx: store.Tx, h: Handles, key: EffectKey) -> Result[(), store.Error] {
-    if let Some(sk) = effect_state_key(key) {
+    if let Some(sk) = effect_slot_key(key) {
         if let Some(_) = store.fetch(tx, h.effect_slots, sk)? {
             let _ = store.delete(mut tx, h.effect_slots, sk)?
         }
-        if let Some(_) = store.fetch(tx, h.effect_states, sk)? {
-            let _ = store.delete(mut tx, h.effect_states, sk)?
-        }
     }
+    delete_effect_state(mut tx, h, key)?
     if let Some(_) = store.fetch(tx, h.effects, key)? {
         let _ = store.delete(mut tx, h.effects, key)?
     }
@@ -709,38 +1033,31 @@ fn put_effect_progress(
     take base: Effect,
     progress: EffectProgress,
 ) -> Result[(), store.Error] {
-    if let Some(sk) = effect_state_key(key) {
-        if let Some(slot) = store.fetch(tx, h.effect_slots, sk)? {
-            match (slot, progress) {
-                (
-                    SealedModel(tpl, tail, _, tver, tidx, _, _),
-                    ModelSettled(at, dispatches),
-                ) if at <= 4294967295u64 && dispatches <= 255u64 => {
-                    delete_effect_state(mut tx, h, key)?
-                    return store.put(
-                        mut tx,
-                        h.effect_slots,
-                        sk,
-                        SettledModel(
+    if let Some(slot_k) = effect_slot_key(key) {
+        if let Some(raw) = store.fetch(tx, h.effect_slots, slot_k)? {
+            if let Some(slot) = decode_compact_slot(raw) {
+                match (slot, progress) {
+                    (
+                        SealedModel(tpl, tail, _, tver, tidx, _, _),
+                        ModelSettled(at, dispatches),
+                    ) if at <= 4294967295u64 && dispatches <= 255u64 => {
+                        delete_effect_state(mut tx, h, key)?
+                        let encoded_slot = encode_compact_slot(SettledModel(
                             tpl,
                             tail,
                             tver,
                             tidx,
                             int.truncate(at),
                             int.truncate(dispatches),
-                        ),
-                    )
-                },
-                (
-                    SealedTool(tpl, tail, _, tver, tidx, asst_pos, ord),
-                    ToolSettled(at, dispatches),
-                ) if at <= 4294967295u64 && dispatches <= 255u64 => {
-                    delete_effect_state(mut tx, h, key)?
-                    return store.put(
-                        mut tx,
-                        h.effect_slots,
-                        sk,
-                        SettledTool(
+                        ))
+                        return store.put(mut tx, h.effect_slots, slot_k, take encoded_slot)
+                    },
+                    (
+                        SealedTool(tpl, tail, _, tver, tidx, asst_pos, ord),
+                        ToolSettled(at, dispatches),
+                    ) if at <= 4294967295u64 && dispatches <= 255u64 => {
+                        delete_effect_state(mut tx, h, key)?
+                        let encoded_slot = encode_compact_slot(SettledTool(
                             tpl,
                             tail,
                             tver,
@@ -749,12 +1066,15 @@ fn put_effect_progress(
                             int.truncate(dispatches),
                             asst_pos,
                             ord,
-                        ),
-                    )
-                },
-                _ => (),
+                        ))
+                        return store.put(mut tx, h.effect_slots, slot_k, take encoded_slot)
+                    },
+                    _ => (),
+                }
             }
         }
+    }
+    if let Some(sk) = effect_state_key(key) {
         return store.put(mut tx, h.effect_states, sk, progress)
     }
     let mut full = take base
@@ -794,10 +1114,12 @@ fn overlay_effect_at(
 }
 
 fn fetch_effect(tx: store.Tx, h: Handles, key: EffectKey) -> Result[Option[Effect], store.Error] {
-    if let Some(sk) = effect_state_key(key) {
-        if let Some(slot) = store.fetch(tx, h.effect_slots, sk)? {
-            let expanded = expand_compact_effect_tx(tx, h, slot)?
-            return Ok(Some(overlay_effect(tx, h, key, take expanded)?))
+    if let Some(sk) = effect_slot_key(key) {
+        if let Some(raw) = store.fetch(tx, h.effect_slots, sk)? {
+            if let Some(slot) = decode_compact_slot(raw) {
+                let expanded = expand_compact_effect_tx(tx, h, slot)?
+                return Ok(Some(overlay_effect(tx, h, key, take expanded)?))
+            }
         }
     }
     let Some(take saved) = store.fetch(tx, h.effects, key)? else {
@@ -812,10 +1134,12 @@ fn fetch_effect_at(
     h: Handles,
     key: EffectKey,
 ) -> Result[Option[Effect], store.Error] waits {
-    if let Some(sk) = effect_state_key(key) {
-        if let Some(slot) = store.get(reader, snap, h.effect_slots, sk)? {
-            let expanded = expand_compact_effect_at(reader, snap, h, slot)?
-            return Ok(Some(overlay_effect_at(reader, snap, h, key, take expanded)?))
+    if let Some(sk) = effect_slot_key(key) {
+        if let Some(raw) = store.get(reader, snap, h.effect_slots, sk)? {
+            if let Some(slot) = decode_compact_slot(raw) {
+                let expanded = expand_compact_effect_at(reader, snap, h, slot)?
+                return Ok(Some(overlay_effect_at(reader, snap, h, key, take expanded)?))
+            }
         }
     }
     let Some(take saved) = store.get(reader, snap, h.effects, key)? else {
@@ -830,7 +1154,7 @@ fn put_effect_full(
     key: EffectKey,
     e: Effect,
 ) -> Result[(), store.Error] {
-    if let Some(sk) = effect_state_key(key) {
+    if let Some(sk) = effect_slot_key(key) {
         if let Some(_) = store.fetch(tx, h.effect_slots, sk)? {
             let _ = store.delete(mut tx, h.effect_slots, sk)?
         }
@@ -949,9 +1273,11 @@ fn prune_effects(mut tx: store.Tx, h: Handles, base: u64) -> Result[(), Refused]
     let mut slot_keys: List[u64] = list.new()
     {
         let mut rows = store.range(tx, h.effect_slots, Unbounded, Unbounded) ?=> |_| Storage
-        while let Some((sk, slot)) = kept(store.next_in(tx, mut rows))? {
-            if compact_slot_settled_before(slot, base) {
-                list.push(mut slot_keys, sk)
+        while let Some((sk, raw)) = kept(store.next_in(tx, mut rows))? {
+            if let Some(slot) = decode_compact_slot(raw) {
+                if compact_slot_settled_before(slot, base) {
+                    list.push(mut slot_keys, sk)
+                }
             }
         }
     }
@@ -987,14 +1313,16 @@ fn prune_effects(mut tx: store.Tx, h: Handles, base: u64) -> Result[(), Refused]
     let mut live_templates: std.set.Set[u64] = std.set.new()
     {
         let mut rows = store.range(tx, h.effect_slots, Unbounded, Unbounded) ?=> |_| Storage
-        while let Some((_, slot)) = kept(store.next_in(tx, mut rows))? {
-            let tpl: u64 = match slot {
-                SealedModel(t, ..)
-                    | SealedTool(t, ..)
-                    | SettledModel(t, ..)
-                    | SettledTool(t, ..) => int.widen(t),
+        while let Some((_, raw)) = kept(store.next_in(tx, mut rows))? {
+            if let Some(slot) = decode_compact_slot(raw) {
+                let tpl: u64 = match slot {
+                    SealedModel(t, ..)
+                        | SealedTool(t, ..)
+                        | SettledModel(t, ..)
+                        | SettledTool(t, ..) => int.widen(t),
+                }
+                let _ = std.set.insert(mut live_templates, tpl)
             }
-            let _ = std.set.insert(mut live_templates, tpl)
         }
     }
     let last_tpl = kept(store.fetch(tx, h.meta, META_LAST_TEMPLATE))?

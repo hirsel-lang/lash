@@ -41,7 +41,7 @@ pkg_v1.Package(
         ("jsonschema", Published(
             package: "hirsel.ai/jsonschema",
             major: 1,
-            root: "sha256:9483a16d358abb3fb088cba5b7d44c0b41d83f107e1a0826a1c639849163659f",
+            root: "sha256:9618b5c12923a93602869664aac3d033b34e43e97e821f2ef2d7765b39301729",
             locator: Registry("https://pkg.hirsel.ai"),
             authority: [],
         )),
@@ -49,7 +49,7 @@ pkg_v1.Package(
         ("mcp", Published(
             package: "hirsel.ai/mcp",
             major: 1,
-            root: "sha256:687c89e46e1ee48233f879a1ec7f131a85f016237084862697a1369b126bc490",
+            root: "sha256:bf1bd3025b613ded5fe28d6da5b2523f5fda530a3574c4535af0c93f1ba88d37",
             locator: Registry("https://pkg.hirsel.ai"),
             authority: [Dir, Net, Tasks, Clock, Random, Stdout, Stdin, Stderr, Args, Secret],
         )),

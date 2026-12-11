@@ -197,6 +197,15 @@ fn effect_returned(dir: Dir, clock: Clock, random: Random, tasks: Tasks) -> bool
         Ok(Some(e)) => match e.trigger {
             Some(id) => match runner.triggers.outcome(rd, snap, h.triggers, id) {
                 Ok(Some(Returned(_))) => true,
+                Ok(None) => match e.phase {
+                    Settled(
+                        Model(_),
+                    ) => match runner.triggers.pending_at(rd, snap, h.triggers, id) {
+                        Ok(None) => true,
+                        _ => false,
+                    },
+                    _ => false,
+                },
                 _ => false,
             },
             None => false,
