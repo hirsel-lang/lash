@@ -72,7 +72,7 @@ fn frame_rows(mut db: store.Db) -> List[(u64, lash.Frame)] waits {
 
 fn entry_at(mut db: store.Db, p: u64) -> Option[lash.Entry] waits {
     let h = result.unwrap(store.bind_declaration(mut db, Open, lash.declare_tables))
-    result.unwrap(store.get(result.unwrap(store.reader(db)), store.snapshot(db), h.entries, p))
+    result.unwrap(lash.read_entry(result.unwrap(store.reader(db)), store.snapshot(db), h, p))
 }
 
 // The four hand-placed entries: 0 "first", 1 the baseline, 2 "a", 3 "u2".
@@ -107,7 +107,7 @@ fn seeded_with(r: lash.Request, seed: String) -> bool {
 // reopening, the first prepare opens it and every later one is a no-op. The
 // framed request starts with the seed, leaves out entries 0-1 yet keeps the
 // system text and tools (a baseline follows the open), and a view that omits
-// position 3 removes it from one request. h.entries is never rewritten.
+// position 3 removes it from one request. The transcript keeps both positions.
 // Oracle: positions and messages derived by hand from the four entries.
 pub fn law_frames_open_once(parent: Dir, clock: Clock, random: Random, tasks: Tasks) -> u64 waits {
     let mut name = string.with_capacity(32u64)
@@ -885,6 +885,110 @@ fn window_submit(
     }
 }
 
+fn check_window_storage(
+    db: store.Db,
+    h: lash.Handles,
+    turns: u64,
+    tool_bytes: u64,
+) -> Result[(), String] waits {
+    let reader = result.unwrap(store.reader(db))
+    let snap = store.snapshot(db)
+    let session = option.unwrap(result.unwrap(store.get(reader, snap, h.session, 0u64)))
+    let active = result.unwrap(store.count_at(reader, snap, h.entries, Unbounded, Unbounded))
+        + result.unwrap(store.count_at(reader, snap, h.entry_details, Unbounded, Unbounded))
+    let archived = result
+        .unwrap(store.count_at(reader, snap, h.history_entries, Unbounded, Unbounded))
+        + result.unwrap(store.count_at(reader, snap, h.history_details, Unbounded, Unbounded))
+    if session.frame == 0u64
+        || archived != session.frame
+        || active != session.next_pos - session.frame {
+        return Error(
+            "active rows \(active), archived rows \(archived), frame \(session.frame), tail \(session.next_pos)",
+        )
+    }
+    let effects = result.unwrap(store.count_at(reader, snap, h.effects, Unbounded, Unbounded))
+    let frames = result.unwrap(store.count_at(reader, snap, h.frames, Unbounded, Unbounded))
+    let old_effects = result
+        .unwrap(store.count_at(reader, snap, h.history_effects, Unbounded, Unbounded))
+    if effects >= 3u64 * turns || effects + old_effects != 3u64 * turns + frames {
+        return Error("active effects \(effects), archived effects \(old_effects), frames \(frames)")
+    }
+    // Turn zero is in cold history. The effect points to the tool entry;
+    // a short exact view owns its bytes and a long outcome owns its full bytes.
+    let tool = lash.EffectKey(run: 0u64, round: 0u64, kind: lash.TOOL, ordinal: 0u64)
+    let Some(
+        lash.Effect(phase: ToolAt(at), ..),
+    ) = result.unwrap(store.get(reader, snap, h.history_effects, tool)) else {
+        return Error("the archived tool effect has no entry reference")
+    }
+    let Some(
+        ResultDetail(raw, text),
+    ) = result.unwrap(store.get(reader, snap, h.history_details, at)) else {
+        return Error("the tool entry has no canonical outcome or repeats the rendered bytes")
+    }
+    match (raw, text) {
+        (None, ViewText) if tool_bytes < 256u64 => (),
+        (
+            Some(Returned(Inline(body))),
+            OutcomeText,
+        ) if tool_bytes >= 256u64 && list.len(body) == tool_bytes => (),
+        _ => return Error("the stored tool bytes do not match the view's bounds"),
+    }
+    let Some(
+        ToolResult(_, Returned(Inline(body)), rendered),
+    ) = result.unwrap(lash.read_entry(reader, snap, h, at)) else {
+        return Error("the canonical tool entry did not replay")
+    }
+    if list.len(body) != tool_bytes || rendered.error || string.as_bytes(rendered.text) != body {
+        return Error("the canonical outcome lost its provider-facing presentation")
+    }
+    if let Error(Conflict) = lash.export(reader, snap, h, at) {} else {
+        return Error("the cut inside an archived tool pair was accepted")
+    }
+    let prefix = result.unwrap(lash.export(reader, snap, h, at + 1u64))
+    let Some(ToolResult(_, Returned(Inline(exported)), shown)) = list.get(prefix.entries, at) else {
+        return Error("the exported cold prefix lost its tool result")
+    }
+    if exported != body || shown.text != rendered.text || shown.error != rendered.error {
+        return Error("the exported prefix changed the canonical tool result")
+    }
+    let model = lash.EffectKey(run: 0u64, round: 1u64, kind: lash.MODEL, ordinal: 0u64)
+    let Some(
+        lash.Effect(phase: ModelAt(answer), ..),
+    ) = result.unwrap(store.get(reader, snap, h.history_effects, model)) else {
+        return Error("the archived model effect has no answer reference")
+    }
+    let Some(
+        AssistantCalls(calls),
+    ) = result.unwrap(store.get(reader, snap, h.history_details, answer)) else {
+        return Error("the assistant entry copied the canonical answer")
+    }
+    if list.len(calls) != 0u64 {
+        return Error("the final answer has unexpected calls")
+    }
+    let Some(
+        SettledAssistantEvent("done", _, _, "end"),
+    ) = result.unwrap(store.get(reader, snap, h.views, answer + 1u64)) else {
+        return Error("the canonical assistant text is missing from the transcript")
+    }
+    let mut receipts = result
+        .unwrap(store.scan(reader, snap, h.history_effects, Unbounded, Unbounded))
+    let mut summaries = 0u64
+    while let Some((_, e)) = result.unwrap(store.next(reader, mut receipts)) {
+        if let SummaryAt(base, _, _) = e.phase {
+            let frame = option.unwrap(result.unwrap(store.get(reader, snap, h.frames, base)))
+            if frame.seed != "remember port 7" {
+                return Error("the summary receipt resolved to the wrong frame")
+            }
+            summaries += 1u64
+        }
+    }
+    if summaries != frames {
+        return Error("a summary has no canonical frame reference")
+    }
+    Ok(())
+}
+
 @test
 fn test_default_window_compacts_at_tool_boundaries(
     parent: Dir,
@@ -907,6 +1011,7 @@ fn test_default_window_compacts_at_tool_boundaries(
         let tools = task.spawn(tasks, bytes 1048576u64, (take tools_in, tool_bytes), context_tools)
         let peer = Services(model: take model, tool: take tool, blobs: None)
         let turns = 30u64
+        let mut first_version = 0u64
         for turn in 0u64 .. turns {
             let text = if turn == 0u64 {
                 "port is 7"
@@ -923,6 +1028,12 @@ fn test_default_window_compacts_at_tool_boundaries(
                 },
                 lash.declare_tables,
             ))
+            let version = store.version(store.snapshot(db))
+            if turn == 0u64 {
+                first_version = version
+            } else if turn == 1u64 && version - first_version >= 16u64 {
+                return Error("ordinary outside-tool turn used \(version - first_version) commits")
+            }
             window_submit(mut db, h, turn, take text)?
             result.unwrap(store.close(take db))
             let mut config = settings_of(
@@ -955,6 +1066,7 @@ fn test_default_window_compacts_at_tool_boundaries(
             _ => false,
         }
         let clean = no_deadlines(db, h)
+        check_window_storage(db, h, turns, tool_bytes)?
         let frames = list.len(frame_rows(mut db))
         result.unwrap(store.close(take db))
         drop(take peer)

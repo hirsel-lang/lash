@@ -1159,7 +1159,7 @@ fn helper_ask(seed: HelperSeed, n: u64, take line: String) -> Result[String, Str
     let answer: Result[
         String,
         String,
-    ] = match store.get(result.unwrap(store.reader(db2)), snap, h.entries, last) {
+    ] = match lash.read_entry(result.unwrap(store.reader(db2)), snap, h, last) {
         Ok(Some(Assistant(a))) => Ok(clone(a.text)),
         _ => Error("helper: the run did not end in an answer"),
     }
@@ -1492,7 +1492,7 @@ fn approve(
     )
     let Ok(
         Some(held),
-    ) = store.get(result.unwrap(store.reader(db)), snap, h.harness.effects, ek) else {
+    ) = lash.read_effect(result.unwrap(store.reader(db)), snap, h.harness, ek) else {
         return Error("the held call is missing")
     }
     if let Some(c) = held.call {
@@ -1561,7 +1561,7 @@ fn report(
     }
     emit(out, "transcript:", "")
     for pos in 0u64 .. session.next_pos {
-        if let Ok(Some(e)) = store.get(result.unwrap(store.reader(db)), snap, h.entries, pos) {
+        if let Ok(Some(e)) = lash.read_entry(result.unwrap(store.reader(db)), snap, h, pos) {
             show_entry(out, e)
         }
     }

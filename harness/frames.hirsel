@@ -1,6 +1,6 @@
 // Module lash: agent frames and the prompt view (ADR 0001). The history is
-// append-only. A frame moves where the prompt starts and seeds it; a view
-// leaves positions out of one request. Neither writes h.entries.
+// append-only. Opening a frame moves the covered prefix into history and
+// seeds subsequent prompts. A view omits positions from one request.
 // Opens a frame at `o.base` when it is valid: strictly past the current
 // frame, within the log, not starting on a tool result (a call and its result
 // are never split), with an inline seed, and with no row at that base yet.
@@ -24,6 +24,11 @@ fn open_frame(
         Frame(parent: s.frame, reason: take reason, seed: take seed),
     ))?
     cancel_warm(mut tx, h, mut s)?
+    // Older releases kept earlier frames in the original tables. Read those
+    // positions there and move only the newly covered suffix in this commit.
+    archive_entries(mut tx, h, s.frame, base)?
+    archive_effects(mut tx, h, s.frame, base)?
+    let _ = kept(store.delete(mut tx, h.context_size, s.frame))?
     s.frame = base
     s.active_sections_hashes = list.new()
     s.active_tools_hash = list.new()
@@ -61,7 +66,7 @@ fn pressed[G: send, App: inert + send](
 }
 
 fn is_result(tx: store.Tx, h: Handles, p: u64) -> Result[bool, Refused] {
-    match kept(store.fetch(tx, h.entries, p))? {
+    match kept(entry_in(tx, h, p))? {
         Some(ToolResult(_, _, _)) => Ok(true),
         _ => Ok(false),
     }
@@ -144,7 +149,7 @@ fn frame_cut(tx: store.Tx, h: Handles, s: Session, base: u64) -> Result[bool, Re
         return Ok(false)
     }
     if base < s.next_pos {
-        if let Some(ToolResult(_, _, _)) = kept(store.fetch(tx, h.entries, base))? {
+        if let Some(ToolResult(_, _, _)) = kept(entry_in(tx, h, base))? {
             return Ok(false)
         }
     }
@@ -293,9 +298,10 @@ fn context_size(
     let mut omitted_prefix = 0u64
     if estimate.next < end {
         {
-            let mut rows = store.range(tx, h.entries, Included(estimate.next), Excluded(end))
-                ?=> |_| Storage
-            while let Some((pos, take entry)) = kept(store.next_in(tx, mut rows))? {
+            for pos in estimate.next .. end {
+                let Some(take entry) = kept(entry_in(tx, h, pos))? else {
+                    return Error(Malformed("entry"))
+                }
                 match take entry {
                     System(patch) => context_patch(mut estimate, patch),
                     Note(_, _) => (),

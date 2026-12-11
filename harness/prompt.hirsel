@@ -279,7 +279,7 @@ pub fn request(
     }
     let mut p = cutoff.frame
     while p <= cutoff.tail_pos {
-        match store.get(read_handle, snap, h.entries, p)? {
+        match read_entry(read_handle, snap, h, p)? {
             Some(System(take patch)) => if key.kind != SUMMARY {
                 fold(mut system, mut tools, take patch)
             },

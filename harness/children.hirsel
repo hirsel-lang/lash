@@ -338,7 +338,7 @@ fn pinned_child(
     name: String,
 ) -> Result[Option[ToolDef], Refused] {
     if let Some(pos) = cutoff.tools_pos {
-        if let Some(System(patch)) = kept(store.fetch(tx, h.entries, pos))? {
+        if let Some(System(patch)) = kept(entry_in(tx, h, pos))? {
             if let Some(defs) = patch.tools {
                 for def in defs {
                     if def.name == name {
@@ -400,7 +400,7 @@ pub fn child_bindings[G: send, App: inert + send](
     let e = parent_live(mut tx, h, scope.parent)?
     let mut names: List[String] = list.new()
     if let Some(pos) = e.cutoff.tools_pos {
-        if let Some(System(p)) = kept(store.fetch(tx, h.entries, pos))? {
+        if let Some(System(p)) = kept(entry_in(tx, h, pos))? {
             if let Some(defs) = p.tools {
                 for d in defs {
                     if let Some(_) = eligible_child(tx, h, a, scope.parent, e, d.name)? {
@@ -803,7 +803,7 @@ fn check_disclosure[G: send, App: inert + send](
     key: EffectKey,
     expected: ChildDelivery,
 ) -> Result[(), Refused] {
-    let Some(e) = kept(store.fetch(tx, h.effects, key))? else {
+    let Some(e) = kept(effect_in(tx, h, key))? else {
         return Error(Storage)
     }
     let Settled(Tool(outcome)) = view e.phase else {

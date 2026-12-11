@@ -46,7 +46,7 @@ pub fn project[G: send, App: inert + send](
     }
     let mut p = s.frame
     while p < s.next_pos {
-        match kept(store.fetch(tx, h.entries, p))? {
+        match kept(entry_in(tx, h, p))? {
             Some(System(_)) => (),
             Some(Note(_, _)) => (),
             Some(entry) => {

@@ -691,7 +691,7 @@ fn admission_entry(
     h: lash.Handles,
     pos: u64,
 ) -> lash.Entry waits {
-    option.unwrap(result.unwrap(store.get(read_handle, snap, h.entries, pos)))
+    option.unwrap(result.unwrap(lash.read_entry(read_handle, snap, h, pos)))
 }
 
 fn admission_bytes(entry: lash.Entry) -> Bytes {
@@ -727,7 +727,7 @@ fn test_wave2_catalog_admission_prefix(
     let before = store.snapshot(db)
     let key = lash.EffectKey(run: 0u64, round: 0u64, kind: lash.MODEL, ordinal: 0u64)
     let old = option
-        .unwrap(result.unwrap(store.get(result.unwrap(store.reader(db)), before, h.effects, key)))
+        .unwrap(result.unwrap(lash.read_effect(result.unwrap(store.reader(db)), before, h, key)))
     let provider_model = provider.Model(
         dialect: OpenAi,
         name: "scripted",
@@ -797,7 +797,7 @@ fn test_wave2_catalog_admission_prefix(
     let next_key = lash.EffectKey(run: 0u64, round: 1u64, kind: lash.MODEL, ordinal: 0u64)
     let next = option
         .unwrap(result
-        .unwrap(store.get(result.unwrap(store.reader(db)), after, h.effects, next_key)))
+        .unwrap(lash.read_effect(result.unwrap(store.reader(db)), after, h, next_key)))
     let request = result
         .unwrap(lash.request(result.unwrap(store.reader(db)), after, h, next_key, next))
     if next.cutoff.tail_pos != 5u64
@@ -1074,9 +1074,9 @@ fn test_wave2_catalog_reconcile_outside_crash(
     for ordinal in 0u64 .. 3u64 {
         let key = lash.EffectKey(run: 0u64, round: 0u64, kind: lash.TOOL, ordinal: ordinal)
         let row = option
-            .unwrap(result.unwrap(store.get(result.unwrap(store.reader(db)), snap, h.effects, key)))
+            .unwrap(result.unwrap(lash.read_effect(result.unwrap(store.reader(db)), snap, h, key)))
         let entry = result
-            .unwrap(store.get(result.unwrap(store.reader(db)), snap, h.entries, 3u64 + ordinal))
+            .unwrap(lash.read_entry(result.unwrap(store.reader(db)), snap, h, 3u64 + ordinal))
         let matched = match (ordinal, view row.phase, take entry) {
             (
                 0u64,

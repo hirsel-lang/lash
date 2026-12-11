@@ -104,6 +104,10 @@ handles to its transactions and trigger workers. `lash.entries(wiring)`
 is its `TriggerConfig.entries`.
 `lash.open_session` and `lash.submit` run in any write transaction;
 `lash.window` reads the transcript under the session ACL when registered with `query_as`.
+Use `lash.read_entry` for a complete entry at a snapshot and `lash.entry_in`
+within a transaction. These readers resolve transcript content and find entries
+covered by earlier frames. `lash.read_effect` resolves settled receipts the same
+way.
 
 ## How a turn runs
 
@@ -121,7 +125,10 @@ is its `TriggerConfig.entries`.
   request body is stored or passed as a trigger argument.
 - History is append-only. `prepare` asks `Agent.pressure` once (bounded,
   read-only). A valid `OpenFrame(base)` writes `harness.frames[base]` and
-  moves `Session.frame`; the next request starts with the frame's seed and
+  moves `Session.frame`. The same transaction archives covered entries and
+  settled effect receipts in the newly covered suffix. Earlier releases'
+  compacted rows remain readable in their original tables. The next request
+  starts with the frame's seed and
   folds a fresh baseline, and a repeated open of the same base is a no-op.
   `Agent.prompt_view` seals up to 8 omit ranges into the cutoff for one
   request. Before each model round, Lash estimates the request's JSON size and
@@ -144,9 +151,11 @@ is its `TriggerConfig.entries`.
 - `effect` is the granted worker. It calls `begin`, which records the
   dispatch durably. It then reads the frame seed and `entries[frame..=tail_pos]` through
   `runner.trigger_snapshot`, makes the one outside call, and calls `settle`.
-- `settle` is first-writer-wins. A model answer commits as an `Assistant`
-  entry (model.answer) before any tool is derived from it. Derivation runs in
-  the next `advance`.
+- `settle` is first-writer-wins. The transaction records the `Assistant` entry
+  and can finish the run or derive ungated outside tools in the same commit.
+  Gated calls, Inside tools and Cells derive in `advance`. If inline derivation
+  refuses, the committed answer and a `Kick` let the next `advance` continue.
+  An outside call starts after its own durable `begin`.
 - Each tool call becomes one member row. An advance runs at most one Inside
   tool, under `bound bytes`, and schedules itself again when more remain.
   Outside members are sealed like a model call. When every member is

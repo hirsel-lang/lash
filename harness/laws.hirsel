@@ -447,14 +447,12 @@ pub fn law_once_tool_crash(
         && run.spend.reserved == 0u64
         && run.spend.unresolved == 0u64
     let transcript = session.next_pos == 5u64
-        && is_user(result.unwrap(store.get(result.unwrap(store.reader(db)), snap, h.entries, 0u64)))
+        && is_user(result.unwrap(lash.read_entry(result.unwrap(store.reader(db)), snap, h, 0u64)))
         && offers_bump(result
-            .unwrap(store.get(result.unwrap(store.reader(db)), snap, h.entries, 1u64)))
-        && asks_tool(result
-            .unwrap(store.get(result.unwrap(store.reader(db)), snap, h.entries, 2u64)))
-        && doubted(result.unwrap(store.get(result.unwrap(store.reader(db)), snap, h.entries, 3u64)))
-        && says_done(result
-            .unwrap(store.get(result.unwrap(store.reader(db)), snap, h.entries, 4u64)))
+            .unwrap(lash.read_entry(result.unwrap(store.reader(db)), snap, h, 1u64)))
+        && asks_tool(result.unwrap(lash.read_entry(result.unwrap(store.reader(db)), snap, h, 2u64)))
+        && doubted(result.unwrap(lash.read_entry(result.unwrap(store.reader(db)), snap, h, 3u64)))
+        && says_done(result.unwrap(lash.read_entry(result.unwrap(store.reader(db)), snap, h, 4u64)))
     let idle = match session.active_run {
         None => true,
         Some(_) => false
@@ -719,17 +717,6 @@ fn exported(mut db: store.Db, upto: u64) -> Result[lash.Prefix, lash.Refused] wa
     lash.export(result.unwrap(store.reader(db)), store.snapshot(db), h, upto)
 }
 
-// The visible line each entry must show, by hand: user and assistant text,
-// and a tool result's call id.
-fn line_of(e: lash.Entry) -> Option[lash.View] {
-    match e {
-        User(t) => Some(Line("user", clone(t))),
-        Assistant(a) => Some(Line("assistant", clone(a.text))),
-        ToolResult(id, _, _) => Some(Line("tool", clone(id))),
-        _ => None,
-    }
-}
-
 // Law F1 (Fable: a fork is a new session seeded from an exported prefix): a
 // fork cut after the first finished round holds exactly the parent's first
 // four entries and their lines, and no run; its first request after a new
@@ -809,11 +796,19 @@ pub fn law_fork_shares_prefix(
             bad = 4u64
         }
     }
+    let lines: List[
+        lash.View,
+    ] = [
+        Line("user", "one"),
+        SettledAssistantEvent("", [lash.CallEvent(name: "bump", args: "{}")], usage(), "end"),
+        ToolEvent("c1", "bump", "1", false),
+        SettledAssistantEvent("first", list.new(), usage(), "end"),
+    ]
     for p in 0u64 .. 7u64 {
         if bad != 0u64 {
             break
         }
-        let e = result.unwrap(store.get(result.unwrap(store.reader(db)), snap, h.entries, p))
+        let e = result.unwrap(lash.read_entry(result.unwrap(store.reader(db)), snap, h, p))
         let v = result.unwrap(store.get(result.unwrap(store.reader(db)), snap, h.views, p + 1u64))
         let want_e: Option[lash.Entry] = if p < 4u64 {
             Some(clone(log[p]))
@@ -821,7 +816,7 @@ pub fn law_fork_shares_prefix(
             None
         }
         let want_v: Option[lash.View] = if p < 4u64 {
-            line_of(log[p])
+            Some(clone(lines[p]))
         } else {
             None
         }
@@ -860,7 +855,7 @@ pub fn law_fork_shares_prefix(
         let key = lash.EffectKey(run: 0u64, round: 0u64, kind: lash.MODEL, ordinal: 0u64)
         let Some(
             e,
-        ) = result.unwrap(store.get(result.unwrap(store.reader(db)), later, h.effects, key)) else {
+        ) = result.unwrap(lash.read_effect(result.unwrap(store.reader(db)), later, h, key)) else {
             fail("fork: no model effect")
         }
         let asked = result.unwrap(lash.request(result.unwrap(store.reader(db)), later, h, key, e))
@@ -873,7 +868,7 @@ pub fn law_fork_shares_prefix(
             bad = 6u64
         }
         if !offers_bump(result
-            .unwrap(store.get(result.unwrap(store.reader(db)), later, h.entries, 5u64))) {
+            .unwrap(lash.read_entry(result.unwrap(store.reader(db)), later, h, 5u64))) {
             bad = 7u64
         }
     }
@@ -1164,10 +1159,10 @@ fn member(mut db: store.Db) -> lash.EffectPhase waits {
     let Some(
         found,
     ) = result
-        .unwrap(store.get(
+        .unwrap(lash.read_effect(
         result.unwrap(store.reader(db)),
         store.snapshot(db),
-        h.effects,
+        h,
         key,
     )) else {
         fail("member: no row")
@@ -1526,7 +1521,7 @@ fn prepared(
     for p in before .. after {
         if let Some(
             System(patch),
-        ) = result.unwrap(store.get(result.unwrap(store.reader(db)), snap, h.entries, p)) {
+        ) = result.unwrap(lash.read_entry(result.unwrap(store.reader(db)), snap, h, p)) {
             let replaced = match patch.tools {
                 Some(_) => true,
                 None => false
@@ -1537,7 +1532,7 @@ fn prepared(
     let key = lash.EffectKey(run: 0u64, round: round, kind: lash.MODEL, ordinal: 0u64)
     let Some(
         e,
-    ) = result.unwrap(store.get(result.unwrap(store.reader(db)), snap, h.effects, key)) else {
+    ) = result.unwrap(lash.read_effect(result.unwrap(store.reader(db)), snap, h, key)) else {
         fail("prepared: no model effect")
     }
     let asked = result.unwrap(lash.request(result.unwrap(store.reader(db)), snap, h, key, e))
@@ -1750,7 +1745,7 @@ pub fn law_reactions_commit_with_entry(
     }
     let snap = store.snapshot(db)
     let user = match result
-        .unwrap(store.get(result.unwrap(store.reader(db)), snap, h.entries, 0u64)) {
+        .unwrap(lash.read_entry(result.unwrap(store.reader(db)), snap, h, 0u64)) {
         Some(User(t)) => t == "hi",
         _ => false
     }
@@ -1765,7 +1760,7 @@ pub fn law_reactions_commit_with_entry(
         None => false
     }
     let noted = match result
-        .unwrap(store.get(result.unwrap(store.reader(db)), snap, h.entries, 1u64)) {
+        .unwrap(lash.read_entry(result.unwrap(store.reader(db)), snap, h, 1u64)) {
         Some(Note(why, who)) => why == "reaction failed" && who == string.into_bytes("half"),
         _ => false
     }
@@ -1973,7 +1968,7 @@ pub fn law_parked_call_resumes_once(
         _ => false
     }
     let shown = match result
-        .unwrap(store.get(result.unwrap(store.reader(db)), snap, h.entries, 2u64)) {
+        .unwrap(lash.read_entry(result.unwrap(store.reader(db)), snap, h, 2u64)) {
         Some(
             ToolResult(id, Returned(Inline(b)), _),
         ) => id == "c1" && b == string.into_bytes("woke"),
@@ -2523,10 +2518,10 @@ fn stored_blob(
     let snap = store.snapshot(db)
     let run = option
         .unwrap(result.unwrap(store.get(result.unwrap(store.reader(db)), snap, h.runs, 0u64)))
-    let entry = result.unwrap(store.get(result.unwrap(store.reader(db)), snap, h.entries, 3u64))
+    let entry = result.unwrap(lash.read_entry(result.unwrap(store.reader(db)), snap, h, 3u64))
     let key = lash.EffectKey(run: 0u64, round: 0u64, kind: lash.TOOL, ordinal: 0u64)
     let tool_row = option
-        .unwrap(result.unwrap(store.get(result.unwrap(store.reader(db)), snap, h.effects, key)))
+        .unwrap(result.unwrap(lash.read_effect(result.unwrap(store.reader(db)), snap, h, key)))
     if let Some(id) = tool_row.trigger {
         let ended = result
             .unwrap(runner.triggers.outcome(result.unwrap(store.reader(db)), snap, h.triggers, id))

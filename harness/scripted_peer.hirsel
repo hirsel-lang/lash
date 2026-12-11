@@ -332,10 +332,10 @@ pub fn law_wire_mark(
         .unwrap(store.bind_declaration(mut reopened, Open, code.callable(declaration)))
     let initial_key = lash.EffectKey(run: 0u64, round: 0u64, kind: lash.MODEL, ordinal: 0u64)
     let initial = result
-        .unwrap(store.get(
+        .unwrap(lash.read_effect(
         result.unwrap(store.reader(reopened)),
         store.snapshot(reopened),
-        reopened_h.effects,
+        reopened_h,
         initial_key,
     ))
     let observed = MarkObserved(

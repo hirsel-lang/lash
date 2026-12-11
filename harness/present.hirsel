@@ -1,6 +1,6 @@
-// Module lash: recorded tool presentation (ADR 0120). The settled outcome
-// stays canonical on the effect row; the model-facing text is decided once,
-// in the transaction that appends the result entry, and recorded with it.
+// Module lash: recorded tool presentation (ADR 0120). When the result
+// enters the transcript, the effect receipt refers to that position. The
+// transcript stores the chosen presentation and the original outcome.
 // The standard wording of an outcome for the model, with whether the provider
 // should mark it as an error.
 pub fn worded(o: Outcome) -> Presented {

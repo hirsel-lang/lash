@@ -369,13 +369,13 @@ fn exercise_composition(
         ?=> |_| "reopen child scope schema"
     let snap = store.snapshot(reopened)
     let reader = store.reader(reopened) ?=> |_| "child scope reader"
-    let last = store.get(reader, snap, handles.entries, 4u64) ?=> |_| "parent result receipt"
+    let last = lash.read_entry(reader, snap, handles, 4u64) ?=> |_| "parent result receipt"
     let run = store.get(reader, snap, handles.runs, 0u64) ?=> |_| "parent run receipt"
     let local_state = store.get(reader, snap, handles.session, 0u64) ?=> |_| "session receipt"
     let owner = lash.EffectKey(run: 0u64, round: 0u64, kind: lash.TOOL, ordinal: 0u64)
     let ordinal = lash.EffectKey(run: 0u64, round: 0u64, kind: lash.TOOL, ordinal: 1u64)
-    let parent_effect = store.get(reader, snap, handles.effects, owner) ?=> |_| "parent effect"
-    let child_effect = store.get(reader, snap, handles.effects, ordinal) ?=> |_| "child effect"
+    let parent_effect = lash.read_effect(reader, snap, handles, owner) ?=> |_| "parent effect"
+    let child_effect = lash.read_effect(reader, snap, handles, ordinal) ?=> |_| "child effect"
     let _ = take snap
     let _ = take reader
     store.close(take reopened) ?=> |_| "close child scope receipts"
@@ -408,7 +408,7 @@ fn show_effect(value: Option[lash.Effect]) -> String {
             Dispatched(_) => "dispatched",
             Settled(Tool(Failed(why))) => "failed: \(why)",
             Settled(Tool(Gone)) => "gone",
-            Settled(_) => "settled",
+            Settled(_) | ModelAt(_) | SummaryAt(_, _, _) | ToolAt(_) => "settled",
             Doubted => "doubted",
         }
     } else {

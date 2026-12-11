@@ -1,7 +1,6 @@
 // Module lash: the turn. Submissions, decisions, advance, rounds and the fenced
 // begin/settle protocol, as rows and short transactions.
-// Appends one entry at the session tail and its visible line in the same
-// transaction. The caller writes the session row.
+// Appends one entry at the session tail. The caller writes the session row.
 fn append[G: send, App: inert + send](
     mut tx: store.Tx,
     h: Handles,
@@ -25,10 +24,7 @@ fn append[G: send, App: inert + send](
 
 fn put_entry(mut tx: store.Tx, h: Handles, mut s: Session, e: Entry) -> Result[u64, Refused] {
     let at = s.next_pos
-    if let Some(take v) = line(tx, h, at, e)? {
-        kept(store.put(mut tx, h.views, at + 1u64, v))?
-    }
-    kept(store.put(mut tx, h.entries, at, clone(e)))?
+    store_entry(mut tx, h, at, e)?
     s.next_pos = at + 1u64
     Ok(at)
 }
@@ -181,8 +177,7 @@ fn cancel_effect(
     }
     let mut e = take found
     let dispatched = match e.phase {
-        Settled(_) => return Ok(()),
-        Doubted => return Ok(()),
+        Settled(_) | ModelAt(_) | SummaryAt(_, _, _) | ToolAt(_) | Doubted => return Ok(()),
         Parked(_) => false,
         Held => {
             let wait = WaitKey(
@@ -286,7 +281,7 @@ fn current_remote(
     let Some(take row) = kept(store.fetch(tx, h.mcp_catalog, name))? else {
         return Ok(None)
     }
-    let pinned = kept(store.fetch(tx, h.entries, pos))?
+    let pinned = kept(entry_in(tx, h, pos))?
     if matching_remote(pinned, name, row) {
         Ok(Some(take row))
     } else {
@@ -500,7 +495,7 @@ pub fn decide[G: send, App: inert + send](
         return Error(Malformed("no such hold"))
     }
     let member_key = EffectKey(run: d.run, round: d.round, kind: TOOL, ordinal: d.ordinal)
-    let Some(take m) = kept(store.fetch(tx, h.effects, member_key))? else {
+    let Some(take m) = kept(effect_in(tx, h, member_key))? else {
         return Error(Malformed("no such call"))
     }
     let mut member = take m
@@ -750,7 +745,7 @@ pub fn advance[G: send, App: inert + send](
         Preparing => prepare(mut tx, h, a, w, mut s, id, take run),
         AwaitingModel(_) => Ok(()),
         Summarizing => Ok(()),
-        AnswerReady(round, at) => derive(mut tx, h, a, w, mut s, id, take run, round, at),
+        AnswerReady(round, at) => derive(mut tx, h, a, w, mut s, id, take run, round, at, false),
         AwaitingRound(round, n) => step_round(mut tx, h, a, w, mut s, id, take run, round, n),
         Finished(_) => Ok(()),
     }
@@ -830,7 +825,7 @@ fn prepare_request[G: send, App: inert + send](
     status(mut tx, h, "thinking")
 }
 
-// After model.answer committed: one member row per returned call, in model
+// After recording the answer: one member row per returned call, in model
 // order. Calls beyond the limit, unknown tools and narrowed-away tools are
 // settled at once with a typed outcome and never dispatched.
 fn derive[G: send, App: inert + send](
@@ -843,14 +838,22 @@ fn derive[G: send, App: inert + send](
     take r: Run,
     round: u64,
     answered_ms: u64,
+    coalesce: bool,
 ) -> Result[(), Refused] {
     let mut run = take r
     let model_key = EffectKey(run: id, round: round, kind: MODEL, ordinal: 0u64)
     let Some(e) = kept(store.fetch(tx, h.effects, model_key))? else {
         return Error(Malformed("model effect"))
     }
-    let Settled(Model(answer)) = view e.phase else {
-        return Error(Malformed("model answer"))
+    let answer = match e.phase {
+        Settled(Model(answer)) => clone(answer),
+        ModelAt(at) => {
+            let Some(Assistant(take answer)) = kept(entry_in(tx, h, at))? else {
+                return Error(Malformed("model answer"))
+            }
+            take answer
+        },
+        _ => return Error(Malformed("model answer")),
     }
     if list.len(answer.calls) == 0u64 {
         let warm = match a.keep_warm {
@@ -887,7 +890,10 @@ fn derive[G: send, App: inert + send](
     }
     meter_tools(mut tx, h, order.min(ordinal, a.limits.calls))?
     run.phase = AwaitingRound(round, ordinal)
-    kept(store.put(mut tx, h.runs, id, run))?
+    kept(store.put(mut tx, h.runs, id, clone(run)))?
+    if coalesce {
+        return step_round(mut tx, h, a, w, mut s, id, take run, round, ordinal)
+    }
     status(mut tx, h, "calling tools")?
     let _ = arm_kick(mut tx, h, w)?
     Ok(())
@@ -1050,8 +1056,7 @@ fn step_round[G: send, App: inert + send](
         }
         let pending = match e.phase {
             Pending => true,
-            Settled(_) => false,
-            Doubted => false,
+            Settled(_) | ModelAt(_) | SummaryAt(_, _, _) | ToolAt(_) | Doubted => false,
             Held => {
                 open = true;
                 false
@@ -1237,19 +1242,23 @@ fn present[G: send, App: inert + send](
         let Some(take e) = kept(store.fetch(tx, h.effects, key))? else {
             return Error(Malformed("member"))
         }
-        let Effect(call: take call, phase: take phase, ..) = take e
-        let Some(take c) = take call else {
+        let mut member = take e
+        let Some(c) = view member.call else {
             return Error(Malformed("member call"))
         }
-        let outcome = match take phase {
-            Settled(Tool(take o)) => take o,
+        let outcome = match member.phase {
+            Settled(Tool(o)) => clone(o),
             _ => InDoubt
         }
         if let Returned(_) = outcome {
             progressed = true
         }
         let shown = presented(a, c, outcome)
-        let _ = append(mut tx, h, a, mut s, ToolResult(clone(c.id), take outcome, take shown))?
+        let at = append(mut tx, h, a, mut s, ToolResult(clone(c.id), take outcome, take shown))?
+        if let Settled(Tool(_)) = member.phase {
+            member.phase = ToolAt(at)
+            kept(store.put(mut tx, h.effects, key, member))?
+        }
     }
     kept(store.put(mut tx, h.session, 0u64, s))?
     run.round = round + 1u64

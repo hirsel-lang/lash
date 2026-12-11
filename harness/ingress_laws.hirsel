@@ -58,7 +58,7 @@ fn asked_at(mut db: store.Db, run: u64, round: u64) -> lash.Request waits {
     let key = lash.EffectKey(run: run, round: round, kind: lash.MODEL, ordinal: 0u64)
     let Some(
         e,
-    ) = result.unwrap(store.get(result.unwrap(store.reader(db)), snap, h.effects, key)) else {
+    ) = result.unwrap(lash.read_effect(result.unwrap(store.reader(db)), snap, h, key)) else {
         fail("asked_at: no model effect")
     }
     result.unwrap(lash.request(result.unwrap(store.reader(db)), snap, h, key, e))
@@ -419,7 +419,7 @@ fn chat_log(dir: Dir, clock: Clock, random: Random, tasks: Tasks) -> List[lash.E
     let s = option.unwrap(result.unwrap(store.get(reader, snap, h.session, 0u64)))
     let mut entries: List[lash.Entry] = list.new()
     for pos in 0u64 .. s.next_pos {
-        let entry = option.unwrap(result.unwrap(store.get(reader, snap, h.entries, pos)))
+        let entry = option.unwrap(result.unwrap(lash.read_entry(reader, snap, h, pos)))
         if let System(_) = entry {} else {
             list.push(mut entries, take entry)
         }

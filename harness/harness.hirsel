@@ -275,6 +275,9 @@ pub type EffectPhase: codec + send =
     | Dispatched(u64)
     | Settled(Receipt)
     | Doubted
+    | ModelAt(u64)
+    | SummaryAt(u64, Usage, String)
+    | ToolAt(u64)
 
 pub type Effect: codec + send {
     cutoff: Cutoff,
@@ -321,15 +324,28 @@ pub type CallEvent: codec + send {
     args: String,
 }
 
+// The public transcript owns display text. Entry details hold the parts
+// needed to replay the actual provider messages and recover tool outcomes.
+pub type EntryDetail: codec + send =
+    DisplayLine
+    | AssistantCalls(List[Call])
+    | ResultDetail(Option[Outcome], ResultText)
+
+pub type ResultText: codec + send = ViewText | OutcomeText | Written(Presented)
+
 pub type Handles: shareable + send {
     session: store.Table[u64, Session],
     entries: store.Table[u64, Entry],
+    entry_details: store.Table[u64, EntryDetail],
+    history_entries: store.Table[u64, Entry],
+    history_details: store.Table[u64, EntryDetail],
     inbox: store.Table[InboxKey, Received],
     ingress: store.Table[u64, Lodged],
     frames: store.Table[u64, Frame],
     context_size: store.Table[u64, ContextEstimate],
     runs: store.Table[u64, Run],
     effects: store.Table[EffectKey, Effect],
+    history_effects: store.Table[EffectKey, Effect],
     effect_deadlines: store.Table[EffectKey, EffectDeadline],
     waits: store.Table[WaitKey, Wait],
     wakes: runner.park.Tables[Wake],
@@ -480,6 +496,7 @@ pub fn declare_tables(mut d: store.Declare) -> Result[Handles, store.Error] {
     let mcp_catalog = mcp_tools.declare_catalog(mut d)?
     let c_session: std.codec.Codec[Session] = std.codec.of()
     let c_entry: std.codec.Codec[Entry] = std.codec.of()
+    let c_detail: std.codec.Codec[EntryDetail] = std.codec.of()
     let c_received: std.codec.Codec[Received] = std.codec.of()
     let c_lodged: std.codec.Codec[Lodged] = std.codec.of()
     let c_frame: std.codec.Codec[Frame] = std.codec.of()
@@ -491,6 +508,24 @@ pub fn declare_tables(mut d: store.Declare) -> Result[Handles, store.Error] {
     Ok(Handles(
         session: declare_table(mut d, session_name(), std.codec.key_u64(), c_session)?,
         entries: declare_table(mut d, entries_name(), std.codec.key_u64(), c_entry)?,
+        entry_details: declare_table(
+            mut d,
+            "harness.entry_details",
+            std.codec.key_u64(),
+            c_detail,
+        )?,
+        history_entries: declare_table(
+            mut d,
+            "harness.history_entries",
+            std.codec.key_u64(),
+            c_entry,
+        )?,
+        history_details: declare_table(
+            mut d,
+            "harness.history_details",
+            std.codec.key_u64(),
+            c_detail,
+        )?,
         inbox: declare_table(mut d, inbox_name(), inbox_key(), c_received)?,
         ingress: declare_table(mut d, ingress_name(), std.codec.key_u64(), c_lodged)?,
         frames: declare_table(mut d, "harness.frames", std.codec.key_u64(), c_frame)?,
@@ -502,6 +537,7 @@ pub fn declare_tables(mut d: store.Declare) -> Result[Handles, store.Error] {
         )?,
         runs: declare_table(mut d, runs_name(), std.codec.key_u64(), c_run)?,
         effects: declare_table(mut d, effects_name(), effect_key(), c_effect)?,
+        history_effects: declare_table(mut d, "harness.history_effects", effect_key(), c_effect)?,
         effect_deadlines: declare_table(
             mut d,
             "harness.effect_deadlines",
@@ -903,7 +939,7 @@ pub fn export(
     let mut log: List[Entry] = list.with_capacity(upto)
     let mut open: List[String] = list.new()
     for p in 0u64 .. upto {
-        let Some(take e) = kept(store.get(read_handle, snap, h.entries, p))? else {
+        let Some(take e) = kept(read_entry(read_handle, snap, h, p))? else {
             return Error(Malformed("entry"))
         }
         match e {
@@ -995,6 +1031,7 @@ pub fn adopt(mut tx: store.Tx, h: Handles, take p: Prefix) -> Result[(), Refused
     for e in log {
         let _ = put_entry(mut tx, h, mut s, e)?
     }
+    archive_entries(mut tx, h, 0u64, frame)?
     for cut in cuts {
         kept(store.put(mut tx, h.fork_cuts, cut, cut))?
     }

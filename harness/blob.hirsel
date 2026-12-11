@@ -190,7 +190,7 @@ fn remote_effect[G: send, App: inert + send](
     let Some(pos) = e.cutoff.tools_pos else {
         return Gone
     }
-    let Ok(pinned) = store.get(read_handle, snap, h.entries, pos) else {
+    let Ok(pinned) = read_entry(read_handle, snap, h, pos) else {
         return InDoubt
     }
     let Ok(found) = store.get(read_handle, snap, h.mcp_catalog, c.name) else {

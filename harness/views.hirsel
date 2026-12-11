@@ -43,7 +43,7 @@ fn shown_tool_name(tx: store.Tx, h: Handles, at: u64, id: String) -> Result[Stri
     let mut at = at
     while at > 0u64 {
         at -= 1u64
-        match kept(store.fetch(tx, h.entries, at))? {
+        match kept(entry_in(tx, h, at))? {
             Some(Assistant(a)) => {
                 for call in a.calls {
                     if call.id == id {

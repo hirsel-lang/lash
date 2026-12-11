@@ -5,10 +5,25 @@ pub type Settle: codec + send {
 
 pub type Filed: codec + send = Recorded | Ignored
 
-// settle(E, receipt): first writer wins. A model answer commits as its entry
-// and schedules derivation; a tool receipt settles its member and advances.
-// None records the effect as in doubt. The app's settle entry is a fenced
-// attempt entry whose body calls this; a refusal rolls the transaction back.
+// Approval and Inside/Cell tools can involve a place's advance entry.
+fn derive_on_settle[G: send, App: inert + send](a: Agent[G, App], answer: Answer) -> bool {
+    for call in answer.calls {
+        if list.len(a.gates) > 0u64 {
+            return false
+        }
+        if let Some(tool) = tool_of(a, call.name) {
+            match tool.run {
+                Inside(_) | Cell => return false,
+                _ => (),
+            }
+        }
+    }
+    true
+}
+
+// First writer wins. A model receipt records the canonical answer and a tool
+// receipt settles its member. The fenced attempt also advances the run when
+// it can. None records the effect as in doubt.
 pub fn settle[G: send, App: inert + send](
     mut tx: store.Tx,
     h: Handles,
@@ -106,8 +121,15 @@ fn settle_in[G: send, App: inert + send](
                     )?
                 }
                 let automatic = e.cutoff.policy == AUTO_COMPACT
-                e.phase = Settled(Model(take answer))
-                kept(store.put(mut tx, h.effects, key, e))?
+                if opened {
+                    let Answer(usage: take usage, stop: take stop, ..) = take answer
+                    e.phase = SummaryAt(session.frame, take usage, take stop)
+                    kept(store.put(mut tx, h.history_effects, key, e))?
+                    let _ = kept(store.delete(mut tx, h.effects, key))?
+                } else {
+                    e.phase = Settled(Model(take answer))
+                    kept(store.put(mut tx, h.effects, key, e))?
+                }
                 if opened && automatic {
                     prepare_request(mut tx, h, a, w, mut session, key.run, take run, false)?
                     return Ok(Recorded)
@@ -128,14 +150,40 @@ fn settle_in[G: send, App: inert + send](
                 )?
                 return Ok(Recorded)
             }
-            run.phase = AnswerReady(key.round, now(mut tx))
+            let inline = derive_on_settle(a, answer)
+            let answered_ms = now(mut tx)
+            run.phase = AnswerReady(key.round, answered_ms)
             let mut s = session_of(tx, h)?
-            let said: Answer = clone(answer)
-            let _ = append(mut tx, h, a, mut s, Assistant(take said))?
-            kept(store.put(mut tx, h.session, 0u64, s))?
-            kept(store.put(mut tx, h.runs, key.run, run))?
-            e.phase = Settled(Model(take answer))
+            let at = append(mut tx, h, a, mut s, Assistant(take answer))?
+            kept(store.put(mut tx, h.session, 0u64, clone(s)))?
+            kept(store.put(mut tx, h.runs, key.run, clone(run)))?
+            e.phase = ModelAt(at)
             kept(store.put(mut tx, h.effects, key, e))?
+            // The durable answer remains recoverable through AnswerReady if
+            // the next transition refuses. A worker still needs its own begin.
+            if inline {
+                let derived = store.rollback_writes_on_error(
+                    mut tx,
+                    scoped fn(mut next: store.Tx) -> Result[(), Refused] {
+                        let mut session = clone(s)
+                        derive(
+                            mut next,
+                            h,
+                            a,
+                            w,
+                            mut session,
+                            key.run,
+                            clone(run),
+                            key.round,
+                            answered_ms,
+                            true,
+                        )
+                    },
+                )
+                if let Ok(()) = derived {
+                    return Ok(Recorded)
+                }
+            }
             let _ = arm_kick(mut tx, h, w)?
         },
         Some(ModelFailed(take fault)) => settle_model_fault(mut tx, h, w, key, take e, take fault)?,

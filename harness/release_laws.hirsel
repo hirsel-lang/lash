@@ -247,7 +247,7 @@ fn law_release_proposal_settles(
         _ => false
     }
     let shown = match result
-        .unwrap(store.get(result.unwrap(store.reader(db2)), store.snapshot(db2), h.entries, 2u64)) {
+        .unwrap(lash.read_entry(result.unwrap(store.reader(db2)), store.snapshot(db2), h, 2u64)) {
         Some(ToolResult(c, Failed(why), _)) => c == "c1" && why == reason,
         _ => false,
     }

@@ -193,7 +193,7 @@ fn effect_returned(dir: Dir, clock: Clock, random: Random, tasks: Tasks) -> bool
     let snap = store.snapshot(db)
     let rd = result.unwrap(store.reader(db))
     let key = lash.EffectKey(run: 0u64, round: 0u64, kind: lash.MODEL, ordinal: 0u64)
-    let returned = match store.get(rd, snap, h.effects, key) {
+    let returned = match lash.read_effect(rd, snap, h, key) {
         Ok(Some(e)) => match e.trigger {
             Some(id) => match runner.triggers.outcome(rd, snap, h.triggers, id) {
                 Ok(Some(Returned(_))) => true,
@@ -868,7 +868,7 @@ fn cut_spend(dir: Dir, clock: Clock, random: Random, tasks: Tasks, mode: Preview
     let snap = store.snapshot(db)
     let run = option.unwrap(result.unwrap(store.get(rd, snap, h.runs, 0u64)))
     let tool = lash.EffectKey(run: 0u64, round: 0u64, kind: lash.TOOL, ordinal: 0u64)
-    let absent = match result.unwrap(store.get(rd, snap, h.effects, tool)) {
+    let absent = match result.unwrap(lash.read_effect(rd, snap, h, tool)) {
         None => true,
         Some(_) => false,
     }

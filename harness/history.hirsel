@@ -1,0 +1,222 @@
+fn store_entry(mut tx: store.Tx, h: Handles, at: u64, e: Entry) -> Result[(), Refused] {
+    let Some(take shown) = line(tx, h, at, e)? else {
+        return kept(store.put(mut tx, h.entries, at, clone(e)))
+    }
+    let detail = match e {
+        User(_) | Inform(_) => DisplayLine,
+        Assistant(a) => AssistantCalls(clone(a.calls)),
+        ToolResult(_, o, p) => {
+            let ToolEvent(_, _, text, _) = view shown else {
+                return Error(Malformed("tool view"))
+            }
+            let raw: Option[Outcome] = match o {
+                Returned(Inline(raw_bytes)) => if raw_bytes == string.as_bytes(text) {
+                    None
+                } else {
+                    Some(clone(o))
+                },
+                _ => Some(clone(o)),
+            }
+            let rendered = if p.text == text {
+                ViewText
+            } else {
+                match o {
+                    Returned(
+                        Inline(raw_bytes),
+                    ) => if !p.error && string.as_bytes(p.text) == raw_bytes {
+                        OutcomeText
+                    } else {
+                        Written(clone(p))
+                    },
+                    _ => Written(clone(p)),
+                }
+            }
+            ResultDetail(take raw, take rendered)
+        },
+        _ => return Error(Malformed("entry view")),
+    }
+    kept(store.put(mut tx, h.views, at + 1u64, shown))?
+    kept(store.put(mut tx, h.entry_details, at, detail))
+}
+
+fn entry_from_view(take detail: EntryDetail, take shown: View) -> Result[Entry, store.Error] {
+    match (take detail, take shown) {
+        (DisplayLine, Line("user", take text)) => Ok(User(take text)),
+        (DisplayLine, Line("info", take text)) => Ok(Inform(take text)),
+        (
+            AssistantCalls(take calls),
+            SettledAssistantEvent(take text, _, take usage, take stop),
+        ) => Ok(Assistant(Answer(
+            text: take text,
+            calls: take calls,
+            stop: take stop,
+            usage: take usage,
+        ))),
+        (ResultDetail(take raw, take rendered), ToolEvent(take id, _, take text, error)) => {
+            let outcome = match take raw {
+                Some(take o) => take o,
+                None => Returned(Inline(clone(string.as_bytes(text)))),
+            }
+            let presented = match take rendered {
+                ViewText => Presented(text: take text, error: error),
+                Written(take p) => take p,
+                OutcomeText => match outcome {
+                    Returned(Inline(raw_bytes)) => match string.from_utf8(clone(raw_bytes)) {
+                        Ok(take text) => Presented(text: take text, error: false),
+                        Error(_) => return Error(Missing("tool presentation")),
+                    },
+                    _ => return Error(Missing("tool presentation")),
+                },
+            }
+            Ok(ToolResult(take id, take outcome, take presented))
+        },
+        _ => Error(Missing("entry view")),
+    }
+}
+
+pub fn entry_in(tx: store.Tx, h: Handles, at: u64) -> Result[Option[Entry], store.Error] {
+    if let Some(take row) = store.fetch(tx, h.entry_details, at)? {
+        let Some(take shown) = store.fetch(tx, h.views, at + 1u64)? else {
+            return Error(Missing("entry view"))
+        }
+        return Ok(Some(entry_from_view(take row, take shown)?))
+    }
+    if let Some(take e) = store.fetch(tx, h.entries, at)? {
+        return Ok(Some(take e))
+    }
+    if let Some(take row) = store.fetch(tx, h.history_details, at)? {
+        let Some(take shown) = store.fetch(tx, h.views, at + 1u64)? else {
+            return Error(Missing("entry view"))
+        }
+        return Ok(Some(entry_from_view(take row, take shown)?))
+    }
+    store.fetch(tx, h.history_entries, at)
+}
+
+pub fn read_entry(
+    reader: store.Reader,
+    snap: store.Snapshot,
+    h: Handles,
+    at: u64,
+) -> Result[Option[Entry], store.Error] waits {
+    let detail = match store.get(reader, snap, h.entry_details, at)? {
+        Some(take row) => Some(take row),
+        None => {
+            if let Some(take e) = store.get(reader, snap, h.entries, at)? {
+                return Ok(Some(take e))
+            }
+            store.get(reader, snap, h.history_details, at)?
+        },
+    }
+    if let Some(take detail) = take detail {
+        let Some(take shown) = store.get(reader, snap, h.views, at + 1u64)? else {
+            return Error(Missing("entry view"))
+        }
+        return Ok(Some(entry_from_view(take detail, take shown)?))
+    }
+    store.get(reader, snap, h.history_entries, at)
+}
+
+fn archive_prefix[V](
+    mut tx: store.Tx,
+    active: store.Table[u64, V],
+    history: store.Table[u64, V],
+    from: u64,
+    base: u64,
+) -> Result[(), Refused] {
+    let mut keys: List[u64] = list.new()
+    {
+        let mut rows = store.range(tx, active, Included(from), Excluded(base)) ?=> |_| Storage
+        while let Some((at, _)) = kept(store.next_in(tx, mut rows))? {
+            list.push(mut keys, at)
+        }
+    }
+    for at in keys {
+        let Some(take value) = kept(store.fetch(tx, active, at))? else {
+            return Error(Storage)
+        }
+        kept(store.put(mut tx, history, at, take value))?
+        let _ = kept(store.delete(mut tx, active, at))?
+    }
+    Ok(())
+}
+
+fn archive_entries(mut tx: store.Tx, h: Handles, from: u64, base: u64) -> Result[(), Refused] {
+    archive_prefix(mut tx, h.entries, h.history_entries, from, base)?
+    archive_prefix(mut tx, h.entry_details, h.history_details, from, base)
+}
+
+fn archive_effects(mut tx: store.Tx, h: Handles, from: u64, base: u64) -> Result[(), Refused] {
+    let mut keys: List[EffectKey] = list.new()
+    {
+        let mut rows = store.range(tx, h.effects, Unbounded, Unbounded) ?=> |_| Storage
+        while let Some((key, e)) = kept(store.next_in(tx, mut rows))? {
+            if e.cutoff.tail_pos >= from && e.cutoff.tail_pos < base {
+                match e.phase {
+                    Settled(_) | ModelAt(_) | SummaryAt(_, _, _) | ToolAt(_) | Doubted => {
+                        list.push(mut keys, key)
+                    },
+                    _ => (),
+                }
+            }
+        }
+    }
+    for key in keys {
+        let Some(take e) = kept(store.fetch(tx, h.effects, key))? else {
+            return Error(Storage)
+        }
+        kept(store.put(mut tx, h.history_effects, key, take e))?
+        let _ = kept(store.delete(mut tx, h.effects, key))?
+    }
+    Ok(())
+}
+
+fn effect_in(tx: store.Tx, h: Handles, key: EffectKey) -> Result[Option[Effect], store.Error] {
+    if let Some(take e) = store.fetch(tx, h.effects, key)? {
+        return Ok(Some(take e))
+    }
+    store.fetch(tx, h.history_effects, key)
+}
+
+pub fn read_effect(
+    reader: store.Reader,
+    snap: store.Snapshot,
+    h: Handles,
+    key: EffectKey,
+) -> Result[Option[Effect], store.Error] waits {
+    let row = match store.get(reader, snap, h.effects, key)? {
+        Some(take e) => Some(take e),
+        None => store.get(reader, snap, h.history_effects, key)?,
+    }
+    let Some(take saved) = take row else {
+        return Ok(None)
+    }
+    let mut e = take saved
+    e.phase = match e.phase {
+        ModelAt(at) => {
+            let Some(Assistant(take answer)) = read_entry(reader, snap, h, at)? else {
+                return Error(Missing("model answer"))
+            }
+            Settled(Model(take answer))
+        },
+        SummaryAt(base, usage, stop) => {
+            let Some(frame) = store.get(reader, snap, h.frames, base)? else {
+                return Error(Missing("summary frame"))
+            }
+            Settled(Model(Answer(
+                text: clone(frame.seed),
+                calls: list.new(),
+                usage: clone(usage),
+                stop: clone(stop),
+            )))
+        },
+        ToolAt(at) => {
+            let Some(ToolResult(_, take outcome, _)) = read_entry(reader, snap, h, at)? else {
+                return Error(Missing("tool result"))
+            }
+            Settled(Tool(take outcome))
+        },
+        phase => clone(phase),
+    }
+    Ok(Some(take e))
+}

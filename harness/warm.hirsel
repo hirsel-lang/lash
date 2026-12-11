@@ -75,7 +75,7 @@ fn warm_wake[G: send, App: inert + send](
         s.warm_left = 0u64
         return kept(store.put(mut tx, h.session, 0u64, s))
     }
-    let Some(previous) = kept(store.fetch(tx, h.effects, model))? else {
+    let Some(previous) = kept(effect_in(tx, h, model))? else {
         return Error(Malformed("last model effect"))
     }
     let key = EffectKey(run: model.run, round: model.round, kind: WARM, ordinal: s.warm_left)

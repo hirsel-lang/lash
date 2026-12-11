@@ -139,7 +139,7 @@ fn tally(read_handle: store.Reader, snap: store.Snapshot, h: lash.Handles, n: u6
     let bump_bytes = string.into_bytes("1")
     let resume_bytes = string.into_bytes("woke")
     for pos in 0u64 .. n {
-        match result.unwrap(store.get(read_handle, snap, h.entries, pos)) {
+        match result.unwrap(lash.read_entry(read_handle, snap, h, pos)) {
             Some(User(_)) => {
                 t.users += 1u64
                 if pos != 0u64 {
@@ -208,7 +208,7 @@ fn approval_rows(
     let wait = result.unwrap(store.get(read_handle, snap, h.waits, wait_zero()))
     let reaction = result.unwrap(store.get(read_handle, snap, h.views, 1000u64))
     let runs = result.unwrap(store.get(read_handle, snap, h.views, 4000u64))
-    let patch = result.unwrap(store.get(read_handle, snap, h.entries, 5u64))
+    let patch = result.unwrap(lash.read_entry(read_handle, snap, h, 5u64))
     if answers == 0u64 {
         return match (take wait, take reaction, take runs, take patch) {
             (None, None, None, None) => true,
@@ -228,7 +228,7 @@ fn approval_rows(
         _ => false
     }
     let parked_key = lash.EffectKey(run: 0u64, round: 0u64, kind: lash.TOOL, ordinal: 1u64)
-    let armed_deadline = match result.unwrap(store.get(read_handle, snap, h.effects, parked_key)) {
+    let armed_deadline = match result.unwrap(lash.read_effect(read_handle, snap, h, parked_key)) {
         Some(e) => e.deadline > 0u64,
         None => false,
     }
@@ -385,8 +385,8 @@ fn matrix_case(
     let duplicated = if scenario == DuplicateModel {
         let request_key = lash.EffectKey(run: 0u64, round: 0u64, kind: lash.MODEL, ordinal: 0u64)
         let reader = result.unwrap(store.reader(db))
-        let effect = option.unwrap(result.unwrap(store.get(reader, snap, h.effects, request_key)))
-        let reply = result.unwrap(store.get(reader, snap, h.entries, 2u64))
+        let effect = option.unwrap(result.unwrap(lash.read_effect(reader, snap, h, request_key)))
+        let reply = result.unwrap(lash.read_entry(reader, snap, h, 2u64))
         let requests = peer_requests(services)
         let mut coherent = true
         for request in requests {
@@ -846,7 +846,7 @@ fn race_case(
     let mut outcome: Option[lash.Outcome] = None
     let mut said = string.new()
     for pos in 0u64 .. session.next_pos {
-        match result.unwrap(store.get(result.unwrap(store.reader(db)), snap, h.entries, pos)) {
+        match result.unwrap(lash.read_entry(result.unwrap(store.reader(db)), snap, h, pos)) {
             Some(ToolResult(_, o, _)) => {
                 outcome = Some(clone(o))
             },
