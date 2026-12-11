@@ -89,6 +89,60 @@ fn lodge[G: send, App: inert + send](
     cancel_warm(mut tx, h, mut s)?
     let seq = s.next_seq
     s.next_seq = seq + 1u64
+    // Fast path for an idle session with an empty ingress queue: place or apply
+    // directly without staging and immediately deleting a transient ingress row.
+    if s.active_run == None && queue_empty(tx, h)? {
+        match take item {
+            Command(Narrow(take n)) => {
+                s.tools_narrow = take n
+                kept(store.put(
+                    mut tx,
+                    h.inbox,
+                    key,
+                    Received(digest: take d, disposition: Applied),
+                ))?
+                kept(store.put(mut tx, h.session, 0u64, s))?
+                return Ok(Applied)
+            },
+            Command(Compact(cut)) => {
+                let id = s.next_run
+                let caller = clone(key.caller)
+                kept(store.put(
+                    mut tx,
+                    h.inbox,
+                    key,
+                    Received(digest: take d, disposition: Placed(id)),
+                ))?
+                summarize(mut tx, h, a, w, mut s, caller, cut)?
+                return Ok(Placed(id))
+            },
+            Input(_, take text) => {
+                let id = s.next_run
+                let caller = clone(key.caller)
+                kept(store.put(
+                    mut tx,
+                    h.inbox,
+                    key,
+                    Received(digest: take d, disposition: Placed(id)),
+                ))?
+                start_input_run(mut tx, h, a, w, mut s, caller, take text, None)?
+                return Ok(Placed(id))
+            },
+            NoTools(take text) => {
+                let id = s.next_run
+                let caller = clone(key.caller)
+                let restore = Some(replace(mut s.tools_narrow, Only(list.new())))
+                kept(store.put(
+                    mut tx,
+                    h.inbox,
+                    key,
+                    Received(digest: take d, disposition: Placed(id)),
+                ))?
+                start_input_run(mut tx, h, a, w, mut s, caller, take text, take restore)?
+                return Ok(Placed(id))
+            },
+        }
+    }
     kept(store.put(mut tx, h.session, 0u64, s))?
     kept(store.put(
         mut tx,
@@ -102,6 +156,36 @@ fn lodge[G: send, App: inert + send](
         Some(r) => Ok(clone(r.disposition)),
         None => Error(Malformed("inbox")),
     }
+}
+
+fn start_input_run[G: send, App: inert + send](
+    mut tx: store.Tx,
+    h: Handles,
+    a: Agent[G, App],
+    w: Wiring,
+    mut s: Session,
+    caller: store.Caller,
+    take text: String,
+    take restore_narrow: Option[Narrow],
+) -> Result[(), Refused] {
+    let _ = append(mut tx, h, a, mut s, User(take text))?
+    let id = s.next_run
+    s.next_run = id + 1u64
+    s.active_run = Some(id)
+    meter_start(mut tx, h)?
+    let run = Run(
+        caller: clone(caller),
+        phase: Preparing,
+        round: 0u64,
+        rounds_left: a.limits.rounds,
+        stalled: 0u64,
+        restore_narrow: take restore_narrow,
+        spend: Spend(known: 0u64, reserved: 0u64, unresolved: 0u64),
+    )
+    if a.pressure != None || list.len(a.sections) > 0u64 || a.prompt_view != None {
+        kept(store.put(mut tx, h.session, 0u64, clone(s)))?
+    }
+    prepare_with(mut tx, h, a, w, mut s, id, take run, true)
 }
 
 fn queue_empty(tx: store.Tx, h: Handles) -> Result[bool, Refused] {
@@ -177,24 +261,18 @@ fn boundary[G: send, App: inert + send](
         }
         {
             let _ = kept(store.delete(mut tx, h.ingress, seq))?
-            let _ = append(mut tx, h, a, mut s, User(take text))?
             let id = s.next_run
-            s.next_run = id + 1u64
-            s.active_run = Some(id)
             disposed(mut tx, h, row.key, Placed(id))?
-            meter_start(mut tx, h)?
-            let run = Run(
-                caller: clone(row.key.caller),
-                phase: Preparing,
-                round: 0u64,
-                rounds_left: a.limits.rounds,
-                stalled: 0u64,
-                restore_narrow: take restore_narrow,
-                spend: Spend(known: 0u64, reserved: 0u64, unresolved: 0u64),
+            return start_input_run(
+                mut tx,
+                h,
+                a,
+                w,
+                mut s,
+                clone(row.key.caller),
+                take text,
+                take restore_narrow,
             )
-            kept(store.put(mut tx, h.runs, id, clone(run)))?
-            kept(store.put(mut tx, h.session, 0u64, clone(s)))?
-            return prepare(mut tx, h, a, w, mut s, id, clone(run))
         }
     }
     kept(store.put(mut tx, h.session, 0u64, s))

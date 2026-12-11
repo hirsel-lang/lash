@@ -35,10 +35,11 @@ fn cancel_warm(mut tx: store.Tx, h: Handles, mut s: Session) -> Result[(), Refus
     match s.warm {
         Some(Waiting(_, id, _)) => cancel_wake(mut tx, h, id)?,
         Some(Warming(key)) => {
-            if let Some(e) = kept(store.fetch(tx, h.effects, key))? {
+            if let Some(e) = kept(fetch_effect(tx, h, key))? {
                 disarm_deadline(mut tx, h, key, e.phase)?
                 cancel_trigger(mut tx, h, e.trigger)?
                 let _ = kept(store.delete(mut tx, h.effects, key))?
+                kept(delete_effect_state(mut tx, h, key))?
             }
         },
         None => (),
@@ -106,6 +107,7 @@ fn settle_warm[G: send, App: inert + send](
     receipt: Option[Receipt],
 ) -> Result[(), Refused] {
     let _ = kept(store.delete(mut tx, h.effects, key))?
+    kept(delete_effect_state(mut tx, h, key))?
     let mut s = session_of(tx, h)?
     s.warm = None
     if let Some(Model(answer)) = receipt {
@@ -134,7 +136,7 @@ fn expire_warm(
     if !same_effect(current, key) {
         return Ok(())
     }
-    let Some(e) = kept(store.fetch(tx, h.effects, key))? else {
+    let Some(e) = kept(fetch_effect(tx, h, key))? else {
         return Ok(())
     }
     if now(mut tx) < e.deadline {

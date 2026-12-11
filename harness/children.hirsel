@@ -165,7 +165,7 @@ pub fn park_children(
     if let Some(_) = kept(store.fetch(tx, tables.roots, parent))? {
         return Error(Conflict)
     }
-    let Some(member) = kept(store.fetch(tx, h.effects, parent))? else {
+    let Some(member) = kept(fetch_effect(tx, h, parent))? else {
         return Error(NotAllowed)
     }
     if let Pending = member.phase {
@@ -216,7 +216,7 @@ fn parent_reachable(
     }
     let mut key = parent
     loop {
-        let Some(take member) = kept(store.fetch(tx, h.effects, key))? else {
+        let Some(take member) = kept(fetch_effect(tx, h, key))? else {
             return Error(NotAllowed)
         }
         if parked_id(member.phase) == None {
@@ -233,7 +233,7 @@ fn parent_reachable(
             break
         }
     }
-    let Some(take member) = kept(store.fetch(tx, h.effects, parent))? else {
+    let Some(take member) = kept(fetch_effect(tx, h, parent))? else {
         return Error(NotAllowed)
     }
     Ok(take member)
@@ -259,7 +259,7 @@ fn authorize_child_dispatch[G: send, App: inert + send](
                 return Ok(true)
             }
             let parent = parent_reachable(tx, env.0, owner.parent, None)?
-            let Some(member) = kept(store.fetch(tx, env.0.effects, env.2))? else {
+            let Some(member) = kept(fetch_effect(tx, env.0, env.2))? else {
                 return Ok(false)
             }
             check_child_policy(tx, env.0, env.1, env.2, parent, member, owner, false)

@@ -20,13 +20,13 @@ fn cancel_wake(mut tx: store.Tx, h: Handles, id: runner.park.ParkId) -> Result[(
     Ok(())
 }
 
-fn arm_deadline(
+fn arm_timed_wake(
     mut tx: store.Tx,
     h: Handles,
     w: Wiring,
-    key: EffectKey,
+    wake: Wake,
     at: u64,
-) -> Result[runner.park.ParkId, Refused] {
+) -> Result[(runner.park.ParkId, runner.triggers.Id), Refused] {
     // Runner allocates the first free trigger ID in this transaction's version.
     // Park arms exactly one trigger. Keep that ID as well as the park's ID so
     // settlement can consume the pending trigger and its due index immediately.
@@ -41,15 +41,73 @@ fn arm_deadline(
     while let Some(_) = kept(runner.triggers.fetch_pending(tx, h.triggers, id))? {
         id.index = int.checked_add(id.index, 1u64) ?=> |_| Storage
     }
-    let park = arm_wake(mut tx, h, w, EffectDue(key), at)?
+    let park = arm_wake(mut tx, h, w, wake, at)?
     let Some(pending) = kept(runner.triggers.fetch_pending(tx, h.triggers, id))? else {
         return Error(Storage)
     }
     if runner.triggers.pending_due(pending) != At(at) || runner.triggers.is_granted(pending) {
         return Error(Storage)
     }
+    Ok((park, id))
+}
+
+fn cancel_timed_wake(
+    mut tx: store.Tx,
+    h: Handles,
+    park: runner.park.ParkId,
+    trigger: runner.triggers.Id,
+) -> Result[(), Refused] {
+    // If the wake itself called us, take_wake has already claimed the park.
+    // Runner will settle its trigger when this transaction returns.
+    if runner.park.cancel(mut tx, h.wakes, park) ?=> |_| Storage {
+        if let Some(pending) = kept(runner.triggers.fetch_pending(tx, h.triggers, trigger))? {
+            runner.triggers.finish_transact(mut tx, h.triggers, pending, Cancelled) ?=> |_| Storage
+        }
+    }
+    Ok(())
+}
+
+fn arm_deadline(
+    mut tx: store.Tx,
+    h: Handles,
+    w: Wiring,
+    key: EffectKey,
+    at: u64,
+) -> Result[runner.park.ParkId, Refused] {
+    let (park, id) = arm_timed_wake(mut tx, h, w, EffectDue(key), at)?
     kept(store.put(mut tx, h.effect_deadlines, key, EffectDeadline(park: park, trigger: id)))?
     Ok(park)
+}
+
+fn ensure_run_deadline(
+    mut tx: store.Tx,
+    h: Handles,
+    w: Wiring,
+    run_id: u64,
+    key: EffectKey,
+    due: u64,
+) -> Result[(), Refused] {
+    if let Some(existing) = kept(store.fetch(tx, h.run_deadlines, run_id))? {
+        if existing.due <= due {
+            return Ok(())
+        }
+        cancel_timed_wake(mut tx, h, existing.park, existing.trigger)?
+    }
+    let (park, trigger) = arm_timed_wake(mut tx, h, w, EffectDue(key), due)?
+    kept(store.put(
+        mut tx,
+        h.run_deadlines,
+        run_id,
+        RunDeadline(due: due, park: park, trigger: trigger),
+    ))
+}
+
+fn disarm_run_deadline(mut tx: store.Tx, h: Handles, run_id: u64) -> Result[(), Refused] {
+    if let Some(deadline) = kept(store.fetch(tx, h.run_deadlines, run_id))? {
+        let _ = kept(store.delete(mut tx, h.run_deadlines, run_id))?
+        cancel_timed_wake(mut tx, h, deadline.park, deadline.trigger)?
+    }
+    Ok(())
 }
 
 fn disarm_deadline(
@@ -60,16 +118,7 @@ fn disarm_deadline(
 ) -> Result[(), Refused] {
     if let Some(deadline) = kept(store.fetch(tx, h.effect_deadlines, key))? {
         let _ = kept(store.delete(mut tx, h.effect_deadlines, key))?
-        // If the wake itself called us, take_wake has already claimed the park.
-        // Runner will settle its trigger when this transaction returns.
-        if runner.park.cancel(mut tx, h.wakes, deadline.park) ?=> |_| Storage {
-            if let Some(
-                pending,
-            ) = kept(runner.triggers.fetch_pending(tx, h.triggers, deadline.trigger))? {
-                runner.triggers.finish_transact(mut tx, h.triggers, pending, Cancelled)
-                    ?=> |_| Storage
-            }
-        }
+        cancel_timed_wake(mut tx, h, deadline.park, deadline.trigger)?
     } else if let Parked(id) = phase {
         cancel_wake(mut tx, h, id)?
     }

@@ -251,7 +251,10 @@ fn visible_window(tx: store.Tx, h: Handles, w: Window) -> Result[runner.Answer[(
         Transcript => runner.table_answer("window", t, Unbounded, Unbounded),
         Tail(n) => {
             let next = match store.fetch(tx, h.session, 0u64) {
-                Ok(Some(s)) => s.next_pos + 1u64,
+                Ok(Some(s)) => match effective_next_pos(tx, h, s) {
+                    Ok(p) => p + 1u64,
+                    _ => s.next_pos + 1u64,
+                },
                 _ => 1u64
             }
             runner.table_answer("window", t, Included(page_from(next, n)), Unbounded)

@@ -175,7 +175,7 @@ fn plan[G: send, App: inert + send](
     h: Handles,
     a: Agent[G, App],
     mut s: Session,
-) -> Result[(), Refused] {
+) -> Result[bool, Refused] {
     let first = list.len(s.active_tools_hash) == 0u64
     let mut shown: List[SectionHash] = list.new()
     let mut changes: List[Change] = list.new()
@@ -235,7 +235,7 @@ fn plan[G: send, App: inert + send](
     let tools_hash = digest(raw_defs)
     let tools_changed = first || tools_hash != s.active_tools_hash
     if !baseline && list.len(changes) == 0u64 && !tools_changed {
-        return Ok(())
+        return Ok(false)
     }
     let tools: Option[List[ToolDef]] = if tools_changed {
         Some(clone(defs))
@@ -253,7 +253,7 @@ fn plan[G: send, App: inert + send](
     }
     s.active_sections_hashes = take shown
     s.active_tools_hash = take tools_hash
-    Ok(())
+    Ok(true)
 }
 
 // The request for a model effect, built from immutable entries read through

@@ -287,7 +287,10 @@ pub fn effect[G: send, App: inert + send, F](
     let Ok((take read_handle, snap)) = runner.trigger_snapshot(ctx) else {
         return Ok(Lost)
     }
-    let Ok(Some(take e)) = store.get(read_handle, snap, h.effects, key) else {
+    let Ok(Some(take saved)) = store.get(read_handle, snap, h.effects, key) else {
+        return Ok(Lost)
+    }
+    let Ok(take e) = overlay_effect_at(read_handle, snap, h, key, take saved) else {
         return Ok(Lost)
     }
     let receipt: Receipt = if key.kind == TOOL
@@ -385,6 +388,9 @@ fn effect_preview(
     let Ok(Some(s)) = store.get(read_handle, snap, h.session, 0u64) else {
         return None
     }
+    let Ok(next_pos) = effective_next_pos_at(read_handle, snap, h, s) else {
+        return None
+    }
     let Ok(Some(r)) = store.get(read_handle, snap, h.runs, key.run) else {
         return None
     }
@@ -399,7 +405,7 @@ fn effect_preview(
     let key_with_attempt = preview.Key(
         dispatch: runner.triggers.run_id(a),
         run: key.run,
-        entry: s.next_pos,
+        entry: next_pos,
         tool: tool,
         attempt: runner.triggers.number(a),
     )

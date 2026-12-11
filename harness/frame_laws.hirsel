@@ -894,36 +894,60 @@ fn check_window_storage(
     let reader = result.unwrap(store.reader(db))
     let snap = store.snapshot(db)
     let session = option.unwrap(result.unwrap(store.get(reader, snap, h.session, 0u64)))
-    let active = result.unwrap(store.count_at(reader, snap, h.entries, Unbounded, Unbounded))
+    let live_entries = result.unwrap(store.count_at(reader, snap, h.entries, Unbounded, Unbounded))
         + result.unwrap(store.count_at(reader, snap, h.entry_details, Unbounded, Unbounded))
     let archived = result
         .unwrap(store.count_at(reader, snap, h.history_entries, Unbounded, Unbounded))
         + result.unwrap(store.count_at(reader, snap, h.history_details, Unbounded, Unbounded))
+    let live_len = session.next_pos - session.frame
     if session.frame == 0u64
-        || archived != session.frame
-        || active != session.next_pos - session.frame {
+        || archived != 0u64
+        || live_entries < live_len
+        || live_entries >= session.next_pos {
         return Error(
-            "active rows \(active), archived rows \(archived), frame \(session.frame), tail \(session.next_pos)",
+            "live rows \(live_entries), archived rows \(archived), frame \(session.frame), tail \(session.next_pos)",
         )
     }
     let effects = result.unwrap(store.count_at(reader, snap, h.effects, Unbounded, Unbounded))
+    let runs = result.unwrap(store.count_at(reader, snap, h.runs, Unbounded, Unbounded))
     let frames = result.unwrap(store.count_at(reader, snap, h.frames, Unbounded, Unbounded))
     let old_effects = result
         .unwrap(store.count_at(reader, snap, h.history_effects, Unbounded, Unbounded))
-    if effects >= 3u64 * turns || effects + old_effects != 3u64 * turns + frames {
-        return Error("active effects \(effects), archived effects \(old_effects), frames \(frames)")
+    if effects >= 3u64 * turns || old_effects != 0u64 || runs >= turns {
+        return Error(
+            "active effects \(effects), archived effects \(old_effects), runs \(runs), frames \(frames)",
+        )
     }
-    // Turn zero is in cold history. The effect points to the tool entry;
-    // a short exact view owns its bytes and a long outcome owns its full bytes.
-    let tool = lash.EffectKey(run: 0u64, round: 0u64, kind: lash.TOOL, ordinal: 0u64)
+    // Turn zero was compacted and pruned; the final turn lives in the active frame.
+    let last_run = turns - 1u64
+    let tool = lash.EffectKey(run: last_run, round: 0u64, kind: lash.TOOL, ordinal: 0u64)
     let Some(
-        lash.Effect(phase: ToolAt(at), ..),
-    ) = result.unwrap(store.get(reader, snap, h.history_effects, tool)) else {
-        return Error("the archived tool effect has no entry reference")
+        lash.Effect(phase: Settled(Tool(_)), ..),
+    ) = result.unwrap(lash.read_effect(reader, snap, h, tool)) else {
+        return Error("the active tool effect did not resolve")
+    }
+    let mut tool_at: Option[u64] = None
+    let mut answer_at: Option[u64] = None
+    let mut p = session.frame
+    while p < session.next_pos {
+        match result.unwrap(lash.read_entry(reader, snap, h, p)) {
+            Some(ToolResult(_, _, _)) => {
+                tool_at = Some(p)
+            },
+            Some(Assistant(_)) => {
+                answer_at = Some(p)
+            },
+            Some(_) => (),
+            None => return Error("active frame entry \(p) missing"),
+        }
+        p += 1u64
+    }
+    let Some(at) = tool_at else {
+        return Error("no tool result in active frame")
     }
     let Some(
         ResultDetail(raw, text),
-    ) = result.unwrap(store.get(reader, snap, h.history_details, at)) else {
+    ) = result.unwrap(store.get(reader, snap, h.entry_details, at)) else {
         return Error("the tool entry has no canonical outcome or repeats the rendered bytes")
     }
     match (raw, text) {
@@ -942,25 +966,34 @@ fn check_window_storage(
     if list.len(body) != tool_bytes || rendered.error || string.as_bytes(rendered.text) != body {
         return Error("the canonical outcome lost its provider-facing presentation")
     }
+    if let Error(Conflict) = lash.export(reader, snap, h, 1u64) {} else {
+        return Error("the cut inside pruned history was accepted")
+    }
     if let Error(Conflict) = lash.export(reader, snap, h, at) {} else {
-        return Error("the cut inside an archived tool pair was accepted")
+        return Error("the cut inside an active tool pair was accepted")
     }
     let prefix = result.unwrap(lash.export(reader, snap, h, at + 1u64))
-    let Some(ToolResult(_, Returned(Inline(exported)), shown)) = list.get(prefix.entries, at) else {
-        return Error("the exported cold prefix lost its tool result")
+    let Some(Inform(seed)) = list.get(prefix.entries, 0u64) else {
+        return Error("the exported active frame lost its compaction seed")
+    }
+    if seed != "remember port 7" {
+        return Error("the exported active frame had the wrong seed")
+    }
+    let offset = at - session.frame + 1u64
+    let Some(
+        ToolResult(_, Returned(Inline(exported)), shown),
+    ) = list.get(prefix.entries, offset) else {
+        return Error("the exported prefix lost its tool result")
     }
     if exported != body || shown.text != rendered.text || shown.error != rendered.error {
         return Error("the exported prefix changed the canonical tool result")
     }
-    let model = lash.EffectKey(run: 0u64, round: 1u64, kind: lash.MODEL, ordinal: 0u64)
-    let Some(
-        lash.Effect(phase: ModelAt(answer), ..),
-    ) = result.unwrap(store.get(reader, snap, h.history_effects, model)) else {
-        return Error("the archived model effect has no answer reference")
+    let Some(answer) = answer_at else {
+        return Error("no assistant answer in active frame")
     }
     let Some(
         AssistantCalls(calls),
-    ) = result.unwrap(store.get(reader, snap, h.history_details, answer)) else {
+    ) = result.unwrap(store.get(reader, snap, h.entry_details, answer)) else {
         return Error("the assistant entry copied the canonical answer")
     }
     if list.len(calls) != 0u64 {
@@ -971,20 +1004,16 @@ fn check_window_storage(
     ) = result.unwrap(store.get(reader, snap, h.views, answer + 1u64)) else {
         return Error("the canonical assistant text is missing from the transcript")
     }
-    let mut receipts = result
-        .unwrap(store.scan(reader, snap, h.history_effects, Unbounded, Unbounded))
-    let mut summaries = 0u64
-    while let Some((_, e)) = result.unwrap(store.next(reader, mut receipts)) {
-        if let SummaryAt(base, _, _) = e.phase {
-            let frame = option.unwrap(result.unwrap(store.get(reader, snap, h.frames, base)))
-            if frame.seed != "remember port 7" {
-                return Error("the summary receipt resolved to the wrong frame")
-            }
-            summaries += 1u64
+    let mut frame_cursor = result.unwrap(store.scan(reader, snap, h.frames, Unbounded, Unbounded))
+    let mut checked_frames = 0u64
+    while let Some((_, frame)) = result.unwrap(store.next(reader, mut frame_cursor)) {
+        if frame.seed != "remember port 7" {
+            return Error("a compaction frame had the wrong seed")
         }
+        checked_frames += 1u64
     }
-    if summaries != frames {
-        return Error("a summary has no canonical frame reference")
+    if checked_frames != frames {
+        return Error("frame scan count mismatch")
     }
     Ok(())
 }

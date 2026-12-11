@@ -124,41 +124,205 @@ pub fn read_entry(
     store.get(reader, snap, h.history_entries, at)
 }
 
-fn archive_prefix[V](
+const COMPACTED_HISTORY_BYTES: u64 = 32768u64
+
+const INBOX_RETAIN_RUNS: u64 = 64u64
+
+fn apply_progress(mut e: Effect, progress: EffectProgress) {
+    match progress {
+        Dispatched(n, dispatches) => {
+            e.phase = Dispatched(n)
+            e.dispatches = dispatches
+        },
+        ModelSettled(at, dispatches) => {
+            e.phase = ModelAt(at)
+            e.dispatches = dispatches
+        },
+        ToolSettled(at, dispatches) => {
+            e.phase = ToolAt(at)
+            e.dispatches = dispatches
+        },
+    }
+}
+
+fn effect_state_key(key: EffectKey) -> Option[u64] {
+    if key.run < 4294967296u64 && key.round < 65536u64 && key.kind < 16u8 && key.ordinal < 4096u64 {
+        let kind: u64 = int.widen(key.kind)
+        Some((key.run << 32u64) | (key.round << 16u64) | (kind << 12u64) | key.ordinal)
+    } else {
+        None
+    }
+}
+
+fn delete_effect_state(mut tx: store.Tx, h: Handles, key: EffectKey) -> Result[(), store.Error] {
+    if let Some(sk) = effect_state_key(key) {
+        if let Some(_) = store.fetch(tx, h.effect_states, sk)? {
+            let _ = store.delete(mut tx, h.effect_states, sk)?
+        }
+    }
+    Ok(())
+}
+
+fn put_effect_progress(
     mut tx: store.Tx,
-    active: store.Table[u64, V],
-    history: store.Table[u64, V],
+    h: Handles,
+    key: EffectKey,
+    take base: Effect,
+    progress: EffectProgress,
+) -> Result[(), store.Error] {
+    if let Some(sk) = effect_state_key(key) {
+        return store.put(mut tx, h.effect_states, sk, progress)
+    }
+    let mut full = take base
+    apply_progress(mut full, progress)
+    store.put(mut tx, h.effects, key, full)
+}
+
+fn overlay_effect(
+    tx: store.Tx,
+    h: Handles,
+    key: EffectKey,
+    take saved: Effect,
+) -> Result[Effect, store.Error] {
+    let mut e = take saved
+    if let Some(sk) = effect_state_key(key) {
+        if let Some(progress) = store.fetch(tx, h.effect_states, sk)? {
+            apply_progress(mut e, progress)
+        }
+    }
+    Ok(take e)
+}
+
+fn overlay_effect_at(
+    reader: store.Reader,
+    snap: store.Snapshot,
+    h: Handles,
+    key: EffectKey,
+    take saved: Effect,
+) -> Result[Effect, store.Error] waits {
+    let mut e = take saved
+    if let Some(sk) = effect_state_key(key) {
+        if let Some(progress) = store.get(reader, snap, h.effect_states, sk)? {
+            apply_progress(mut e, progress)
+        }
+    }
+    Ok(take e)
+}
+
+fn fetch_effect(tx: store.Tx, h: Handles, key: EffectKey) -> Result[Option[Effect], store.Error] {
+    let Some(take saved) = store.fetch(tx, h.effects, key)? else {
+        return Ok(None)
+    }
+    Ok(Some(overlay_effect(tx, h, key, take saved)?))
+}
+
+fn put_effect_full(
+    mut tx: store.Tx,
+    h: Handles,
+    key: EffectKey,
+    e: Effect,
+) -> Result[(), store.Error] {
+    delete_effect_state(mut tx, h, key)?
+    store.put(mut tx, h.effects, key, e)
+}
+
+fn delete_range_u64[V](
+    mut tx: store.Tx,
+    table: store.Table[u64, V],
     from: u64,
-    base: u64,
+    upto: u64,
 ) -> Result[(), Refused] {
+    if from >= upto {
+        return Ok(())
+    }
     let mut keys: List[u64] = list.new()
     {
-        let mut rows = store.range(tx, active, Included(from), Excluded(base)) ?=> |_| Storage
+        let mut rows = store.range(tx, table, Included(from), Excluded(upto)) ?=> |_| Storage
         while let Some((at, _)) = kept(store.next_in(tx, mut rows))? {
             list.push(mut keys, at)
         }
     }
     for at in keys {
-        let Some(take value) = kept(store.fetch(tx, active, at))? else {
-            return Error(Storage)
-        }
-        kept(store.put(mut tx, history, at, take value))?
-        let _ = kept(store.delete(mut tx, active, at))?
+        let _ = kept(store.delete(mut tx, table, at))?
     }
     Ok(())
 }
 
-fn archive_entries(mut tx: store.Tx, h: Handles, from: u64, base: u64) -> Result[(), Refused] {
-    archive_prefix(mut tx, h.entries, h.history_entries, from, base)?
-    archive_prefix(mut tx, h.entry_details, h.history_details, from, base)
+fn view_size(v: View) -> u64 {
+    match v {
+        Status(text) => 16u64 + string.byte_len(text),
+        Line(role, text) => 24u64 + string.byte_len(role) + string.byte_len(text),
+        AssistantEvent(text, calls, _) | SettledAssistantEvent(text, calls, _, _) => {
+            let mut size = 80u64 + string.byte_len(text)
+            for c in calls {
+                size += 16u64 + string.byte_len(c.name) + string.byte_len(c.args)
+            }
+            size
+        },
+        ToolEvent(
+            id,
+            name,
+            text,
+            _,
+        ) => 32u64 + string.byte_len(id) + string.byte_len(name) + string.byte_len(text),
+    }
 }
 
-fn archive_effects(mut tx: store.Tx, h: Handles, from: u64, base: u64) -> Result[(), Refused] {
+fn detail_size(d: EntryDetail) -> u64 {
+    match d {
+        DisplayLine => 8u64,
+        AssistantCalls(calls) => {
+            let mut size = 16u64
+            for c in calls {
+                let args = match c.args {
+                    Inline(raw) => list.len(raw),
+                    Blob(r) => 64u64 + string.byte_len(r.mime),
+                }
+                size += 32u64 + string.byte_len(c.id) + string.byte_len(c.name) + args
+            }
+            size
+        },
+        ResultDetail(raw, rendered) => {
+            let mut size = 24u64
+            if let Some(o) = raw {
+                size += match o {
+                    Returned(Inline(b)) => list.len(b),
+                    Returned(Blob(r)) => 64u64 + string.byte_len(r.mime),
+                    Failed(why) | Denied(why) => string.byte_len(why),
+                    InDoubt | Gone => 8u64,
+                }
+            }
+            if let Written(p) = rendered {
+                size += 16u64 + string.byte_len(p.text)
+            }
+            size
+        },
+    }
+}
+
+fn entry_size(tx: store.Tx, h: Handles, at: u64) -> Result[u64, Refused] {
+    let mut size = 0u64
+    if let Some(v) = kept(store.fetch(tx, h.views, at + 1u64))? {
+        size += view_size(v)
+    }
+    if let Some(d) = kept(store.fetch(tx, h.entry_details, at))? {
+        size += detail_size(d)
+    } else if let Some(e) = kept(store.fetch(tx, h.entries, at))? {
+        size += 64u64 + message_bytes(e)
+    }
+    if size == 0u64 {
+        size = 64u64
+    }
+    Ok(size)
+}
+
+fn prune_effects(mut tx: store.Tx, h: Handles, base: u64) -> Result[(), Refused] {
     let mut keys: List[EffectKey] = list.new()
     {
         let mut rows = store.range(tx, h.effects, Unbounded, Unbounded) ?=> |_| Storage
-        while let Some((key, e)) = kept(store.next_in(tx, mut rows))? {
-            if e.cutoff.tail_pos >= from && e.cutoff.tail_pos < base {
+        while let Some((key, take saved)) = kept(store.next_in(tx, mut rows))? {
+            if saved.cutoff.tail_pos < base {
+                let e = kept(overlay_effect(tx, h, key, take saved))?
                 match e.phase {
                     Settled(_) | ModelAt(_) | SummaryAt(_, _, _) | ToolAt(_) | Doubted => {
                         list.push(mut keys, key)
@@ -169,17 +333,114 @@ fn archive_effects(mut tx: store.Tx, h: Handles, from: u64, base: u64) -> Result
         }
     }
     for key in keys {
-        let Some(take e) = kept(store.fetch(tx, h.effects, key))? else {
-            return Error(Storage)
-        }
-        kept(store.put(mut tx, h.history_effects, key, take e))?
         let _ = kept(store.delete(mut tx, h.effects, key))?
+        kept(delete_effect_state(mut tx, h, key))?
+        if let Some(_) = kept(store.fetch(tx, h.effect_deadlines, key))? {
+            let _ = kept(store.delete(mut tx, h.effect_deadlines, key))?
+        }
     }
     Ok(())
 }
 
+fn prune_runs(mut tx: store.Tx, h: Handles, s: Session) -> Result[(), Refused] {
+    let keep_from = match s.active_run {
+        Some(id) => id,
+        None => if s.next_run > 0u64 {
+            s.next_run - 1u64
+        } else {
+            0u64
+        },
+    }
+    if keep_from == 0u64 {
+        return Ok(())
+    }
+    let mut ids: List[u64] = list.new()
+    {
+        let mut rows = store.range(tx, h.runs, Unbounded, Excluded(keep_from)) ?=> |_| Storage
+        while let Some((id, run)) = kept(store.next_in(tx, mut rows))? {
+            if let Finished(_) = run.phase {
+                list.push(mut ids, id)
+            }
+        }
+    }
+    for id in ids {
+        let _ = kept(store.delete(mut tx, h.runs, id))?
+    }
+    Ok(())
+}
+
+fn prune_inbox(mut tx: store.Tx, h: Handles, s: Session) -> Result[(), Refused] {
+    if s.next_run <= INBOX_RETAIN_RUNS {
+        return Ok(())
+    }
+    let cutoff = s.next_run - INBOX_RETAIN_RUNS
+    let mut keys: List[InboxKey] = list.new()
+    {
+        let mut rows = store.range(tx, h.inbox, Unbounded, Unbounded) ?=> |_| Storage
+        while let Some((take key, rec)) = kept(store.next_in(tx, mut rows))? {
+            let old = match rec.disposition {
+                Placed(run) | Joined(run) => run < cutoff,
+                _ => false,
+            }
+            if old {
+                list.push(mut keys, take key)
+            }
+        }
+    }
+    for key in keys {
+        let _ = kept(store.delete(mut tx, h.inbox, key))?
+    }
+    Ok(())
+}
+
+fn prune_history(mut tx: store.Tx, h: Handles, mut s: Session, base: u64) -> Result[(), Refused] {
+    let floor = match kept(store.fetch(tx, h.meta, META_PRUNE_FLOOR))? {
+        Some(n) => n,
+        None => 0u64
+    }
+    if base <= floor {
+        return Ok(())
+    }
+    let mut kept_bytes = 0u64
+    let mut keep_from = floor
+    let mut pos = base
+    while pos > floor {
+        pos -= 1u64
+        let sz = entry_size(tx, h, pos)?
+        if kept_bytes + sz > COMPACTED_HISTORY_BYTES {
+            keep_from = pos + 1u64
+            break
+        }
+        kept_bytes += sz
+    }
+    while keep_from < base && is_result(tx, h, keep_from)? {
+        keep_from += 1u64
+    }
+    if keep_from > floor {
+        delete_range_u64(mut tx, h.entries, floor, keep_from)?
+        delete_range_u64(mut tx, h.entry_details, floor, keep_from)?
+        delete_range_u64(mut tx, h.history_entries, floor, keep_from)?
+        delete_range_u64(mut tx, h.history_details, floor, keep_from)?
+        delete_range_u64(mut tx, h.views, floor + 1u64, keep_from + 1u64)?
+        kept(store.put(mut tx, h.meta, META_PRUNE_FLOOR, keep_from))?
+        if let Some(tp) = s.active_tools_pos {
+            if tp < keep_from {
+                s.active_tools_pos = None
+            }
+        }
+    }
+    Ok(())
+}
+
+fn prune_compacted(mut tx: store.Tx, h: Handles, mut s: Session, base: u64) -> Result[(), Refused] {
+    prune_effects(mut tx, h, base)?
+    prune_runs(mut tx, h, s)?
+    prune_inbox(mut tx, h, s)?
+    prune_history(mut tx, h, mut s, base)
+}
+
 fn effect_in(tx: store.Tx, h: Handles, key: EffectKey) -> Result[Option[Effect], store.Error] {
-    if let Some(take e) = store.fetch(tx, h.effects, key)? {
+    if let Some(take e) = fetch_effect(tx, h, key)? {
         return Ok(Some(take e))
     }
     store.fetch(tx, h.history_effects, key)
@@ -192,7 +453,7 @@ pub fn read_effect(
     key: EffectKey,
 ) -> Result[Option[Effect], store.Error] waits {
     let row = match store.get(reader, snap, h.effects, key)? {
-        Some(take e) => Some(take e),
+        Some(take e) => Some(overlay_effect_at(reader, snap, h, key, take e)?),
         None => store.get(reader, snap, h.history_effects, key)?,
     }
     let Some(take saved) = take row else {

@@ -293,6 +293,17 @@ type EffectDeadline: codec + send {
     trigger: runner.triggers.Id,
 }
 
+type RunDeadline: codec + send {
+    due: u64,
+    park: runner.park.ParkId,
+    trigger: runner.triggers.Id,
+}
+
+type EffectProgress: codec + send =
+    Dispatched(u64, u64)
+    | ModelSettled(u64, u64)
+    | ToolSettled(u64, u64)
+
 pub type WaitKey: codec + key + send {
     run: u64,
     slot: u64,
@@ -342,8 +353,11 @@ pub type Handles: shareable + send {
     context_size: store.Table[u64, ContextEstimate],
     runs: store.Table[u64, Run],
     effects: store.Table[EffectKey, Effect],
+    effect_states: store.Table[u64, EffectProgress],
     history_effects: store.Table[EffectKey, Effect],
     effect_deadlines: store.Table[EffectKey, EffectDeadline],
+    run_deadlines: store.Table[u64, RunDeadline],
+    meta: store.Table[u64, u64],
     waits: store.Table[WaitKey, Wait],
     wakes: runner.park.Tables[Wake],
     views: store.Table[u64, View],
@@ -534,6 +548,12 @@ pub fn declare_tables(mut d: store.Declare) -> Result[Handles, store.Error] {
         )?,
         runs: declare_table(mut d, runs_name(), std.codec.key_u64(), c_run)?,
         effects: declare_table(mut d, effects_name(), effect_key(), c_effect)?,
+        effect_states: declare_table(
+            mut d,
+            "harness.effect_states",
+            std.codec.key_u64(),
+            (std.codec.of() : std.codec.Codec[EffectProgress]),
+        )?,
         history_effects: declare_table(mut d, "harness.history_effects", effect_key(), c_effect)?,
         effect_deadlines: declare_table(
             mut d,
@@ -541,6 +561,13 @@ pub fn declare_tables(mut d: store.Declare) -> Result[Handles, store.Error] {
             effect_key(),
             (std.codec.of() : std.codec.Codec[EffectDeadline]),
         )?,
+        run_deadlines: declare_table(
+            mut d,
+            "harness.run_deadlines",
+            std.codec.key_u64(),
+            (std.codec.of() : std.codec.Codec[RunDeadline]),
+        )?,
+        meta: declare_table(mut d, "harness.meta", std.codec.key_u64(), std.codec.of_u64())?,
         waits: declare_table(mut d, waits_name(), wait_key(), c_wait)?,
         wakes: runner.park.declare_tables(mut d, "harness.wakes", clone(trigger_tables))?,
         views: declare_table(mut d, views_name(), std.codec.key_u64(), c_shown)?,
@@ -849,9 +876,44 @@ fn armed(
     }
 }
 
+const META_PRUNE_FLOOR: u64 = 0u64
+
+const META_ACTIVE_NEXT_POS: u64 = 1u64
+
+fn effective_next_pos(tx: store.Tx, h: Handles, s: Session) -> Result[u64, store.Error] {
+    if let Some(_) = s.active_run {
+        if let Some(active_pos) = store.fetch(tx, h.meta, META_ACTIVE_NEXT_POS)? {
+            if active_pos > s.next_pos {
+                return Ok(active_pos)
+            }
+        }
+    }
+    Ok(s.next_pos)
+}
+
+fn effective_next_pos_at(
+    read_handle: store.Reader,
+    snap: store.Snapshot,
+    h: Handles,
+    s: Session,
+) -> Result[u64, store.Error] waits {
+    if let Some(_) = s.active_run {
+        if let Some(active_pos) = store.get(read_handle, snap, h.meta, META_ACTIVE_NEXT_POS)? {
+            if active_pos > s.next_pos {
+                return Ok(active_pos)
+            }
+        }
+    }
+    Ok(s.next_pos)
+}
+
 fn session_of(tx: store.Tx, h: Handles) -> Result[Session, Refused] {
     match kept(store.fetch(tx, h.session, 0u64))? {
-        Some(take s) => Ok(take s),
+        Some(take s) => {
+            let mut synced = take s
+            synced.next_pos = kept(effective_next_pos(tx, h, synced))?
+            Ok(take synced)
+        },
         None => Error(Malformed("no session")),
     }
 }
@@ -930,8 +992,59 @@ pub fn export(
     let Some(s) = kept(store.get(read_handle, snap, h.session, 0u64))? else {
         return Error(Malformed("no session"))
     }
-    if upto > s.next_pos {
+    let next_pos = kept(effective_next_pos_at(read_handle, snap, h, s))?
+    if upto > next_pos {
         return Error(Malformed("cut outside the log"))
+    }
+    let floor = match kept(store.get(read_handle, snap, h.meta, META_PRUNE_FLOOR))? {
+        Some(n) => n,
+        None => 0u64
+    }
+    if floor > 0u64 && upto > 0u64 {
+        if upto < s.frame {
+            return Error(Conflict)
+        }
+        let Some(f) = kept(store.get(read_handle, snap, h.frames, s.frame))? else {
+            return Error(Malformed("frame"))
+        }
+        let mut log: List[Entry] = list.with_capacity(upto - s.frame + 1u64)
+        list.push(mut log, Inform(clone(f.seed)))
+        let mut open: List[String] = list.new()
+        for p in s.frame .. upto {
+            let Some(take e) = kept(read_entry(read_handle, snap, h, p))? else {
+                return Error(Malformed("entry"))
+            }
+            match e {
+                Assistant(answer) => {
+                    open = list.new()
+                    for c in answer.calls {
+                        list.push(mut open, clone(c.id))
+                    }
+                },
+                ToolResult(id, _, _) => {
+                    let mut rest: List[String] = list.new()
+                    for o in open {
+                        if o != id {
+                            list.push(mut rest, clone(o))
+                        }
+                    }
+                    open = take rest
+                },
+                _ => (),
+            }
+            list.push(mut log, take e)
+        }
+        if list.len(open) > 0u64 {
+            return Error(Conflict)
+        }
+        return Ok(Prefix(
+            model: clone(s.model),
+            tools_narrow: clone(s.tools_narrow),
+            frame: 0u64,
+            frames: list.new(),
+            entries: take log,
+            cuts: list.new(),
+        ))
     }
     let mut log: List[Entry] = list.with_capacity(upto)
     let mut open: List[String] = list.new()
@@ -1028,7 +1141,6 @@ pub fn adopt(mut tx: store.Tx, h: Handles, take p: Prefix) -> Result[(), Refused
     for e in log {
         let _ = put_entry(mut tx, h, mut s, e)?
     }
-    archive_entries(mut tx, h, 0u64, frame)?
     for cut in cuts {
         kept(store.put(mut tx, h.fork_cuts, cut, cut))?
     }

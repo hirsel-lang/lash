@@ -24,11 +24,8 @@ fn open_frame(
         Frame(parent: s.frame, reason: take reason, seed: take seed),
     ))?
     cancel_warm(mut tx, h, mut s)?
-    // Older releases kept earlier frames in the original tables. Read those
-    // positions there and move only the newly covered suffix in this commit.
-    archive_entries(mut tx, h, s.frame, base)?
-    archive_effects(mut tx, h, s.frame, base)?
-    let _ = kept(store.delete(mut tx, h.context_size, s.frame))?
+    prune_compacted(mut tx, h, mut s, base)?
+    let _ = kept(store.delete(mut tx, h.context_size, 0u64))?
     s.frame = base
     s.active_sections_hashes = list.new()
     s.active_tools_hash = list.new()
@@ -290,10 +287,13 @@ fn context_size(
 ) -> Result[ContextSize, Refused] {
     let end = cutoff.tail_pos + 1u64
     let has_view = list.len(cutoff.omit) > 0u64
-    let mut estimate = match kept(store.fetch(tx, h.context_size, 0u64))? {
-        Some(take e) if !has_view && e.frame == cutoff.frame && e.next <= end => take e,
-        _ => context_start(tx, h, cutoff.frame)?,
+    let (estimate0, started_fresh) = match kept(store.fetch(tx, h.context_size, 0u64))? {
+        Some(take e) if !has_view && e.frame == cutoff.frame && e.next <= end => (take e, false),
+        _ => (context_start(tx, h, cutoff.frame)?, true),
     }
+    let mut estimate = take estimate0
+    let started_next = estimate.next
+    let started_bytes = estimate.message_total
     let mut omitted_bytes = 0u64
     let mut omitted_prefix = 0u64
     if estimate.next < end {
@@ -340,7 +340,14 @@ fn context_size(
             }
         }
         estimate.next = end
-        kept(store.put(mut tx, h.context_size, 0u64, estimate))?
+        if !has_view
+            && (
+                started_fresh
+                    || end - started_next >= 16u64
+                    || estimate.message_total - started_bytes >= 32768u64
+            ) {
+            kept(store.put(mut tx, h.context_size, 0u64, estimate))?
+        }
     }
     let envelope = 512u64 + quoted_bytes(cutoff.route)
     let mut fixed = envelope + estimate.tools

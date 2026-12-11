@@ -164,7 +164,7 @@ pub fn record_tool_steps(
     if key.kind != TOOL || !kept(effect_active(tx, h, key))? {
         return Error(Conflict)
     }
-    let Some(member) = kept(store.fetch(tx, h.effects, key))? else {
+    let Some(member) = kept(fetch_effect(tx, h, key))? else {
         return Error(Conflict)
     }
     match member.phase {
