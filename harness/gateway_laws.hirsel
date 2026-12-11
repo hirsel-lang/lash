@@ -655,7 +655,7 @@ fn transcript_of(dir: Dir, clock: Clock, random: Random, tasks: Tasks) -> List[B
     let h = result.unwrap(store.bind_declaration(mut db, Open, lash.declare_tables))
     let snap = store.snapshot(db)
     let mut out: List[Bytes] = list.new()
-    if let Ok(Some(s)) = store.get(result.unwrap(store.reader(db)), snap, h.session, 0u64) {
+    if let Ok(Some(s)) = lash.test_read_session(result.unwrap(store.reader(db)), snap, h) {
         for p in 0u64 .. s.next_pos {
             if let Ok(Some(e)) = lash.read_entry(result.unwrap(store.reader(db)), snap, h, p) {
                 list.push(mut out, bytes_of(e))

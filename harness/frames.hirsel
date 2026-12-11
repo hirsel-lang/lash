@@ -29,6 +29,16 @@ fn open_frame(
     s.frame = base
     s.active_sections_hashes = list.new()
     s.active_tools_hash = list.new()
+    kept(store.put(
+        mut tx,
+        h.prompt_state,
+        0u64,
+        PromptState(
+            sections_hashes: list.new(),
+            tools_hash: list.new(),
+            tools_pos: clone(s.active_tools_pos),
+        ),
+    ))?
     Ok(true)
 }
 
@@ -414,8 +424,7 @@ fn start_summary[G: send, App: inert + send](
     run.phase = Summarizing
     run.spend.reserved += a.limits.model_reserve
     let key = EffectKey(run: id, round: run.round, kind: SUMMARY, ordinal: 0u64)
-    kept(store.put(mut tx, h.runs, id, run))?
-    kept(store.put(mut tx, h.session, 0u64, s))?
+    kept(put_active_run(mut tx, h, s, id, take run))?
     let deadline = now(mut tx) + a.limits.model_ms
     seal(
         mut tx,
@@ -440,6 +449,5 @@ fn start_summary[G: send, App: inert + send](
             stream: true,
             reserve: a.limits.model_reserve,
         ),
-    )?
-    status(mut tx, h, "summarizing")
+    )
 }

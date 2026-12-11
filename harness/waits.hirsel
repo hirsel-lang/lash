@@ -72,9 +72,9 @@ pub fn pending_waits(
     let zero = first_wait(0u64)
     let mut pending: List[PendingWait] = list.new()
     if reader_allowed(tx, h, caller)? {
-        if let Ok(Some(s)) = store.fetch(tx, h.session, 0u64) {
+        if let Ok(s) = session_of(tx, h) {
             if let Some(id) = s.active_run {
-                if let Ok(Some(r)) = store.fetch(tx, h.runs, id) {
+                if let Ok(Some(r)) = fetch_run(tx, h, id) {
                     if r.caller.issuer == caller.issuer && r.caller.subject == caller.subject {
                         if let Ok(
                             take cursor,
@@ -179,13 +179,13 @@ pub fn pending_approvals(
     if kept(store.get(read_handle, snap, h.readers, key))? != Some(true) {
         return Error(NotAllowed)
     }
-    let Some(s) = kept(store.get(read_handle, snap, h.session, 0u64))? else {
+    let Some(s) = kept(session_at(read_handle, snap, h))? else {
         return Ok(take pending)
     }
     let Some(id) = s.active_run else {
         return Ok(take pending)
     }
-    let Some(r) = kept(store.get(read_handle, snap, h.runs, id))? else {
+    let Some(r) = kept(read_run(read_handle, snap, h, id))? else {
         return Ok(take pending)
     }
     if r.caller.issuer != caller.issuer || r.caller.subject != caller.subject {

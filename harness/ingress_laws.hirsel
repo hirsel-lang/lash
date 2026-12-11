@@ -135,9 +135,9 @@ pub fn law_ingress_orders_at_boundaries(
         None,
         h,
         fn(mut tx, call_env) -> Result[(), store.Error] {
-            store.put(
+            lash.test_put_run(
                 mut tx,
-                call_env.runs,
+                call_env,
                 0u64,
                 lash.Run(
                     caller: alice(),

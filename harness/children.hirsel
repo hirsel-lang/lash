@@ -188,7 +188,7 @@ fn child_run(tx: store.Tx, h: Handles, key: EffectKey) -> Result[Run, Refused] {
     if s.active_run != Some(key.run) {
         return Error(NotAllowed)
     }
-    let Some(take r) = kept(store.fetch(tx, h.runs, key.run))? else {
+    let Some(take r) = kept(fetch_run(tx, h, key.run))? else {
         return Error(NotAllowed)
     }
     if let AwaitingRound(round, _) = r.phase {
@@ -980,7 +980,7 @@ pub fn child_approval[G: send, App: inert + send](
     let Some(owner) = owning_child(tx, h, key)? else {
         return Ok(None)
     }
-    let Some(member) = kept(store.fetch(tx, h.effects, key))? else {
+    let Some(member) = kept(fetch_effect(tx, h, key))? else {
         return Ok(None)
     }
     if let Held = member.phase {

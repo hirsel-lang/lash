@@ -170,6 +170,7 @@ pub fn record_tool_steps(
     match member.phase {
         Pending => (),
         Parked(_) => (),
+        Sealed => (),
         Dispatched(_) => (),
         _ => return Error(Conflict)
     }

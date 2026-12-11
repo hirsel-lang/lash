@@ -34,7 +34,7 @@ fn ready_catalog_call(mut db: store.Db, round: u64, name: String) -> () waits {
         (store.copy_env(name), store.copy_env(round), store.copy_env(h)),
         fn(mut tx, call_env) -> Result[(), store.Error] {
             let key = lash.EffectKey(run: 0u64, round: call_env.1, kind: lash.MODEL, ordinal: 0u64)
-            let Some(take row) = store.fetch(tx, call_env.2.effects, key)? else {
+            let Some(take row) = lash.test_fetch_effect(tx, call_env.2, key)? else {
                 return Error(Missing("model effect"))
             }
             let mut model_effect = take row
@@ -49,13 +49,13 @@ fn ready_catalog_call(mut db: store.Db, round: u64, name: String) -> () waits {
             )
             let answer = lash.Answer(text: "", calls: take calls, stop: "tool_use", usage: usage())
             model_effect.phase = Settled(Model(take answer))
-            store.put(mut tx, call_env.2.effects, key, model_effect)?
-            let Some(take old) = store.fetch(tx, call_env.2.runs, 0u64)? else {
+            lash.test_put_effect(mut tx, call_env.2, key, model_effect)?
+            let Some(take old) = lash.test_fetch_run(tx, call_env.2, 0u64)? else {
                 return Error(Missing("run"))
             }
             let mut run = take old
             run.phase = AnswerReady(call_env.1, 0u64)
-            store.put(mut tx, call_env.2.runs, 0u64, run)
+            lash.test_put_run(mut tx, call_env.2, 0u64, run)
         },
     )
     match take ran {

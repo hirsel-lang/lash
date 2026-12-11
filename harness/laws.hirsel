@@ -438,7 +438,7 @@ pub fn law_once_tool_crash(
     let session = option
         .unwrap(result.unwrap(store.get(result.unwrap(store.reader(db)), snap, h.session, 0u64)))
     let run = option
-        .unwrap(result.unwrap(store.get(result.unwrap(store.reader(db)), snap, h.runs, 0u64)))
+        .unwrap(result.unwrap(lash.test_read_run(result.unwrap(store.reader(db)), snap, h, 0u64)))
     let finished = match run.phase {
         Finished(Answered) => true,
         _ => false
@@ -1474,7 +1474,7 @@ fn prepared(
     let h = result.unwrap(store.bind_declaration(mut db, Open, lash.declare_tables))
     let before = option
         .unwrap(result
-        .unwrap(store.get(result.unwrap(store.reader(db)), store.snapshot(db), h.session, 0u64)))
+        .unwrap(lash.test_read_session(result.unwrap(store.reader(db)), store.snapshot(db), h)))
         .next_pos
     let set = store.run(
         mut db,
@@ -1485,16 +1485,16 @@ fn prepared(
                 put_shows(mut tx, call_env.3, 1000u64 + i, call_env.2[i])?
             }
             if call_env.0 {
-                let Some(take found) = store.fetch(tx, call_env.3.session, 0u64)? else {
+                let Some(take found) = lash.test_fetch_session(tx, call_env.3)? else {
                     return Error(Missing("session"))
                 }
                 let mut s = take found
                 s.tools_narrow = Only(list.new())
-                store.put(mut tx, call_env.3.session, 0u64, s)?
+                lash.test_put_session(mut tx, call_env.3, s)?
             }
-            store.put(
+            lash.test_put_run(
                 mut tx,
-                call_env.3.runs,
+                call_env.3,
                 0u64,
                 lash.Run(
                     caller: alice(),
@@ -1515,7 +1515,7 @@ fn prepared(
     kick(mut db, a)
     let snap = store.snapshot(db)
     let after = option
-        .unwrap(result.unwrap(store.get(result.unwrap(store.reader(db)), snap, h.session, 0u64)))
+        .unwrap(result.unwrap(lash.test_read_session(result.unwrap(store.reader(db)), snap, h)))
         .next_pos
     let mut patches: List[(bool, u64, bool)] = list.new()
     for p in before .. after {
@@ -1975,7 +1975,7 @@ pub fn law_parked_call_resumes_once(
         _ => false,
     }
     let run = option
-        .unwrap(result.unwrap(store.get(result.unwrap(store.reader(db)), snap, h.runs, 0u64)))
+        .unwrap(result.unwrap(lash.test_read_run(result.unwrap(store.reader(db)), snap, h, 0u64)))
     let next = match run.phase {
         AwaitingModel(1u64) => true,
         _ => false
@@ -2517,7 +2517,7 @@ fn stored_blob(
     let h = result.unwrap(store.bind_declaration(mut db, Open, lash.declare_tables))
     let snap = store.snapshot(db)
     let run = option
-        .unwrap(result.unwrap(store.get(result.unwrap(store.reader(db)), snap, h.runs, 0u64)))
+        .unwrap(result.unwrap(lash.test_read_run(result.unwrap(store.reader(db)), snap, h, 0u64)))
     let entry = result.unwrap(lash.read_entry(result.unwrap(store.reader(db)), snap, h, 3u64))
     let key = lash.EffectKey(run: 0u64, round: 0u64, kind: lash.TOOL, ordinal: 0u64)
     let tool_row = option

@@ -1,3 +1,18 @@
+fn can_store_call_ids(calls: List[Call]) -> bool {
+    for call in calls {
+        let Inline(raw) = view call.args else {
+            return false
+        }
+        let Some(text) = string.view_utf8(raw) else {
+            return false
+        }
+        if string.byte_len(text) >= 256u64 {
+            return false
+        }
+    }
+    true
+}
+
 fn store_entry(mut tx: store.Tx, h: Handles, at: u64, e: Entry) -> Result[(), Refused] {
     let Some(take shown) = line(tx, h, at, e)? else {
         return kept(store.put(mut tx, h.entries, at, clone(e)))
@@ -7,24 +22,41 @@ fn store_entry(mut tx: store.Tx, h: Handles, at: u64, e: Entry) -> Result[(), Re
             kept(store.put(mut tx, h.views, at + 1u64, shown))?
             return kept(store.put(mut tx, h.entries, at, clone(e)))
         },
-        _ => (),
-    }
-    let detail = match e {
-        User(_) | Inform(_) => DisplayLine,
-        Assistant(a) => AssistantCalls(clone(a.calls)),
+        User(_) | Inform(_) => {
+            // The view row holds the complete canonical entry; no entry_details row needed.
+            return kept(store.put(mut tx, h.views, at + 1u64, shown))
+        },
+        Assistant(a) if list.len(a.calls) == 0u64 => {
+            // SettledAssistantEvent holds text, usage, and stop; zero calls needs no entry_details.
+            return kept(store.put(mut tx, h.views, at + 1u64, shown))
+        },
+        Assistant(a) => {
+            let detail = if can_store_call_ids(a.calls) {
+                let mut ids: List[String] = list.with_capacity(list.len(a.calls))
+                for call in a.calls {
+                    list.push(mut ids, clone(call.id))
+                }
+                AssistantCallIds(take ids)
+            } else {
+                AssistantCalls(clone(a.calls))
+            }
+            kept(store.put(mut tx, h.views, at + 1u64, shown))?
+            return kept(store.put(mut tx, h.entry_details, at, take detail))
+        },
         ToolResult(_, o, p) => {
             let ToolEvent(_, _, text, _) = view shown else {
                 return Error(Malformed("tool view"))
             }
             let raw: Option[Outcome] = match o {
-                Returned(Inline(raw_bytes)) => if raw_bytes == string.as_bytes(text) {
-                    None
-                } else {
-                    Some(clone(o))
-                },
+                Returned(
+                    Inline(raw_bytes),
+                ) if string.byte_len(text) > 0u64 && raw_bytes == string.as_bytes(text) => None,
+                Returned(
+                    Inline(raw_bytes),
+                ) if list.len(raw_bytes) == 0u64 && string.byte_len(p.text) == 0u64 => None,
                 _ => Some(clone(o)),
             }
-            let rendered = if p.text == text {
+            let rendered = if option.is_none(raw) && p.text == text {
                 ViewText
             } else {
                 match o {
@@ -38,12 +70,47 @@ fn store_entry(mut tx: store.Tx, h: Handles, at: u64, e: Entry) -> Result[(), Re
                     _ => Written(clone(p)),
                 }
             }
-            ResultDetail(take raw, take rendered)
+            kept(store.put(mut tx, h.views, at + 1u64, shown))?
+            let is_view_text = match rendered {
+                ViewText => true,
+                _ => false,
+            }
+            if option.is_none(raw) && is_view_text {
+                return Ok(())
+            }
+            return kept(store.put(
+                mut tx,
+                h.entry_details,
+                at,
+                ResultDetail(take raw, take rendered),
+            ))
         },
         _ => return Error(Malformed("entry view")),
     }
-    kept(store.put(mut tx, h.views, at + 1u64, shown))?
-    kept(store.put(mut tx, h.entry_details, at, detail))
+}
+
+fn entry_from_view_only(take shown: View) -> Option[Entry] {
+    match take shown {
+        Line("user", take text) => Some(User(take text)),
+        Line("info", take text) => Some(Inform(take text)),
+        SettledAssistantEvent(
+            take text,
+            take calls,
+            take usage,
+            take stop,
+        ) if list.len(calls)
+            == 0u64 => Some(Assistant(Answer(
+            text: take text,
+            calls: list.new(),
+            stop: take stop,
+            usage: take usage,
+        ))),
+        ToolEvent(take id, _, take text, error) => {
+            let raw = string.into_bytes(clone(text))
+            Some(ToolResult(take id, Returned(Inline(take raw)), Presented(text: take text, error)))
+        },
+        _ => None,
+    }
 }
 
 fn entry_from_view(take detail: EntryDetail, take shown: View) -> Result[Entry, store.Error] {
@@ -59,6 +126,32 @@ fn entry_from_view(take detail: EntryDetail, take shown: View) -> Result[Entry, 
             stop: take stop,
             usage: take usage,
         ))),
+        (
+            AssistantCallIds(take ids),
+            SettledAssistantEvent(take text, take events, take usage, take stop),
+        ) => {
+            if list.len(ids) != list.len(events) {
+                return Error(Missing("assistant call ids"))
+            }
+            let mut calls: List[Call] = list.with_capacity(list.len(ids))
+            for i in 0u64 .. list.len(ids) {
+                let ev = view events[i]
+                list.push(
+                    mut calls,
+                    Call(
+                        id: clone(ids[i]),
+                        name: clone(ev.name),
+                        args: Inline(string.into_bytes(clone(ev.args))),
+                    ),
+                )
+            }
+            Ok(Assistant(Answer(
+                text: take text,
+                calls: take calls,
+                stop: take stop,
+                usage: take usage,
+            )))
+        },
         (ResultDetail(take raw, take rendered), ToolEvent(take id, _, take text, error)) => {
             let outcome = match take raw {
                 Some(take o) => take o,
@@ -97,7 +190,13 @@ pub fn entry_in(tx: store.Tx, h: Handles, at: u64) -> Result[Option[Entry], stor
         }
         return Ok(Some(entry_from_view(take row, take shown)?))
     }
-    store.fetch(tx, h.history_entries, at)
+    if let Some(take e) = store.fetch(tx, h.history_entries, at)? {
+        return Ok(Some(take e))
+    }
+    if let Some(take shown) = store.fetch(tx, h.views, at + 1u64)? {
+        return Ok(entry_from_view_only(take shown))
+    }
+    Ok(None)
 }
 
 pub fn read_entry(
@@ -121,12 +220,437 @@ pub fn read_entry(
         }
         return Ok(Some(entry_from_view(take detail, take shown)?))
     }
-    store.get(reader, snap, h.history_entries, at)
+    if let Some(take e) = store.get(reader, snap, h.history_entries, at)? {
+        return Ok(Some(take e))
+    }
+    if let Some(take shown) = store.get(reader, snap, h.views, at + 1u64)? {
+        return Ok(entry_from_view_only(take shown))
+    }
+    Ok(None)
 }
 
 const COMPACTED_HISTORY_BYTES: u64 = 32768u64
 
 const INBOX_RETAIN_RUNS: u64 = 64u64
+
+fn intern_cutoff_template(
+    mut tx: store.Tx,
+    h: Handles,
+    frame: u64,
+    route: String,
+    tools_pos: Option[u64],
+) -> Result[Option[u32], store.Error] {
+    let origin = store.info(mut tx).id
+    let wanted = CutoffTemplate(
+        frame: frame,
+        route: clone(route),
+        tools_pos: clone(tools_pos),
+        store_hi: origin.store.hi,
+        store_lo: origin.store.lo,
+        branch: origin.branch,
+    )
+    if let Some(last_id) = store.fetch(tx, h.meta, META_LAST_TEMPLATE)? {
+        if let Some(existing) = store.fetch(tx, h.cutoff_templates, last_id)? {
+            if existing == wanted && last_id <= 4294967295u64 {
+                return Ok(Some(int.truncate(last_id)))
+            }
+        }
+        let next_id = last_id + 1u64
+        if next_id > 4294967295u64 {
+            return Ok(None)
+        }
+        store.put(mut tx, h.cutoff_templates, next_id, wanted)?
+        store.put(mut tx, h.meta, META_LAST_TEMPLATE, next_id)?
+        return Ok(Some(int.truncate(next_id)))
+    }
+    store.put(mut tx, h.cutoff_templates, 0u64, wanted)?
+    store.put(mut tx, h.meta, META_LAST_TEMPLATE, 0u64)?
+    Ok(Some(0u32))
+}
+
+fn compact_trigger_id(ct: CutoffTemplate, ver: u64, idx: u16) -> runner.triggers.Id {
+    runner.triggers.Id(
+        store_hi: ct.store_hi,
+        store_lo: ct.store_lo,
+        branch: ct.branch,
+        version: ver,
+        index: int.widen(idx),
+    )
+}
+
+fn call_from_assistant_tx(
+    tx: store.Tx,
+    h: Handles,
+    asst_pos: u32,
+    ord: u16,
+) -> Result[Option[Call], store.Error] {
+    if let Some(Assistant(answer)) = entry_in(tx, h, int.widen(asst_pos))? {
+        let index: u64 = int.widen(ord)
+        if index < list.len(answer.calls) {
+            return Ok(Some(clone(answer.calls[index])))
+        }
+    }
+    Ok(None)
+}
+
+fn call_from_assistant_at(
+    reader: store.Reader,
+    snap: store.Snapshot,
+    h: Handles,
+    asst_pos: u32,
+    ord: u16,
+) -> Result[Option[Call], store.Error] waits {
+    if let Some(Assistant(answer)) = read_entry(reader, snap, h, int.widen(asst_pos))? {
+        let index: u64 = int.widen(ord)
+        if index < list.len(answer.calls) {
+            return Ok(Some(clone(answer.calls[index])))
+        }
+    }
+    Ok(None)
+}
+
+fn expand_compact_effect_tx(
+    tx: store.Tx,
+    h: Handles,
+    slot: CompactEffect,
+) -> Result[Effect, store.Error] {
+    match slot {
+        SealedModel(tpl, tail, deadline, tver, tidx, reserve, flags) => {
+            let Some(ct) = store.fetch(tx, h.cutoff_templates, int.widen(tpl))? else {
+                return Error(Missing("cutoff template"))
+            }
+            let policy = if (flags & 1u8) != 0u8 {
+                AUTO_COMPACT
+            } else {
+                0u64
+            }
+            let stream = (flags & 2u8) != 0u8
+            let tid = compact_trigger_id(ct, tver, tidx)
+            Ok(Effect(
+                cutoff: Cutoff(
+                    frame: ct.frame,
+                    tail_pos: int.widen(tail),
+                    route: clone(ct.route),
+                    policy: policy,
+                    tools_pos: clone(ct.tools_pos),
+                    omit: list.new(),
+                ),
+                call: None,
+                repeat: Once,
+                deadline: deadline,
+                phase: Sealed,
+                trigger: Some(tid),
+                dispatches: 0u64,
+                stream: stream,
+                reserve: int.widen(reserve),
+            ))
+        },
+        SealedTool(tpl, tail, deadline, tver, tidx, asst_pos, ord) => {
+            let Some(ct) = store.fetch(tx, h.cutoff_templates, int.widen(tpl))? else {
+                return Error(Missing("cutoff template"))
+            }
+            let tid = compact_trigger_id(ct, tver, tidx)
+            let call = call_from_assistant_tx(tx, h, asst_pos, ord)?
+            Ok(Effect(
+                cutoff: Cutoff(
+                    frame: ct.frame,
+                    tail_pos: int.widen(tail),
+                    route: string.new(),
+                    policy: 0u64,
+                    tools_pos: clone(ct.tools_pos),
+                    omit: list.new(),
+                ),
+                call: take call,
+                repeat: Once,
+                deadline: deadline,
+                phase: Sealed,
+                trigger: Some(tid),
+                dispatches: 0u64,
+                stream: true,
+                reserve: 0u64,
+            ))
+        },
+        SettledModel(tpl, tail, tver, tidx, at, dispatches) => {
+            let Some(ct) = store.fetch(tx, h.cutoff_templates, int.widen(tpl))? else {
+                return Error(Missing("cutoff template"))
+            }
+            let tid = compact_trigger_id(ct, tver, tidx)
+            Ok(Effect(
+                cutoff: Cutoff(
+                    frame: ct.frame,
+                    tail_pos: int.widen(tail),
+                    route: clone(ct.route),
+                    policy: 0u64,
+                    tools_pos: clone(ct.tools_pos),
+                    omit: list.new(),
+                ),
+                call: None,
+                repeat: Once,
+                deadline: 0u64,
+                phase: ModelAt(int.widen(at)),
+                trigger: Some(tid),
+                dispatches: int.widen(dispatches),
+                stream: true,
+                reserve: 0u64,
+            ))
+        },
+        SettledTool(tpl, tail, tver, tidx, at, dispatches, asst_pos, ord) => {
+            let Some(ct) = store.fetch(tx, h.cutoff_templates, int.widen(tpl))? else {
+                return Error(Missing("cutoff template"))
+            }
+            let tid = compact_trigger_id(ct, tver, tidx)
+            let call = call_from_assistant_tx(tx, h, asst_pos, ord)?
+            Ok(Effect(
+                cutoff: Cutoff(
+                    frame: ct.frame,
+                    tail_pos: int.widen(tail),
+                    route: string.new(),
+                    policy: 0u64,
+                    tools_pos: clone(ct.tools_pos),
+                    omit: list.new(),
+                ),
+                call: take call,
+                repeat: Once,
+                deadline: 0u64,
+                phase: ToolAt(int.widen(at)),
+                trigger: Some(tid),
+                dispatches: int.widen(dispatches),
+                stream: true,
+                reserve: 0u64,
+            ))
+        },
+    }
+}
+
+fn expand_compact_effect_at(
+    reader: store.Reader,
+    snap: store.Snapshot,
+    h: Handles,
+    slot: CompactEffect,
+) -> Result[Effect, store.Error] waits {
+    match slot {
+        SealedModel(tpl, tail, deadline, tver, tidx, reserve, flags) => {
+            let Some(ct) = store.get(reader, snap, h.cutoff_templates, int.widen(tpl))? else {
+                return Error(Missing("cutoff template"))
+            }
+            let policy = if (flags & 1u8) != 0u8 {
+                AUTO_COMPACT
+            } else {
+                0u64
+            }
+            let stream = (flags & 2u8) != 0u8
+            let tid = compact_trigger_id(ct, tver, tidx)
+            Ok(Effect(
+                cutoff: Cutoff(
+                    frame: ct.frame,
+                    tail_pos: int.widen(tail),
+                    route: clone(ct.route),
+                    policy: policy,
+                    tools_pos: clone(ct.tools_pos),
+                    omit: list.new(),
+                ),
+                call: None,
+                repeat: Once,
+                deadline: deadline,
+                phase: Sealed,
+                trigger: Some(tid),
+                dispatches: 0u64,
+                stream: stream,
+                reserve: int.widen(reserve),
+            ))
+        },
+        SealedTool(tpl, tail, deadline, tver, tidx, asst_pos, ord) => {
+            let Some(ct) = store.get(reader, snap, h.cutoff_templates, int.widen(tpl))? else {
+                return Error(Missing("cutoff template"))
+            }
+            let tid = compact_trigger_id(ct, tver, tidx)
+            let call = call_from_assistant_at(reader, snap, h, asst_pos, ord)?
+            Ok(Effect(
+                cutoff: Cutoff(
+                    frame: ct.frame,
+                    tail_pos: int.widen(tail),
+                    route: string.new(),
+                    policy: 0u64,
+                    tools_pos: clone(ct.tools_pos),
+                    omit: list.new(),
+                ),
+                call: take call,
+                repeat: Once,
+                deadline: deadline,
+                phase: Sealed,
+                trigger: Some(tid),
+                dispatches: 0u64,
+                stream: true,
+                reserve: 0u64,
+            ))
+        },
+        SettledModel(tpl, tail, tver, tidx, at, dispatches) => {
+            let Some(ct) = store.get(reader, snap, h.cutoff_templates, int.widen(tpl))? else {
+                return Error(Missing("cutoff template"))
+            }
+            let tid = compact_trigger_id(ct, tver, tidx)
+            Ok(Effect(
+                cutoff: Cutoff(
+                    frame: ct.frame,
+                    tail_pos: int.widen(tail),
+                    route: clone(ct.route),
+                    policy: 0u64,
+                    tools_pos: clone(ct.tools_pos),
+                    omit: list.new(),
+                ),
+                call: None,
+                repeat: Once,
+                deadline: 0u64,
+                phase: ModelAt(int.widen(at)),
+                trigger: Some(tid),
+                dispatches: int.widen(dispatches),
+                stream: true,
+                reserve: 0u64,
+            ))
+        },
+        SettledTool(tpl, tail, tver, tidx, at, dispatches, asst_pos, ord) => {
+            let Some(ct) = store.get(reader, snap, h.cutoff_templates, int.widen(tpl))? else {
+                return Error(Missing("cutoff template"))
+            }
+            let tid = compact_trigger_id(ct, tver, tidx)
+            let call = call_from_assistant_at(reader, snap, h, asst_pos, ord)?
+            Ok(Effect(
+                cutoff: Cutoff(
+                    frame: ct.frame,
+                    tail_pos: int.widen(tail),
+                    route: string.new(),
+                    policy: 0u64,
+                    tools_pos: clone(ct.tools_pos),
+                    omit: list.new(),
+                ),
+                call: take call,
+                repeat: Once,
+                deadline: 0u64,
+                phase: ToolAt(int.widen(at)),
+                trigger: Some(tid),
+                dispatches: int.widen(dispatches),
+                stream: true,
+                reserve: 0u64,
+            ))
+        },
+    }
+}
+
+fn try_put_compact_sealed(
+    mut tx: store.Tx,
+    h: Handles,
+    key: EffectKey,
+    e: Effect,
+    asst_pos: Option[u64],
+) -> Result[bool, store.Error] {
+    if key.kind == WARM
+        || list.len(e.cutoff.omit) > 0u64
+        || e.cutoff.policy > AUTO_COMPACT
+        || e.cutoff.tail_pos > 4294967295u64
+        || e.reserve > 4294967295u64
+        || e.dispatches != 0u64 {
+        return Ok(false)
+    }
+    let Once = e.repeat else {
+        return Ok(false)
+    }
+    let Sealed = e.phase else {
+        return Ok(false)
+    }
+    let Some(sk) = effect_state_key(key) else {
+        return Ok(false)
+    }
+    let Some(tid) = e.trigger else {
+        return Ok(false)
+    }
+    if tid.index > 65535u64 {
+        return Ok(false)
+    }
+    let origin = store.info(mut tx).id
+    if tid.store_hi != origin.store.hi
+        || tid.store_lo != origin.store.lo
+        || tid.branch != origin.branch {
+        return Ok(false)
+    }
+    if key.kind == TOOL {
+        let Some(pos) = asst_pos else {
+            return Ok(false)
+        }
+        if pos > 4294967295u64 || key.ordinal > 65535u64 {
+            return Ok(false)
+        }
+        let Some(
+            tpl,
+        ) = intern_cutoff_template(
+            mut tx,
+            h,
+            e.cutoff.frame,
+            clone(e.cutoff.route),
+            clone(e.cutoff.tools_pos),
+        )? else {
+            return Ok(false)
+        }
+        if let Some(_) = store.fetch(tx, h.effects, key)? {
+            let _ = store.delete(mut tx, h.effects, key)?
+        }
+        delete_effect_state(mut tx, h, key)?
+        store.put(
+            mut tx,
+            h.effect_slots,
+            sk,
+            SealedTool(
+                tpl,
+                int.truncate(e.cutoff.tail_pos),
+                e.deadline,
+                tid.version,
+                int.truncate(tid.index),
+                int.truncate(pos),
+                int.truncate(key.ordinal),
+            ),
+        )?
+        return Ok(true)
+    }
+    if option.is_some(e.call) {
+        return Ok(false)
+    }
+    let Some(
+        tpl,
+    ) = intern_cutoff_template(
+        mut tx,
+        h,
+        e.cutoff.frame,
+        clone(e.cutoff.route),
+        clone(e.cutoff.tools_pos),
+    )? else {
+        return Ok(false)
+    }
+    let mut flags = 0u8
+    if e.cutoff.policy == AUTO_COMPACT {
+        flags = flags | 1u8
+    }
+    if e.stream {
+        flags = flags | 2u8
+    }
+    if let Some(_) = store.fetch(tx, h.effects, key)? {
+        let _ = store.delete(mut tx, h.effects, key)?
+    }
+    delete_effect_state(mut tx, h, key)?
+    store.put(
+        mut tx,
+        h.effect_slots,
+        sk,
+        SealedModel(
+            tpl,
+            int.truncate(e.cutoff.tail_pos),
+            e.deadline,
+            tid.version,
+            int.truncate(tid.index),
+            int.truncate(e.reserve),
+            flags,
+        ),
+    )?
+    Ok(true)
+}
 
 fn apply_progress(mut e: Effect, progress: EffectProgress) {
     match progress {
@@ -163,6 +687,21 @@ fn delete_effect_state(mut tx: store.Tx, h: Handles, key: EffectKey) -> Result[(
     Ok(())
 }
 
+fn delete_effect(mut tx: store.Tx, h: Handles, key: EffectKey) -> Result[(), store.Error] {
+    if let Some(sk) = effect_state_key(key) {
+        if let Some(_) = store.fetch(tx, h.effect_slots, sk)? {
+            let _ = store.delete(mut tx, h.effect_slots, sk)?
+        }
+        if let Some(_) = store.fetch(tx, h.effect_states, sk)? {
+            let _ = store.delete(mut tx, h.effect_states, sk)?
+        }
+    }
+    if let Some(_) = store.fetch(tx, h.effects, key)? {
+        let _ = store.delete(mut tx, h.effects, key)?
+    }
+    Ok(())
+}
+
 fn put_effect_progress(
     mut tx: store.Tx,
     h: Handles,
@@ -171,6 +710,51 @@ fn put_effect_progress(
     progress: EffectProgress,
 ) -> Result[(), store.Error] {
     if let Some(sk) = effect_state_key(key) {
+        if let Some(slot) = store.fetch(tx, h.effect_slots, sk)? {
+            match (slot, progress) {
+                (
+                    SealedModel(tpl, tail, _, tver, tidx, _, _),
+                    ModelSettled(at, dispatches),
+                ) if at <= 4294967295u64 && dispatches <= 255u64 => {
+                    delete_effect_state(mut tx, h, key)?
+                    return store.put(
+                        mut tx,
+                        h.effect_slots,
+                        sk,
+                        SettledModel(
+                            tpl,
+                            tail,
+                            tver,
+                            tidx,
+                            int.truncate(at),
+                            int.truncate(dispatches),
+                        ),
+                    )
+                },
+                (
+                    SealedTool(tpl, tail, _, tver, tidx, asst_pos, ord),
+                    ToolSettled(at, dispatches),
+                ) if at <= 4294967295u64 && dispatches <= 255u64 => {
+                    delete_effect_state(mut tx, h, key)?
+                    return store.put(
+                        mut tx,
+                        h.effect_slots,
+                        sk,
+                        SettledTool(
+                            tpl,
+                            tail,
+                            tver,
+                            tidx,
+                            int.truncate(at),
+                            int.truncate(dispatches),
+                            asst_pos,
+                            ord,
+                        ),
+                    )
+                },
+                _ => (),
+            }
+        }
         return store.put(mut tx, h.effect_states, sk, progress)
     }
     let mut full = take base
@@ -210,10 +794,34 @@ fn overlay_effect_at(
 }
 
 fn fetch_effect(tx: store.Tx, h: Handles, key: EffectKey) -> Result[Option[Effect], store.Error] {
+    if let Some(sk) = effect_state_key(key) {
+        if let Some(slot) = store.fetch(tx, h.effect_slots, sk)? {
+            let expanded = expand_compact_effect_tx(tx, h, slot)?
+            return Ok(Some(overlay_effect(tx, h, key, take expanded)?))
+        }
+    }
     let Some(take saved) = store.fetch(tx, h.effects, key)? else {
         return Ok(None)
     }
     Ok(Some(overlay_effect(tx, h, key, take saved)?))
+}
+
+fn fetch_effect_at(
+    reader: store.Reader,
+    snap: store.Snapshot,
+    h: Handles,
+    key: EffectKey,
+) -> Result[Option[Effect], store.Error] waits {
+    if let Some(sk) = effect_state_key(key) {
+        if let Some(slot) = store.get(reader, snap, h.effect_slots, sk)? {
+            let expanded = expand_compact_effect_at(reader, snap, h, slot)?
+            return Ok(Some(overlay_effect_at(reader, snap, h, key, take expanded)?))
+        }
+    }
+    let Some(take saved) = store.get(reader, snap, h.effects, key)? else {
+        return Ok(None)
+    }
+    Ok(Some(overlay_effect_at(reader, snap, h, key, take saved)?))
 }
 
 fn put_effect_full(
@@ -222,10 +830,17 @@ fn put_effect_full(
     key: EffectKey,
     e: Effect,
 ) -> Result[(), store.Error] {
+    if let Some(sk) = effect_state_key(key) {
+        if let Some(_) = store.fetch(tx, h.effect_slots, sk)? {
+            let _ = store.delete(mut tx, h.effect_slots, sk)?
+        }
+    }
     delete_effect_state(mut tx, h, key)?
     store.put(mut tx, h.effects, key, e)
 }
 
+// S&R-2 hook: replace this scan+point-delete loop with `store.delete_range`
+// once range tombstones land in Store.
 fn delete_range_u64[V](
     mut tx: store.Tx,
     table: store.Table[u64, V],
@@ -271,6 +886,13 @@ fn view_size(v: View) -> u64 {
 fn detail_size(d: EntryDetail) -> u64 {
     match d {
         DisplayLine => 8u64,
+        AssistantCallIds(ids) => {
+            let mut size = 16u64
+            for id in ids {
+                size += 8u64 + string.byte_len(id)
+            }
+            size
+        },
         AssistantCalls(calls) => {
             let mut size = 16u64
             for c in calls {
@@ -316,7 +938,29 @@ fn entry_size(tx: store.Tx, h: Handles, at: u64) -> Result[u64, Refused] {
     Ok(size)
 }
 
+fn compact_slot_settled_before(slot: CompactEffect, base: u64) -> bool {
+    match slot {
+        SettledModel(_, tail, ..) | SettledTool(_, tail, ..) => int.widen(tail) < base,
+        _ => false,
+    }
+}
+
 fn prune_effects(mut tx: store.Tx, h: Handles, base: u64) -> Result[(), Refused] {
+    let mut slot_keys: List[u64] = list.new()
+    {
+        let mut rows = store.range(tx, h.effect_slots, Unbounded, Unbounded) ?=> |_| Storage
+        while let Some((sk, slot)) = kept(store.next_in(tx, mut rows))? {
+            if compact_slot_settled_before(slot, base) {
+                list.push(mut slot_keys, sk)
+            }
+        }
+    }
+    for sk in slot_keys {
+        let _ = kept(store.delete(mut tx, h.effect_slots, sk))?
+        if let Some(_) = kept(store.fetch(tx, h.effect_states, sk))? {
+            let _ = kept(store.delete(mut tx, h.effect_states, sk))?
+        }
+    }
     let mut keys: List[EffectKey] = list.new()
     {
         let mut rows = store.range(tx, h.effects, Unbounded, Unbounded) ?=> |_| Storage
@@ -338,6 +982,33 @@ fn prune_effects(mut tx: store.Tx, h: Handles, base: u64) -> Result[(), Refused]
         if let Some(_) = kept(store.fetch(tx, h.effect_deadlines, key))? {
             let _ = kept(store.delete(mut tx, h.effect_deadlines, key))?
         }
+    }
+    // Prune unused cutoff templates from older frames, keeping any still referenced.
+    let mut live_templates: std.set.Set[u64] = std.set.new()
+    {
+        let mut rows = store.range(tx, h.effect_slots, Unbounded, Unbounded) ?=> |_| Storage
+        while let Some((_, slot)) = kept(store.next_in(tx, mut rows))? {
+            let tpl: u64 = match slot {
+                SealedModel(t, ..)
+                    | SealedTool(t, ..)
+                    | SettledModel(t, ..)
+                    | SettledTool(t, ..) => int.widen(t),
+            }
+            let _ = std.set.insert(mut live_templates, tpl)
+        }
+    }
+    let last_tpl = kept(store.fetch(tx, h.meta, META_LAST_TEMPLATE))?
+    let mut dead_tpls: List[u64] = list.new()
+    {
+        let mut rows = store.range(tx, h.cutoff_templates, Unbounded, Unbounded) ?=> |_| Storage
+        while let Some((id, ct)) = kept(store.next_in(tx, mut rows))? {
+            if ct.frame < base && !std.set.contains(live_templates, id) && last_tpl != Some(id) {
+                list.push(mut dead_tpls, id)
+            }
+        }
+    }
+    for id in dead_tpls {
+        let _ = kept(store.delete(mut tx, h.cutoff_templates, id))?
     }
     Ok(())
 }
@@ -452,8 +1123,8 @@ pub fn read_effect(
     h: Handles,
     key: EffectKey,
 ) -> Result[Option[Effect], store.Error] waits {
-    let row = match store.get(reader, snap, h.effects, key)? {
-        Some(take e) => Some(overlay_effect_at(reader, snap, h, key, take e)?),
+    let row = match fetch_effect_at(reader, snap, h, key)? {
+        Some(take e) => Some(take e),
         None => store.get(reader, snap, h.history_effects, key)?,
     }
     let Some(take saved) = take row else {

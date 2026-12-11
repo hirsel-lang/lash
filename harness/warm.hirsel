@@ -38,8 +38,7 @@ fn cancel_warm(mut tx: store.Tx, h: Handles, mut s: Session) -> Result[(), Refus
             if let Some(e) = kept(fetch_effect(tx, h, key))? {
                 disarm_deadline(mut tx, h, key, e.phase)?
                 cancel_trigger(mut tx, h, e.trigger)?
-                let _ = kept(store.delete(mut tx, h.effects, key))?
-                kept(delete_effect_state(mut tx, h, key))?
+                kept(delete_effect(mut tx, h, key))?
             }
         },
         None => (),
@@ -74,7 +73,7 @@ fn warm_wake[G: send, App: inert + send](
     if !enabled {
         s.warm = None
         s.warm_left = 0u64
-        return kept(store.put(mut tx, h.session, 0u64, s))
+        return kept(put_session(mut tx, h, s, false))
     }
     let Some(previous) = kept(effect_in(tx, h, model))? else {
         return Error(Malformed("last model effect"))
@@ -95,7 +94,7 @@ fn warm_wake[G: send, App: inert + send](
     seal(mut tx, h, w, key, take e)?
     s.warm_left -= 1u64
     s.warm = Some(Warming(key))
-    kept(store.put(mut tx, h.session, 0u64, s))
+    kept(put_session(mut tx, h, s, false))
 }
 
 fn settle_warm[G: send, App: inert + send](
@@ -106,8 +105,7 @@ fn settle_warm[G: send, App: inert + send](
     key: EffectKey,
     receipt: Option[Receipt],
 ) -> Result[(), Refused] {
-    let _ = kept(store.delete(mut tx, h.effects, key))?
-    kept(delete_effect_state(mut tx, h, key))?
+    kept(delete_effect(mut tx, h, key))?
     let mut s = session_of(tx, h)?
     s.warm = None
     if let Some(Model(answer)) = receipt {
@@ -121,7 +119,7 @@ fn settle_warm[G: send, App: inert + send](
     if let None = s.warm {
         s.warm_left = 0u64
     }
-    kept(store.put(mut tx, h.session, 0u64, s))
+    kept(put_session(mut tx, h, s, false))
 }
 
 fn expire_warm(
@@ -143,7 +141,7 @@ fn expire_warm(
         return Ok(())
     }
     cancel_warm(mut tx, h, mut s)?
-    kept(store.put(mut tx, h.session, 0u64, s))
+    kept(put_session(mut tx, h, s, false))
 }
 
 fn same_effect(a: EffectKey, b: EffectKey) -> bool {
@@ -155,6 +153,32 @@ fn effect_active(tx: store.Tx, h: Handles, key: EffectKey) -> Result[bool, store
         return active(tx, h, key.run)
     }
     let Some(s) = store.fetch(tx, h.session, 0u64)? else {
+        return Ok(false)
+    }
+    if let Some(_) = store.fetch(tx, h.active, 0u64)? {
+        return Ok(false)
+    }
+    Ok(
+        match s.warm {
+            Some(Warming(current)) => s.active_run == None && same_effect(current, key),
+            _ => false,
+        },
+    )
+}
+
+fn effect_active_at(
+    read_handle: store.Reader,
+    snap: store.Snapshot,
+    h: Handles,
+    key: EffectKey,
+) -> Result[bool, store.Error] waits {
+    if key.kind != WARM {
+        return active_at(read_handle, snap, h, key.run)
+    }
+    let Some(s) = store.get(read_handle, snap, h.session, 0u64)? else {
+        return Ok(false)
+    }
+    if let Some(_) = store.get(read_handle, snap, h.active, 0u64)? {
         return Ok(false)
     }
     Ok(

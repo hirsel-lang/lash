@@ -67,6 +67,11 @@ pub fn command[G: send, App: inert + send](
     )
 }
 
+fn inbox_digest(raw: Bytes) -> Bytes {
+    let full = digest(raw)
+    clone(list.slice(full, 0u64, 16u64))
+}
+
 fn lodge[G: send, App: inert + send](
     mut tx: store.Tx,
     h: Handles,
@@ -78,7 +83,7 @@ fn lodge[G: send, App: inert + send](
     let Some(raw) = encoded(item) else {
         return Error(Malformed("item"))
     }
-    let d = digest(raw)
+    let d = inbox_digest(raw)
     if let Some(seen) = kept(store.fetch(tx, h.inbox, key))? {
         if seen.digest != d {
             return Error(Conflict)
@@ -86,6 +91,7 @@ fn lodge[G: send, App: inert + send](
         return Ok(clone(seen.disposition))
     }
     let mut s = session_of(tx, h)?
+    let had_warm = option.is_some(s.warm) || s.warm_left != 0u64
     cancel_warm(mut tx, h, mut s)?
     let seq = s.next_seq
     s.next_seq = seq + 1u64
@@ -101,7 +107,7 @@ fn lodge[G: send, App: inert + send](
                     key,
                     Received(digest: take d, disposition: Applied),
                 ))?
-                kept(store.put(mut tx, h.session, 0u64, s))?
+                kept(put_session(mut tx, h, s, false))?
                 return Ok(Applied)
             },
             Command(Compact(cut)) => {
@@ -125,7 +131,7 @@ fn lodge[G: send, App: inert + send](
                     key,
                     Received(digest: take d, disposition: Placed(id)),
                 ))?
-                start_input_run(mut tx, h, a, w, mut s, caller, take text, None)?
+                start_input_run(mut tx, h, a, w, mut s, caller, take text, None, had_warm)?
                 return Ok(Placed(id))
             },
             NoTools(take text) => {
@@ -138,12 +144,12 @@ fn lodge[G: send, App: inert + send](
                     key,
                     Received(digest: take d, disposition: Placed(id)),
                 ))?
-                start_input_run(mut tx, h, a, w, mut s, caller, take text, take restore)?
+                start_input_run(mut tx, h, a, w, mut s, caller, take text, take restore, true)?
                 return Ok(Placed(id))
             },
         }
     }
-    kept(store.put(mut tx, h.session, 0u64, s))?
+    kept(put_session(mut tx, h, clone(s), false))?
     kept(store.put(
         mut tx,
         h.inbox,
@@ -167,6 +173,7 @@ fn start_input_run[G: send, App: inert + send](
     caller: store.Caller,
     take text: String,
     take restore_narrow: Option[Narrow],
+    session_dirty: bool,
 ) -> Result[(), Refused] {
     let _ = append(mut tx, h, a, mut s, User(take text))?
     let id = s.next_run
@@ -183,9 +190,9 @@ fn start_input_run[G: send, App: inert + send](
         spend: Spend(known: 0u64, reserved: 0u64, unresolved: 0u64),
     )
     if a.pressure != None || list.len(a.sections) > 0u64 || a.prompt_view != None {
-        kept(store.put(mut tx, h.session, 0u64, clone(s)))?
+        kept(put_active_run(mut tx, h, s, id, clone(run)))?
     }
-    prepare_with(mut tx, h, a, w, mut s, id, take run, true, false)
+    prepare_with(mut tx, h, a, w, mut s, id, take run, session_dirty, false)
 }
 
 fn queue_empty(tx: store.Tx, h: Handles) -> Result[bool, Refused] {
@@ -272,10 +279,11 @@ fn boundary[G: send, App: inert + send](
                 clone(row.key.caller),
                 take text,
                 take restore_narrow,
+                true,
             )
         }
     }
-    kept(store.put(mut tx, h.session, 0u64, s))
+    kept(put_session(mut tx, h, s, false))
 }
 
 // Early input from the run's caller joins the run at its prepare, in enqueue

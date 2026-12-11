@@ -83,22 +83,13 @@ fn finish(
     warm: Option[(KeepWarm, u64)],
 ) -> Result[(), Refused] {
     let mut run = take r
-    let shown = match why {
-        Answered => "answered",
-        OutOfRounds => "out of rounds",
-        Stopped(reason) => if string.byte_len(reason) > 0u64 {
-            "stopped: \(reason)"
-        } else {
-            "stopped"
-        },
-        Cancelled => "cancelled"
-    }
     let round = run.round
     if let Some(take narrow) = replace(mut run.restore_narrow, None) {
         s.tools_narrow = take narrow
     }
     meter_finish(mut tx, h)?
     disarm_run_deadline(mut tx, h, id)?
+    kept(clear_active_run(mut tx, h))?
     run.phase = Finished(take why)
     kept(store.put(mut tx, h.runs, id, run))?
     s.active_run = None
@@ -116,8 +107,7 @@ fn finish(
             answered_ms,
         )?
     }
-    kept(store.put(mut tx, h.session, 0u64, s))?
-    status(mut tx, h, take shown)
+    kept(put_session(mut tx, h, s, false))
 }
 
 // Only the run's caller may cancel. A repeated cancel returns the terminal
@@ -129,7 +119,7 @@ pub fn cancel(
     caller: store.Caller,
     id: u64,
 ) -> Result[Finish, Refused] {
-    let Some(take found) = kept(store.fetch(tx, h.runs, id))? else {
+    let Some(take found) = kept(fetch_run(tx, h, id))? else {
         return Error(Malformed("no such run"))
     }
     let mut run = take found
@@ -171,6 +161,19 @@ pub fn cancel(
     Ok(Cancelled)
 }
 
+fn effect_started(
+    tx: store.Tx,
+    h: Handles,
+    trigger: Option[runner.triggers.Id],
+) -> Result[bool, Refused] {
+    if let Some(tid) = trigger {
+        if let Some(p) = kept(runner.triggers.fetch_pending(tx, h.triggers, tid))? {
+            return Ok(runner.triggers.attempts(p) > 0u64)
+        }
+    }
+    Ok(false)
+}
+
 fn cancel_effect(
     mut tx: store.Tx,
     h: Handles,
@@ -198,6 +201,7 @@ fn cancel_effect(
             false
         },
         Dispatched(_) => true,
+        Sealed => effect_started(tx, h, e.trigger)?,
         _ => false,
     }
     disarm_deadline(mut tx, h, key, e.phase)?
@@ -489,7 +493,7 @@ pub fn decide[G: send, App: inert + send](
     caller: store.Caller,
     take d: Decision,
 ) -> Result[Ruling, Refused] {
-    let Some(run) = kept(store.fetch(tx, h.runs, d.run))? else {
+    let Some(run) = kept(fetch_run(tx, h, d.run))? else {
         return Error(Malformed("no such run"))
     }
     if run.caller.issuer != caller.issuer || run.caller.subject != caller.subject {
@@ -709,7 +713,7 @@ fn seal(
     key: EffectKey,
     take e: Effect,
 ) -> Result[(), Refused] {
-    seal_due(mut tx, h, w, key, take e, None, AfterCommit)
+    seal_due(mut tx, h, w, key, take e, None, AfterCommit, None)
 }
 
 fn seal_with(
@@ -719,8 +723,9 @@ fn seal_with(
     key: EffectKey,
     take e: Effect,
     wake_due: Option[u64],
+    asst_pos: Option[u64],
 ) -> Result[(), Refused] {
-    seal_due(mut tx, h, w, key, take e, wake_due, AfterCommit)
+    seal_due(mut tx, h, w, key, take e, wake_due, AfterCommit, asst_pos)
 }
 
 fn seal_due(
@@ -731,6 +736,7 @@ fn seal_due(
     take e: Effect,
     wake_due: Option[u64],
     due: runner.triggers.Due,
+    asst_pos: Option[u64],
 ) -> Result[(), Refused] {
     let mut sealed = take e
     let id = armed(runner.triggers.write(mut tx, h.triggers, w.entries, w.effect, key, due))?
@@ -745,6 +751,9 @@ fn seal_due(
     }
     sealed.trigger = Some(id)
     sealed.phase = Sealed
+    if kept(try_put_compact_sealed(mut tx, h, key, sealed, asst_pos))? {
+        return Ok(())
+    }
     kept(put_effect_full(mut tx, h, key, sealed))
 }
 
@@ -771,7 +780,8 @@ fn handle_effect_due[G: send, App: inert + send](
     if let Some(d) = kept(store.fetch(tx, h.run_deadlines, id))? {
         if t >= d.due {
             let _ = kept(store.delete(mut tx, h.run_deadlines, id))?
-            cancel_timed_wake(mut tx, h, d.park, d.trigger)?
+            let tid = trigger_id_in_tx(mut tx, d.trigger_ver, d.trigger_idx)
+            cancel_timed_wake(mut tx, h, d.park, tid)?
         }
     }
     inspect(mut tx, h, a, w, key)?
@@ -779,7 +789,7 @@ fn handle_effect_due[G: send, App: inert + send](
     if s.active_run != Some(id) {
         return Ok(())
     }
-    let Some(run) = kept(store.fetch(tx, h.runs, id))? else {
+    let Some(run) = kept(fetch_run(tx, h, id))? else {
         return Ok(())
     }
     let mut due_keys: List[EffectKey] = list.new()
@@ -865,7 +875,7 @@ fn retry_sealed_effect(
     if let Sealed = e.phase {
         if now(mut tx) < e.deadline && trigger_out_of_bytes(tx, h, e.trigger)? {
             let due = settle_due(mut tx, from_settle)
-            return seal_due(mut tx, h, w, key, take e, None, due)
+            return seal_due(mut tx, h, w, key, take e, None, due, None)
         }
     }
     Ok(())
@@ -908,7 +918,7 @@ fn advance_with[G: send, App: inert + send](
     if s.active_run != Some(id) {
         return Ok(())
     }
-    let Some(take found) = kept(store.fetch(tx, h.runs, id))? else {
+    let Some(take found) = kept(fetch_run(tx, h, id))? else {
         return Error(Malformed("active run"))
     }
     let run = take found
@@ -934,7 +944,20 @@ fn advance_with[G: send, App: inert + send](
         AwaitingRound(
             round,
             n,
-        ) => step_round_with(mut tx, h, a, w, mut s, id, take run, round, n, true, from_settle),
+        ) => step_round_with(
+            mut tx,
+            h,
+            a,
+            w,
+            mut s,
+            id,
+            take run,
+            round,
+            n,
+            true,
+            from_settle,
+            None,
+        ),
         Finished(_) => Ok(()),
     }
 }
@@ -1001,9 +1024,7 @@ fn prepare_request_with[G: send, App: inert + send](
     let mut run = take r
     let planned = plan(mut tx, h, a, mut s)?
     if session_dirty || planned {
-        kept(store.put(mut tx, h.session, 0u64, clone(s)))?
-    } else {
-        kept(store.put(mut tx, h.meta, META_ACTIVE_NEXT_POS, s.next_pos))?
+        kept(put_session(mut tx, h, clone(s), planned))?
     }
     let omit = viewed(tx, h, a, s, id, run.round)?
     let key = EffectKey(run: id, round: run.round, kind: MODEL, ordinal: 0u64)
@@ -1049,11 +1070,10 @@ fn prepare_request_with[G: send, App: inert + send](
         None
     }
     let due = settle_due(mut tx, from_settle)
-    seal_due(mut tx, h, w, key, take e, wake_due, due)?
+    seal_due(mut tx, h, w, key, take e, wake_due, due, None)?
     run.spend.reserved += a.limits.model_reserve
     run.phase = AwaitingModel(run.round)
-    kept(store.put(mut tx, h.runs, id, run))?
-    status(mut tx, h, "thinking")
+    kept(put_active_run(mut tx, h, s, id, take run))
 }
 
 // After recording the answer: one member row per returned call, in model
@@ -1075,13 +1095,13 @@ fn derive[G: send, App: inert + send](
     let Some(e) = kept(fetch_effect(tx, h, model_key))? else {
         return Error(Malformed("model effect"))
     }
-    let answer = match e.phase {
-        Settled(Model(answer)) => clone(answer),
+    let (answer, asst_pos): (Answer, Option[u64]) = match e.phase {
+        Settled(Model(answer)) => (clone(answer), None),
         ModelAt(at) => {
             let Some(Assistant(take answer)) = kept(entry_in(tx, h, at))? else {
                 return Error(Malformed("model answer"))
             }
-            take answer
+            (take answer, Some(at))
         },
         _ => return Error(Malformed("model answer")),
     }
@@ -1099,6 +1119,7 @@ fn derive[G: send, App: inert + send](
         e.cutoff,
         coalesce,
         true,
+        asst_pos,
     )
 }
 
@@ -1116,6 +1137,7 @@ fn derive_calls[G: send, App: inert + send](
     cutoff: Cutoff,
     coalesce: bool,
     session_dirty: bool,
+    asst_pos: Option[u64],
 ) -> Result[(), Refused] {
     let mut run = take r
     if list.len(calls) == 0u64 {
@@ -1148,12 +1170,41 @@ fn derive_calls[G: send, App: inert + send](
         if ordinal >= a.limits.calls {
             member.phase = Settled(Tool(Failed("too many calls in one answer")))
         }
-        kept(store.put(mut tx, h.effects, key, member))?
+        let direct_outside: Option[(Repeat, Option[u64])] = if coalesce {
+            match member.phase {
+                Pending => if let Some(t) = tool_of(a, given.name) {
+                    match t.run {
+                        Outside(_, repeat, _) => Some((
+                            clone(repeat),
+                            if t.repair == None {
+                                asst_pos
+                            } else {
+                                None
+                            },
+                        )),
+                        _ => None,
+                    }
+                } else {
+                    None
+                },
+                _ => None,
+            }
+        } else {
+            None
+        }
+        if let Some((take repeat, compact_pos)) = take direct_outside {
+            member.repeat = take repeat
+            member.deadline = tool_deadline(now(mut tx), a.limits.tool_ms, member.deadline)
+            let seal_when = settle_due(mut tx, list.len(calls) > 1u64)
+            seal_due(mut tx, h, w, key, take member, None, seal_when, compact_pos)?
+        } else {
+            kept(store.put(mut tx, h.effects, key, member))?
+        }
         ordinal += 1u64
     }
     meter_tools(mut tx, h, order.min(ordinal, a.limits.calls))?
     run.phase = AwaitingRound(round, ordinal)
-    kept(store.put(mut tx, h.runs, id, clone(run)))?
+    kept(put_active_run(mut tx, h, s, id, clone(run)))?
     if coalesce {
         return step_round_with(
             mut tx,
@@ -1166,13 +1217,10 @@ fn derive_calls[G: send, App: inert + send](
             round,
             ordinal,
             session_dirty,
-            true,
+            ordinal > 1u64,
+            asst_pos,
         )
     }
-    if !session_dirty {
-        kept(store.put(mut tx, h.meta, META_ACTIVE_NEXT_POS, s.next_pos))?
-    }
-    status(mut tx, h, "calling tools")?
     let _ = arm_kick(mut tx, h, w)?
     Ok(())
 }
@@ -1238,7 +1286,7 @@ fn admit_member[G: send, App: inert + send](
     let tool_cutoff = Cutoff(
         frame: cutoff.frame,
         tail_pos: cutoff.tail_pos,
-        route: string.new(),
+        route: clone(cutoff.route),
         policy: 0u64,
         tools_pos: clone(cutoff.tools_pos),
         omit: list.new(),
@@ -1299,7 +1347,7 @@ fn step_round[G: send, App: inert + send](
     round: u64,
     n: u64,
 ) -> Result[(), Refused] {
-    step_round_with(mut tx, h, a, w, mut s, id, take r, round, n, true, false)
+    step_round_with(mut tx, h, a, w, mut s, id, take r, round, n, true, false, None)
 }
 
 fn step_round_with[G: send, App: inert + send](
@@ -1314,6 +1362,7 @@ fn step_round_with[G: send, App: inert + send](
     n: u64,
     session_dirty: bool,
     from_settle: bool,
+    asst_pos: Option[u64],
 ) -> Result[(), Refused] {
     let mut open = false
     // Whether an open member has a worker or a sealed call; a round whose
@@ -1361,7 +1410,7 @@ fn step_round_with[G: send, App: inert + send](
             open = true
             working = true
             if now(mut tx) < e.deadline && trigger_out_of_bytes(tx, h, e.trigger)? {
-                seal_due(mut tx, h, w, key, take e, None, seal_when)?
+                seal_due(mut tx, h, w, key, take e, None, seal_when, None)?
             }
             continue
         }
@@ -1396,7 +1445,7 @@ fn step_round_with[G: send, App: inert + send](
                 working = true
                 e.repeat = Once
                 e.deadline = tool_deadline(now(mut tx), a.limits.tool_ms, e.deadline)
-                seal_due(mut tx, h, w, key, take e, None, seal_when)?
+                seal_due(mut tx, h, w, key, take e, None, seal_when, None)?
             } else {
                 e.phase = Settled(Tool(Gone))
                 kept(put_effect_full(mut tx, h, key, e))?
@@ -1409,9 +1458,6 @@ fn step_round_with[G: send, App: inert + send](
         match run {
             Inside(f) => {
                 if ran_inside {
-                    if !session_dirty {
-                        kept(store.put(mut tx, h.meta, META_ACTIVE_NEXT_POS, s.next_pos))?
-                    }
                     let _ = arm_kick(mut tx, h, w)?
                     return Ok(())
                 }
@@ -1458,26 +1504,21 @@ fn step_round_with[G: send, App: inert + send](
                 working = true
                 e.repeat = clone(repeat)
                 e.deadline = tool_deadline(now(mut tx), a.limits.tool_ms, e.deadline)
-                seal_due(mut tx, h, w, key, take e, None, seal_when)?
+                let compact_pos = if i < n {
+                    match tool_of(a, call.name) {
+                        Some(t) if t.repair == None => asst_pos,
+                        _ => None,
+                    }
+                } else {
+                    None
+                }
+                seal_due(mut tx, h, w, key, take e, None, seal_when, compact_pos)?
             },
             Mcp(_) => return Error(Malformed("member tool")),
         }
     }
     if open {
-        if !working {
-            kept(store.put(mut tx, h.session, 0u64, s))?
-        } else if !session_dirty {
-            kept(store.put(mut tx, h.meta, META_ACTIVE_NEXT_POS, s.next_pos))?
-        }
-        return show_status(
-            mut tx,
-            h,
-            if working {
-                "calling tools"
-            } else {
-                "waiting"
-            },
-        )
+        return Ok(())
     }
     present(mut tx, h, a, w, mut s, id, take r, round, n)
 }
@@ -1632,7 +1673,7 @@ fn present_single[G: send, App: inert + send](
             return finish(mut tx, h, w, mut s, id, take run, Stopped("no progress"), None)
         }
     }
-    prepare_with(mut tx, h, a, w, mut s, id, take run, false, true)
+    prepare_with(mut tx, h, a, w, mut s, id, take run, false, false)
 }
 
 // A deadline fired for one effect. A settled effect is left alone. Otherwise
@@ -1654,7 +1695,7 @@ fn inspect[G: send, App: inert + send](
     }
     let dispatched = match e.phase {
         Dispatched(_) => true,
-        Sealed => false,
+        Sealed => effect_started(tx, h, e.trigger)?,
         Parked(id) => {
             cancel_wake(mut tx, h, id)?;
             false
@@ -1699,7 +1740,7 @@ fn model_closed(
     reserve: u64,
     doubted: bool,
 ) -> Result[(), Refused] {
-    let Some(take found) = kept(store.fetch(tx, h.runs, key.run))? else {
+    let Some(take found) = kept(fetch_run(tx, h, key.run))? else {
         return Ok(())
     }
     let mut run = take found
@@ -1720,6 +1761,9 @@ fn model_closed(
 pub type Permit: codec + send = Go(u64) | Doubt | Shut
 
 fn active(tx: store.Tx, h: Handles, run: u64) -> Result[bool, store.Error] {
+    if let Some(a) = store.fetch(tx, h.active, 0u64)? {
+        return Ok(a.id == run)
+    }
     let Some(s) = store.fetch(tx, h.session, 0u64)? else {
         return Ok(false)
     }
@@ -1731,9 +1775,32 @@ fn active(tx: store.Tx, h: Handles, run: u64) -> Result[bool, store.Error] {
     )
 }
 
-// begin(E) records the dispatch before the worker may send. A Once effect
-// whose earlier attempt began and never settled is in doubt at once; it never
-// waits for its deadline and never sends again.
+fn active_at(
+    read_handle: store.Reader,
+    snap: store.Snapshot,
+    h: Handles,
+    run: u64,
+) -> Result[bool, store.Error] waits {
+    if let Some(a) = store.get(read_handle, snap, h.active, 0u64)? {
+        return Ok(a.id == run)
+    }
+    let Some(s) = store.get(read_handle, snap, h.session, 0u64)? else {
+        return Ok(false)
+    }
+    Ok(
+        match s.active_run {
+            Some(r) => r == run,
+            None => false
+        },
+    )
+}
+
+// begin(E) records the dispatch before the worker may send. On Attempt 1 of a
+// fresh Sealed effect, Runner's attempt fence (`runner.triggers.start` +
+// `trigger_snapshot`) already commits attempt=1 durably before dispatch, so
+// `effect()` skips `begin()` on the happy path; if Attempt 1 crashes before
+// settling, Attempt 2 (`n > 1`) enters `begin()` with `phase == Sealed` and
+// treats Attempt 1 as already dispatched.
 fn begin(
     mut tx: store.Tx,
     h: Handles,
@@ -1754,9 +1821,27 @@ fn begin(
         return Ok(Shut)
     }
     let n = runner.triggers.number(attempt)
-    match e.phase {
-        Sealed => if (e.dispatches > 0u64 || key.kind == WARM) && now(mut tx) >= e.deadline {
-            return Ok(Shut)
+    let prior_dispatches = match e.phase {
+        Sealed if n == 1u64 => {
+            if (e.dispatches > 0u64 || key.kind == WARM) && now(mut tx) >= e.deadline {
+                return Ok(Shut)
+            }
+            e.dispatches
+        },
+        Sealed => {
+            // Attempt 1 ran under Runner's attempt fence without a separate begin commit.
+            let prior = e.dispatches + 1u64
+            let again = match e.repeat {
+                Once => false,
+                Repeatable(max) => e.stream && prior < max && now(mut tx) < e.deadline,
+            }
+            if !again {
+                return Ok(Doubt)
+            }
+            if charged_model(key.kind) {
+                resend_reserve(mut tx, h, key.run, e.reserve)?
+            }
+            prior
         },
         Dispatched(prev) => {
             if prev >= n {
@@ -1772,10 +1857,11 @@ fn begin(
             if charged_model(key.kind) {
                 resend_reserve(mut tx, h, key.run, e.reserve)?
             }
+            e.dispatches
         },
         _ => return Ok(Shut),
     }
-    let dispatches = e.dispatches + 1u64
+    let dispatches = prior_dispatches + 1u64
     put_effect_progress(mut tx, h, key, take e, Dispatched(n, dispatches))?
     Ok(Go(dispatches))
 }
@@ -1784,6 +1870,15 @@ fn begin(
 // settled, so its reservation becomes unresolved; the reserved bound stays
 // held for the new dispatch.
 fn resend_reserve(mut tx: store.Tx, h: Handles, id: u64, reserve: u64) -> Result[(), store.Error] {
+    if let Some(take a) = store.fetch(tx, h.active, 0u64)? {
+        if a.id == id {
+            let mut next = take a
+            let mut spend = expand_spend(next.spend)
+            spend.unresolved += reserve
+            next.spend = compact_spend(spend)
+            return store.put(mut tx, h.active, 0u64, take next)
+        }
+    }
     let Some(take found) = store.fetch(tx, h.runs, id)? else {
         return Ok(())
     }
@@ -1831,18 +1926,24 @@ fn hedge_attempt(
     let Repeatable(max) = e.repeat else {
         return Ok(false)
     }
-    let Dispatched(n) = view e.phase else {
+    if e.trigger != Some(runner.triggers.run_id(attempt)) {
         return Ok(false)
     }
-    if e.trigger != Some(runner.triggers.run_id(attempt)) || n != runner.triggers.number(attempt) {
-        return Ok(false)
+    let attempt_n = runner.triggers.number(attempt)
+    let current_dispatches = match e.phase {
+        Dispatched(n) if n == attempt_n => e.dispatches,
+        Sealed if attempt_n == 1u64 => e.dispatches + 1u64,
+        _ => return Ok(false),
     }
-    if !e.stream || e.dispatches != dispatches || e.dispatches >= max || now(mut tx) >= e.deadline {
+    if !e.stream
+        || current_dispatches != dispatches
+        || current_dispatches >= max
+        || now(mut tx) >= e.deadline {
         return Ok(false)
     }
     resend_reserve(mut tx, h, key.run, e.reserve)?
-    let dispatches = e.dispatches + 1u64
-    put_effect_progress(mut tx, h, key, take e, Dispatched(n, dispatches))?
+    let next_dispatches = current_dispatches + 1u64
+    put_effect_progress(mut tx, h, key, take e, Dispatched(attempt_n, next_dispatches))?
     Ok(true)
 }
 

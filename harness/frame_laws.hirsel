@@ -29,9 +29,9 @@ fn at_round(mut db: store.Db, round: u64) -> () waits {
         None,
         (store.copy_env(round), store.copy_env(h)),
         fn(mut tx, call_env) -> Result[(), store.Error] {
-            store.put(
+            lash.test_put_run(
                 mut tx,
-                call_env.1.runs,
+                call_env.1,
                 0u64,
                 lash.Run(
                     caller: alice(),
@@ -149,12 +149,12 @@ pub fn law_frames_open_once(parent: Dir, clock: Clock, random: Random, tasks: Ta
                 Assistant(lash.Answer(text: "a", calls: list.new(), stop: "end", usage: usage())),
             )?
             store.put(mut tx, call_env.entries, 3u64, User("u2"))?
-            let Some(take found) = store.fetch(tx, call_env.session, 0u64)? else {
+            let Some(take found) = lash.test_fetch_session(tx, call_env)? else {
                 return Error(Missing("session"))
             }
             let mut s = take found
             s.next_pos = 4u64
-            store.put(mut tx, call_env.session, 0u64, s)
+            lash.test_put_session(mut tx, call_env, s)
         },
     )
     match take grown {
@@ -490,12 +490,12 @@ fn seed_pressure_history(mut db: store.Db, n: u64) waits {
             for i in 4u64 .. env.1 {
                 store.put(mut tx, env.0.entries, i, User(clone(texts[i - 4u64])))?
             }
-            let Some(take found) = store.fetch(tx, env.0.session, 0u64)? else {
+            let Some(take found) = lash.test_fetch_session(tx, env.0)? else {
                 return Error(Missing("pressure session"))
             }
             let mut session = take found
             session.next_pos = env.1
-            store.put(mut tx, env.0.session, 0u64, session)
+            lash.test_put_session(mut tx, env.0, session)
         },
     )
     if let Ok(Committed(_)) = used {} else {
@@ -895,7 +895,7 @@ fn check_window_storage(
     let snap = store.snapshot(db)
     let session = option.unwrap(result.unwrap(store.get(reader, snap, h.session, 0u64)))
     let live_entries = result.unwrap(store.count_at(reader, snap, h.entries, Unbounded, Unbounded))
-        + result.unwrap(store.count_at(reader, snap, h.entry_details, Unbounded, Unbounded))
+        + result.unwrap(store.count_at(reader, snap, h.views, Included(1u64), Unbounded))
     let archived = result
         .unwrap(store.count_at(reader, snap, h.history_entries, Unbounded, Unbounded))
         + result.unwrap(store.count_at(reader, snap, h.history_details, Unbounded, Unbounded))
@@ -909,6 +909,7 @@ fn check_window_storage(
         )
     }
     let effects = result.unwrap(store.count_at(reader, snap, h.effects, Unbounded, Unbounded))
+        + result.unwrap(store.count_at(reader, snap, h.effect_slots, Unbounded, Unbounded))
     let runs = result.unwrap(store.count_at(reader, snap, h.runs, Unbounded, Unbounded))
     let frames = result.unwrap(store.count_at(reader, snap, h.frames, Unbounded, Unbounded))
     let old_effects = result
@@ -945,16 +946,11 @@ fn check_window_storage(
     let Some(at) = tool_at else {
         return Error("no tool result in active frame")
     }
-    let Some(
-        ResultDetail(raw, text),
-    ) = result.unwrap(store.get(reader, snap, h.entry_details, at)) else {
-        return Error("the tool entry has no canonical outcome or repeats the rendered bytes")
-    }
-    match (raw, text) {
-        (None, ViewText) if tool_bytes < 256u64 => (),
-        (
-            Some(Returned(Inline(body))),
-            OutcomeText,
+    let detail = result.unwrap(store.get(reader, snap, h.entry_details, at))
+    match detail {
+        None if tool_bytes < 256u64 => (),
+        Some(
+            ResultDetail(Some(Returned(Inline(body))), OutcomeText),
         ) if tool_bytes >= 256u64 && list.len(body) == tool_bytes => (),
         _ => return Error("the stored tool bytes do not match the view's bounds"),
     }
@@ -991,13 +987,8 @@ fn check_window_storage(
     let Some(answer) = answer_at else {
         return Error("no assistant answer in active frame")
     }
-    let Some(
-        AssistantCalls(calls),
-    ) = result.unwrap(store.get(reader, snap, h.entry_details, answer)) else {
-        return Error("the assistant entry copied the canonical answer")
-    }
-    if list.len(calls) != 0u64 {
-        return Error("the final answer has unexpected calls")
+    if let Some(_) = result.unwrap(store.get(reader, snap, h.entry_details, answer)) {
+        return Error("the final zero-call assistant entry wrote a redundant entry_details row")
     }
     let Some(
         SettledAssistantEvent("done", _, _, "end"),

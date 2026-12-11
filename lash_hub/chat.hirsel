@@ -581,8 +581,8 @@ fn follow_windows(
     mut c: runner.client.Client,
     start: TurnStart,
     mut turn: lash.gateway_http.OpenAiTurn,
-    statuses: runner.client.Subscription[()],
-    rows: runner.client.Subscription[()],
+    statuses: runner.client.Subscription[Option[String]],
+    rows: runner.client.Subscription[Option[String]],
 ) -> Result[(), u16] waits {
     let _ = runner.client.changed(mut c, rows, 0u64, WITHIN_MS) ?=> |_| 503u16
     let _ = runner.client.changed(mut c, statuses, 0u64, WITHIN_MS) ?=> |_| 503u16

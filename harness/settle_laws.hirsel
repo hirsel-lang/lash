@@ -1099,10 +1099,10 @@ fn cancel_model_race(
             ) = runner.triggers.start(mut tx, call_env.0.triggers, call_env.2, list.new())? else {
                 fail("cancel race: no granted attempt")
             }
-            let mut e = option.unwrap(store.fetch(tx, call_env.0.effects, call_env.1) ?=> Store)
+            let mut e = option.unwrap(lash.test_fetch_effect(tx, call_env.0, call_env.1) ?=> Store)
             e.phase = Dispatched(runner.triggers.number(attempt))
             e.dispatches = 1u64
-            store.put(mut tx, call_env.0.effects, call_env.1, e) ?=> Store
+            lash.test_put_effect(mut tx, call_env.0, call_env.1, e) ?=> Store
             Ok(attempt)
         },
     )

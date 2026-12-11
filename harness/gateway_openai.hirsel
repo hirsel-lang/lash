@@ -488,7 +488,7 @@ pub fn text_event(
 }
 
 pub fn fold_rows(
-    image: runner.client.Seen[()],
+    image: runner.client.Seen[Option[String]],
     chat: ChatRequest,
     mut turn: OpenAiTurn,
     emit: scoped fn(take Bytes) -> bool waits,
@@ -569,7 +569,12 @@ pub fn fold_rows(
                 } else {
                     ""
                 }
-                if !fold_activity(chat, turn, "\(name)\(marker): \(summary)", emit) {
+                let note = if string.byte_len(summary) > 0u64 {
+                    "\(name)\(marker): \(summary)"
+                } else {
+                    "\(name)\(marker)"
+                }
+                if !fold_activity(chat, turn, note, emit) {
                     return false
                 }
             },

@@ -62,16 +62,28 @@ fn line(tx: store.Tx, h: Handles, at: u64, e: Entry) -> Result[Option[View], Ref
                     clone(answer.stop),
                 ))
             },
-            ToolResult(
-                id,
-                _,
-                shown,
-            ) => Some(ToolEvent(
-                clone(id),
-                shown_tool_name(tx, h, at, id)?,
-                event_summary(shown.text),
-                shown.error,
-            )),
+            ToolResult(id, o, shown) => {
+                // Only keep inline text in ToolEvent when it is the sole copy (< 256 B
+                // matching the inline outcome). Larger or custom results live once in
+                // entry_details and omit the redundant 256-char preview copy here.
+                let summary = match o {
+                    Returned(
+                        Inline(raw_bytes),
+                    ) if string.byte_len(shown.text) < 256u64
+                        && raw_bytes == string.as_bytes(shown.text) => clone(shown.text),
+                    Failed(_)
+                        | Denied(_)
+                        | InDoubt
+                        | Gone if string.byte_len(shown.text) < 256u64 => clone(shown.text),
+                    _ => string.new(),
+                }
+                Some(ToolEvent(
+                    clone(id),
+                    shown_tool_name(tx, h, at, id)?,
+                    take summary,
+                    shown.error,
+                ))
+            },
             _ => None,
         },
     )
@@ -139,18 +151,72 @@ pub fn native_line(take v: View) -> View {
     }
 }
 
-fn status(mut tx: store.Tx, h: Handles, take text: String) -> Result[(), Refused] {
-    kept(store.put(mut tx, h.views, 0u64, Status(take text)))
+fn finish_status(why: Finish) -> String {
+    match why {
+        Answered => "answered",
+        OutOfRounds => "out of rounds",
+        Stopped(reason) => if string.byte_len(reason) > 0u64 {
+            "stopped: \(reason)"
+        } else {
+            "stopped"
+        },
+        Cancelled => "cancelled",
+    }
 }
 
-// Writes the status only when it changes, so a watcher sees no empty update.
-fn show_status(mut tx: store.Tx, h: Handles, take text: String) -> Result[(), Refused] {
-    if let Some(Status(current)) = kept(store.fetch(tx, h.views, 0u64))? {
-        if current == text {
-            return Ok(())
+fn session_status(tx: store.Tx, h: Handles) -> Result[String, store.Error] {
+    let Some(take raw_s) = store.fetch(tx, h.session, 0u64)? else {
+        return Ok("idle")
+    }
+    let mut s = take raw_s
+    let active = store.fetch(tx, h.active, 0u64)?
+    sync_session(mut s, None, take active)
+    let Some(id) = s.active_run else {
+        if s.next_run == 0u64 {
+            return Ok("idle")
+        }
+        return match fetch_run(tx, h, s.next_run - 1u64)? {
+            Some(Run(phase: Finished(why), ..)) => Ok(finish_status(why)),
+            _ => Ok("idle"),
         }
     }
-    status(mut tx, h, take text)
+    let Some(run) = fetch_run(tx, h, id)? else {
+        return Ok("idle")
+    }
+    match run.phase {
+        Preparing | AwaitingModel(_) => Ok("thinking"),
+        Summarizing => Ok("summarizing"),
+        AnswerReady(_, _) => Ok("calling tools"),
+        Finished(why) => Ok(finish_status(why)),
+        AwaitingRound(round, n) => {
+            let end = match next_ordinal(tx, h, id, round, n) {
+                Ok(v) => v,
+                Error(_) => n,
+            }
+            let mut open = false
+            let mut working = false
+            for i in 0u64 .. end {
+                let key = EffectKey(run: id, round: round, kind: TOOL, ordinal: i)
+                if let Some(e) = fetch_effect(tx, h, key)? {
+                    match e.phase {
+                        Settled(_) | ModelAt(_) | SummaryAt(_, _, _) | ToolAt(_) | Doubted => (),
+                        Held | Parked(_) => {
+                            open = true
+                        },
+                        _ => {
+                            open = true
+                            working = true
+                        },
+                    }
+                }
+            }
+            if open && !working {
+                Ok("waiting")
+            } else {
+                Ok("calling tools")
+            }
+        },
+    }
 }
 
 // ---- reads ----
@@ -223,12 +289,11 @@ pub fn window(
     h: Handles,
     caller: store.Caller,
     take w: Window,
-) -> Result[runner.Answer[()], Capacity] {
-    let t = view h.views
+) -> Result[runner.Answer[Option[String]], Capacity] {
     if reader_allowed(tx, h, caller)? {
         return visible_window(tx, h, w)
     }
-    runner.table_answer("window", t, Included(0u64), Excluded(0u64))
+    Ok(runner.Answer(value: None, covers: runner.covers()))
 }
 
 pub fn reader_allowed(tx: store.Tx, h: Handles, caller: store.Caller) -> Result[bool, Capacity] {
@@ -256,32 +321,56 @@ pub fn history_cuts(
     runner.table_answer("cuts", t, Included(0u64), Excluded(0u64))
 }
 
-fn visible_window(tx: store.Tx, h: Handles, w: Window) -> Result[runner.Answer[()], Capacity] {
+fn view_answer(
+    t: store.Table[u64, View],
+    take value: Option[String],
+    lo: store.Bound[u64],
+    hi: store.Bound[u64],
+) -> Result[runner.Answer[Option[String]], Capacity] {
+    let runner.Answer(covers: take covers, ..) = runner.table_answer("window", t, lo, hi)?
+    Ok(runner.Answer(value: take value, covers: take covers))
+}
+
+fn visible_window(
+    tx: store.Tx,
+    h: Handles,
+    w: Window,
+) -> Result[runner.Answer[Option[String]], Capacity] {
     let t = view h.views
     match w {
-        Status => runner.table_answer("window", t, Included(0u64), Included(0u64)),
+        Status => {
+            let text = match session_status(tx, h) {
+                Ok(take s) => take s,
+                Error(_) => fail("cannot read session status"),
+            }
+            Ok(runner.Answer(value: Some(take text), covers: runner.covers()))
+        },
         PendingTurn => {
-            // The status row is a presence marker. The queued message is not part of the transcript yet.
-            match queue_empty(tx, h) {
-                Ok(false) => runner.table_answer("window", t, Included(0u64), Included(0u64)),
-                Ok(true) => runner.table_answer("window", t, Included(0u64), Excluded(0u64)),
+            // Presence marker for queued ingress not yet in the transcript.
+            let pending = match queue_empty(tx, h) {
+                Ok(false) => Some("pending"),
+                Ok(true) => None,
                 Error(_) => fail("cannot read the pending turn"),
             }
+            Ok(runner.Answer(value: take pending, covers: runner.covers()))
         },
-        Transcript => runner.table_answer("window", t, Unbounded, Unbounded),
-        Tail(n) => {
-            let next = match store.fetch(tx, h.session, 0u64) {
-                Ok(Some(s)) => match effective_next_pos(tx, h, s) {
-                    Ok(p) => p + 1u64,
-                    _ => s.next_pos + 1u64,
-                },
-                _ => 1u64
+        Transcript => {
+            let text = match session_status(tx, h) {
+                Ok(take s) => take s,
+                Error(_) => fail("cannot read session status"),
             }
-            runner.table_answer("window", t, Included(page_from(next, n)), Unbounded)
+            view_answer(t, Some(take text), Included(1u64), Unbounded)
         },
-        From(first) => runner.table_answer(
-            "window",
+        Tail(n) => {
+            let next = match session_of(tx, h) {
+                Ok(s) => s.next_pos + 1u64,
+                Error(_) => 1u64,
+            }
+            view_answer(t, None, Included(page_from(next, n)), Unbounded)
+        },
+        From(first) => view_answer(
             t,
+            None,
             Included(
                 if first == 0u64 {
                     1u64
@@ -291,10 +380,7 @@ fn visible_window(tx: store.Tx, h: Handles, w: Window) -> Result[runner.Answer[(
             ),
             Unbounded,
         ),
-        Page(
-            before,
-            n,
-        ) => runner.table_answer("window", t, Included(page_from(before, n)), Excluded(before)),
+        Page(before, n) => view_answer(t, None, Included(page_from(before, n)), Excluded(before)),
     }
 }
 

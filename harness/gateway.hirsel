@@ -426,7 +426,7 @@ pub fn stop(take g: Gateway) -> List[platform.local.Unloaded] waits {
 // over the ACL-checked transcript, and how to reach it.
 pub type Child: send {
     submit: runner.client.Callee[lash.Submit, Result[lash.Disposition, lash.Refused]],
-    shown: runner.client.ViewEntry[lash.Window, ()],
+    shown: runner.client.ViewEntry[lash.Window, Option[String]],
     keys: List[Bytes],
     socket: std.wsock.Config,
     authority: Bytes,
@@ -578,7 +578,10 @@ fn look(
         return Error(Unavailable)
     }
     let codec: std.codec.Codec[lash.View] = std.codec.of()
-    let mut status = string.new()
+    let mut status = match view image.value {
+        Some(text) => clone(text),
+        None => string.new(),
+    }
     let mut last = string.new()
     let mut last_at = 0u64
     let rows = list.len(image.rows)

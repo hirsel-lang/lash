@@ -64,9 +64,10 @@ fn settle_in[G: send, App: inert + send](
     if t != runner.triggers.run_id(attempt) {
         return Ok(Ignored)
     }
-    match e.phase {
-        Dispatched(_) => (),
-        _ => return Ok(Ignored)
+    let dispatches = match e.phase {
+        Dispatched(_) => e.dispatches,
+        Sealed => e.dispatches + 1u64,
+        _ => return Ok(Ignored),
     }
     if key.kind == WARM {
         disarm_deadline(mut tx, h, key, e.phase)?
@@ -78,18 +79,20 @@ fn settle_in[G: send, App: inert + send](
             disarm_deadline(mut tx, h, key, e.phase)?
             if charged_model(key.kind) {
                 e.phase = Doubted
+                e.dispatches = dispatches
                 let reserve = e.reserve
                 kept(put_effect_full(mut tx, h, key, e))?
                 model_closed(mut tx, h, w, key, reserve, true)?
             } else {
                 e.phase = Settled(Tool(InDoubt))
+                e.dispatches = dispatches
                 let _ = child_receipt(mut tx, h, a, w, key, e)?
                 kept(put_effect_full(mut tx, h, key, e))?
                 advance_with(mut tx, h, a, w, Kick, true)?
             }
         },
         Some(Model(take answer)) => {
-            let Some(take found_run) = kept(store.fetch(tx, h.runs, key.run))? else {
+            let Some(take found_run) = kept(fetch_run(tx, h, key.run))? else {
                 return Ok(Ignored)
             }
             let mut run = take found_run
@@ -122,10 +125,10 @@ fn settle_in[G: send, App: inert + send](
                 }
                 let automatic = e.cutoff.policy == AUTO_COMPACT
                 if opened {
-                    let _ = kept(store.delete(mut tx, h.effects, key))?
-                    kept(delete_effect_state(mut tx, h, key))?
+                    kept(delete_effect(mut tx, h, key))?
                 } else {
                     e.phase = Settled(Model(take answer))
+                    e.dispatches = dispatches
                     kept(put_effect_full(mut tx, h, key, e))?
                 }
                 if opened && automatic {
@@ -139,7 +142,7 @@ fn settle_in[G: send, App: inert + send](
                         take run,
                         false,
                         true,
-                        true,
+                        false,
                     )?
                     return Ok(Recorded)
                 }
@@ -164,7 +167,6 @@ fn settle_in[G: send, App: inert + send](
                 let truncated = answer.stop == "length" || answer.stop == "max_tokens"
                 let mut s = session_of(tx, h)?
                 let at = append(mut tx, h, a, mut s, Assistant(take answer))?
-                let dispatches = e.dispatches
                 kept(put_effect_progress(mut tx, h, key, take e, ModelSettled(at, dispatches)))?
                 let (take outcome, warm): (Finish, Option[(KeepWarm, u64)]) = if truncated {
                     (Stopped("truncated"), None)
@@ -188,7 +190,6 @@ fn settle_in[G: send, App: inert + send](
             }
             let mut s = session_of(tx, h)?
             let at = append(mut tx, h, a, mut s, Assistant(take answer))?
-            let dispatches = e.dispatches
             let cutoff = clone(e.cutoff)
             kept(put_effect_progress(mut tx, h, key, take e, ModelSettled(at, dispatches)))?
             // The durable answer remains recoverable through AnswerReady if
@@ -212,6 +213,7 @@ fn settle_in[G: send, App: inert + send](
                             clone(cutoff),
                             true,
                             false,
+                            Some(at),
                         )
                     },
                 )
@@ -220,21 +222,24 @@ fn settle_in[G: send, App: inert + send](
                 }
             }
             run.phase = AnswerReady(key.round, answered_ms)
-            kept(store.put(mut tx, h.session, 0u64, s))?
-            kept(store.put(mut tx, h.runs, key.run, run))?
+            kept(put_active_run(mut tx, h, s, key.run, take run))?
             let _ = arm_kick(mut tx, h, w)?
         },
-        Some(ModelFailed(take fault)) => settle_model_fault(mut tx, h, w, key, take e, take fault)?,
+        Some(ModelFailed(take fault)) => {
+            e.dispatches = dispatches
+            settle_model_fault(mut tx, h, w, key, take e, take fault)?
+        },
         Some(Tool(take outcome)) => {
             disarm_deadline(mut tx, h, key, e.phase)?
             if key.ordinal == 0u64 {
                 if let None = owning_child(tx, h, key)? {
                     let mut s = session_of(tx, h)?
                     if s.active_run == Some(key.run) {
-                        if let Some(take found_run) = kept(store.fetch(tx, h.runs, key.run))? {
+                        if let Some(take found_run) = kept(fetch_run(tx, h, key.run))? {
                             if let AwaitingRound(round, 1u64) = found_run.phase {
                                 if round == key.round
                                     && next_ordinal(tx, h, key.run, round, 1u64)? == 1u64 {
+                                    e.dispatches = dispatches
                                     present_single(
                                         mut tx,
                                         h,
@@ -255,6 +260,7 @@ fn settle_in[G: send, App: inert + send](
                 }
             }
             e.phase = Settled(Tool(take outcome))
+            e.dispatches = dispatches
             let _ = child_receipt(mut tx, h, a, w, key, e)?
             kept(put_effect_full(mut tx, h, key, e))?
             advance_with(mut tx, h, a, w, Kick, true)?

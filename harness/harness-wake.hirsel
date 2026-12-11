@@ -79,6 +79,17 @@ fn arm_deadline(
     Ok(park)
 }
 
+fn trigger_id_in_tx(mut tx: store.Tx, ver: u64, idx: u16) -> runner.triggers.Id {
+    let origin = store.info(mut tx).id
+    runner.triggers.Id(
+        store_hi: origin.store.hi,
+        store_lo: origin.store.lo,
+        branch: origin.branch,
+        version: ver,
+        index: int.widen(idx),
+    )
+}
+
 fn ensure_run_deadline(
     mut tx: store.Tx,
     h: Handles,
@@ -91,21 +102,31 @@ fn ensure_run_deadline(
         if existing.due <= due {
             return Ok(())
         }
-        cancel_timed_wake(mut tx, h, existing.park, existing.trigger)?
+        let tid = trigger_id_in_tx(mut tx, existing.trigger_ver, existing.trigger_idx)
+        cancel_timed_wake(mut tx, h, existing.park, tid)?
     }
     let (park, trigger) = arm_timed_wake(mut tx, h, w, EffectDue(key), due)?
+    if trigger.index > 65535u64 {
+        return Error(Storage)
+    }
     kept(store.put(
         mut tx,
         h.run_deadlines,
         run_id,
-        RunDeadline(due: due, park: park, trigger: trigger),
+        RunDeadline(
+            due: due,
+            park: park,
+            trigger_ver: trigger.version,
+            trigger_idx: int.truncate(trigger.index),
+        ),
     ))
 }
 
 fn disarm_run_deadline(mut tx: store.Tx, h: Handles, run_id: u64) -> Result[(), Refused] {
     if let Some(deadline) = kept(store.fetch(tx, h.run_deadlines, run_id))? {
         let _ = kept(store.delete(mut tx, h.run_deadlines, run_id))?
-        cancel_timed_wake(mut tx, h, deadline.park, deadline.trigger)?
+        let tid = trigger_id_in_tx(mut tx, deadline.trigger_ver, deadline.trigger_idx)
+        cancel_timed_wake(mut tx, h, deadline.park, tid)?
     }
     Ok(())
 }

@@ -91,7 +91,7 @@ fn tool_search[App: inert + send](
         return Error(TooLarge)
     }
     if list.len(s.admitted) != old_end {
-        store.put(mut tx, h.session, 0u64, s) ?=> |_| Unavailable
+        put_session(mut tx, h, take s, false) ?=> |_| Unavailable
     }
     Ok(Now(take output))
 }

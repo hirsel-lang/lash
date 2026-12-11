@@ -278,22 +278,50 @@ pub fn effect[G: send, App: inert + send, F](
             },
         )
     }
-    let permit: Option[Permit] = call_attempt(ctx, code.describe(begin), key)
-    let (recover, dispatches) = match permit {
-        Some(Go(n)) => (false, n),
-        Some(Doubt) if key.kind == TOOL => (true, 0u64),
-        Some(Doubt) => return Ok(doubt(ctx, settle_entry, key)),
-        Some(Shut) => return Ok(Skipped),
-        None => return Ok(Lost),
-    }
-    let Ok((take read_handle, snap)) = runner.trigger_snapshot(ctx) else {
+    let attempt = runner.trigger_attempt(ctx)
+    let attempt_n = runner.triggers.number(attempt)
+    let Ok((take initial_read, initial_snap)) = runner.trigger_snapshot(ctx) else {
         return Ok(Lost)
     }
-    let Ok(Some(take saved)) = store.get(read_handle, snap, h.effects, key) else {
+    let Ok(Some(take initial_e)) = fetch_effect_at(initial_read, initial_snap, h, key) else {
+        return Ok(Skipped)
+    }
+    let Ok(is_active) = effect_active_at(initial_read, initial_snap, h, key) else {
         return Ok(Lost)
     }
-    let Ok(take e) = overlay_effect_at(read_handle, snap, h, key, take saved) else {
-        return Ok(Lost)
+    if initial_e.trigger != Some(runner.triggers.run_id(attempt)) || !is_active {
+        return Ok(Skipped)
+    }
+    let is_once = match initial_e.repeat {
+        Once => true,
+        _ => false,
+    }
+    let fast_first = match initial_e.phase {
+        Sealed => is_once && attempt_n == 1u64 && initial_e.dispatches == 0u64 && key.kind != WARM,
+        _ => false,
+    }
+    let (recover, dispatches, take read_handle, snap, take e) = if fast_first {
+        // Runner's `triggers.start` durably committed attempt=1 and `trigger_snapshot`
+        // enforced both the release gate and the attempt fence; skip `harness.begin`.
+        (false, 1u64, take initial_read, initial_snap, take initial_e)
+    } else {
+        let _ = take initial_read
+        let _ = take initial_e
+        let permit: Option[Permit] = call_attempt(ctx, code.describe(begin), key)
+        let (rec, disp) = match permit {
+            Some(Go(n)) => (false, n),
+            Some(Doubt) if key.kind == TOOL => (true, 0u64),
+            Some(Doubt) => return Ok(doubt(ctx, settle_entry, key)),
+            Some(Shut) => return Ok(Skipped),
+            None => return Ok(Lost),
+        }
+        let Ok((take rh, s2)) = runner.trigger_snapshot(ctx) else {
+            return Ok(Lost)
+        }
+        let Ok(Some(take e2)) = fetch_effect_at(rh, s2, h, key) else {
+            return Ok(Lost)
+        }
+        (rec, disp, take rh, s2, take e2)
     }
     let receipt: Receipt = if key.kind == TOOL
         && !authorize_child_dispatch(read_handle, snap, h, a, key) {
@@ -387,13 +415,11 @@ fn effect_preview(
     let Some(t) = view target else {
         return None
     }
-    let Ok(Some(s)) = store.get(read_handle, snap, h.session, 0u64) else {
+    let Ok(Some(s)) = session_at(read_handle, snap, h) else {
         return None
     }
-    let Ok(next_pos) = effective_next_pos_at(read_handle, snap, h, s) else {
-        return None
-    }
-    let Ok(Some(r)) = store.get(read_handle, snap, h.runs, key.run) else {
+    let next_pos = s.next_pos
+    let Ok(Some(r)) = read_run(read_handle, snap, h, key.run) else {
         return None
     }
     let a = runner.trigger_attempt(ctx)

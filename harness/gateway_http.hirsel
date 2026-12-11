@@ -134,7 +134,7 @@ pub fn copy_front(f: Front) -> Front {
     )
 }
 
-pub fn window_entry() -> runner.client.ViewEntry[lash.Window, ()] {
+pub fn window_entry() -> runner.client.ViewEntry[lash.Window, Option[String]] {
     let codec: std.codec.Codec[lash.View] = std.codec.of()
     runner.client.query_as_entry(code.describe(lash.window), result.unwrap(lash.window_slots()))
 }
@@ -322,9 +322,9 @@ pub fn busy(status: String) -> bool {
 type Following {
     client: runner.client.Client,
     signal: runner.client.Signal,
-    status: runner.client.Subscription[()],
-    pending: runner.client.Subscription[()],
-    sub: runner.client.Subscription[()],
+    status: runner.client.Subscription[Option[String]],
+    pending: runner.client.Subscription[Option[String]],
+    sub: runner.client.Subscription[Option[String]],
     version: u64,
     fresh: bool,
     hold_until: u64,
@@ -453,8 +453,11 @@ pub fn event_of[V: codec](s: V, name: Option[String]) -> Option[Bytes] {
     Some(std.sse.into_bytes(take buffer))
 }
 
-// The status Cover has exactly one row while the caller may read the session.
-pub fn visible_status(image: runner.client.Seen[()]) -> Option[String] {
+// The status query returns Some(status) while the caller may read the session.
+pub fn visible_status(image: runner.client.Seen[Option[String]]) -> Option[String] {
+    if let Some(text) = view image.value {
+        return Some(clone(text))
+    }
     let codec: std.codec.Codec[lash.View] = std.codec.of()
     for r in image.rows {
         if let Some(raw) = view r.value {
@@ -466,10 +469,32 @@ pub fn visible_status(image: runner.client.Seen[()]) -> Option[String] {
     None
 }
 
+fn send_status(
+    mut w: WriteHalf,
+    f: Front,
+    status: String,
+    mut sent: Map[u64, Bytes],
+) -> bool waits {
+    let raw = string.as_bytes(status)
+    if let Some(old) = map.get(sent, 0u64) {
+        if old == raw {
+            return true
+        }
+    }
+    let Some(take event) = event_of(Shown(at: 0u64, line: Status(clone(status))), None) else {
+        return false
+    }
+    if !send_out(mut w, f, take event) {
+        return false
+    }
+    map.insert(mut sent, 0u64, clone(raw))
+    true
+}
+
 fn send_rows(
     mut w: WriteHalf,
     f: Front,
-    image: runner.client.Seen[()],
+    image: runner.client.Seen[Option[String]],
     mut sent: Map[u64, Bytes],
 ) -> bool waits {
     let codec: std.codec.Codec[lash.View] = std.codec.of()
@@ -760,7 +785,7 @@ fn place_stream(
                 marks = lash.gateway.marks(d, id)
                 // Finishing a turn publishes its answer before the queued turn's Kick runs.
                 // A tool or approval wait still lets the place go idle.
-                active = busy(status) || (status != "waiting" && list.len(queued.rows) != 0u64)
+                active = busy(status) || (status != "waiting" && option.is_some(queued.value))
                 if active && !watching(watch) {
                     if let Some(p) = view f.preview {
                         watch
@@ -773,7 +798,7 @@ fn place_stream(
                         draft_changed = true
                     }
                 }
-                if !send_rows(mut w, f, head, mut sent)
+                if !send_status(mut w, f, status, mut sent)
                     || !send_rows(mut w, f, image, mut sent)
                     || !send_batch(mut w, f, next) {
                     return false

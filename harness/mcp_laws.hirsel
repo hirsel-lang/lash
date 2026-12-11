@@ -451,36 +451,31 @@ fn mcp_status(
     socket: std.wsock.Config,
 ) -> bool waits {
     let keys = result.unwrap(runner.fixture.entry_keys(code.describe(mcp_blob_place)))
+    let source = lash.gateway.credential_source(credential)
+    let budget = runner.client.client_cost(source)
     let mut client = result
-        .unwrap(runner.fixture.client_at(
+        .unwrap(runner.client.client_at(
         tasks,
-        runner.client.worker_cost(SocketWorkers),
+        budget,
         net,
         clock,
         random,
         keys,
         socket,
         at,
-        Some(lash.gateway.bearer_token(credential)),
+        string.as_bytes("localhost"),
+        take source,
         None,
         3000u64,
     ))
-    let codec: std.codec.Codec[lash.View] = std.codec.of()
-    let entry = runner.fixture.query_as_entry(
+    let entry = runner.client.query_as_entry(
         code.describe(lash.window),
         result.unwrap(lash.window_slots()),
     )
-    let sub = result.unwrap(runner.fixture.subscribe(mut client, entry, Status, 3000u64))
-    let image = result.unwrap(runner.fixture.seen_at(mut client, sub, 0u64, 3000u64))
-    runner.fixture.close(take client)
-    for row in image.rows {
-        if let Some(raw) = row.value {
-            if let Ok(Status(status)) = std.codec.decode(codec, raw) {
-                return status == "calling tools"
-            }
-        }
-    }
-    false
+    let sub = result.unwrap(runner.client.subscribe(mut client, entry, Status, 3000u64))
+    let image = result.unwrap(runner.client.changed(mut client, sub, 0u64, 3000u64))
+    runner.client.close(take client)
+    image.value == Some("calling tools")
 }
 
 // Hold a real local tools/call response until the live query has inspected
@@ -642,9 +637,9 @@ fn admission_answer(
         (store.copy_env(h), store.copy_env(hidden), store.copy_env(round)),
         fn(mut tx, call_env) -> Result[(), store.Error] {
             let key = lash.EffectKey(run: 0u64, round: call_env.2, kind: lash.MODEL, ordinal: 0u64)
-            let mut e = option.unwrap(store.fetch(tx, call_env.0.effects, key)?)
-            let mut s = option.unwrap(store.fetch(tx, call_env.0.session, 0u64)?)
-            let mut r = option.unwrap(store.fetch(tx, call_env.0.runs, 0u64)?)
+            let mut e = option.unwrap(lash.test_fetch_effect(tx, call_env.0, key)?)
+            let mut s = option.unwrap(lash.test_fetch_session(tx, call_env.0)?)
+            let mut r = option.unwrap(lash.test_fetch_run(tx, call_env.0, 0u64)?)
             let mut calls: List[lash.Call] = list.new()
             list.push(
                 mut calls,
@@ -669,9 +664,8 @@ fn admission_answer(
             s.next_pos += 1u64
             e.phase = Settled(Model(take answer))
             r.phase = AnswerReady(call_env.2, 0u64)
-            store.put(mut tx, call_env.0.effects, key, e)?
-            store.put(mut tx, call_env.0.session, 0u64, s)?
-            store.put(mut tx, call_env.0.runs, 0u64, r)
+            lash.test_put_effect(mut tx, call_env.0, key, e)?
+            lash.test_put_session_active(mut tx, call_env.0, s, 0u64, r)
         },
     )
     match take saved {
@@ -805,7 +799,7 @@ fn test_wave2_catalog_admission_prefix(
     admission_answer(mut db, h, a, 1u64, None)
     let again = store.snapshot(db)
     let s = option
-        .unwrap(result.unwrap(store.get(result.unwrap(store.reader(db)), again, h.session, 0u64)))
+        .unwrap(result.unwrap(lash.test_read_session(result.unwrap(store.reader(db)), again, h)))
     if s.admitted != expected || s.next_pos != 8u64 || s.active_tools_pos != Some(5u64) {
         return Error(11u64)
     }
