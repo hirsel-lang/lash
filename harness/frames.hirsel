@@ -61,12 +61,14 @@ fn pressed[G: send, App: inert + send](
     }
     let go = code.callable(hook)
     let at = pressure_of(s, run, round)
-    let ran = bound bytes a.limits.gate_bytes {
-        bound steps a.limits.gate_steps {
+    let ran = run_bounded(
+        a.limits.gate_bytes,
+        a.limits.gate_steps,
+        scoped fn() -> Pressed {
             go(tx, at)
-        }
-    }
-    if let Ok(Ok(OpenFrame(take o))) = take ran {
+        },
+    )
+    if let BoundedOk(OpenFrame(take o)) = take ran {
         let _ = open_frame(mut tx, h, mut s, take o)?
     }
     Ok(())
@@ -100,12 +102,14 @@ fn viewed[G: send, App: inert + send](
     let tail = s.next_pos - 1u64
     let go = code.callable(hook)
     let at = pressure_of(s, run, round)
-    let ran = bound bytes a.limits.gate_bytes {
-        bound steps a.limits.gate_steps {
+    let ran = run_bounded(
+        a.limits.gate_bytes,
+        a.limits.gate_steps,
+        scoped fn() -> List[Omit] {
             go(tx, at)
-        }
-    }
-    let Ok(Ok(take asked)) = take ran else {
+        },
+    )
+    let BoundedOk(take asked) = take ran else {
         return Ok(take out)
     }
     for r in asked {

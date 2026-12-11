@@ -324,6 +324,84 @@ fn resolve_tool[G: send, App: inert + send](
     )))
 }
 
+const BOUNDED_TX_HEADROOM: u64 = 8192u64
+
+type BoundedRun[
+    T,
+] = BoundedOk(T) | BoundedOutOfBytes(u64, Option[u64]) | BoundedOutOfSteps(u64) | BoundedFaulted
+
+fn causes_capacity(cs: Causes) -> bool {
+    for c in cs {
+        if let Capacity(_) = c.kind {
+            return true
+        }
+    }
+    false
+}
+
+fn run_bounded_once[T](
+    limit_bytes: u64,
+    body: scoped[view] fn() -> T,
+) -> Result[Result[Result[T, Capacity], Causes], Capacity] {
+    isolate(
+        scoped fn() -> Result[T, Capacity] {
+            bound bytes limit_bytes {
+                body()
+            }
+        },
+    )
+}
+
+// Runs a read-only/pure callback under `bound steps` and `bound bytes`,
+// isolated so a `Capacity` allocation refusal inside `bound bytes` (MEM-25)
+// or another failure surfaces as a typed `BoundedRun` instead of aborting the
+// enclosing transaction. If `limit_bytes` exceeds the transaction's remaining
+// room on entry, retries once clamped to the transaction's safe headroom.
+fn run_bounded[T](
+    limit_bytes: u64,
+    limit_steps: u64,
+    body: scoped[view] fn() -> T,
+) -> BoundedRun[T] {
+    let stepped = bound steps limit_steps {
+        match run_bounded_once(limit_bytes, body) {
+            Ok(Ok(Ok(take v))) => BoundedOk(take v),
+            Ok(Ok(Error(cap))) => if cap.available > BOUNDED_TX_HEADROOM {
+                let effective = cap.available - BOUNDED_TX_HEADROOM
+                match run_bounded_once(effective, body) {
+                    Ok(Ok(Ok(take v))) => BoundedOk(take v),
+                    Ok(Ok(Error(_))) | Error(_) => BoundedOutOfBytes(limit_bytes, Some(effective)),
+                    Ok(Error(causes)) => if causes_capacity(causes) {
+                        BoundedOutOfBytes(limit_bytes, Some(effective))
+                    } else {
+                        BoundedFaulted
+                    },
+                }
+            } else {
+                BoundedOutOfBytes(limit_bytes, Some(cap.available))
+            },
+            Ok(Error(causes)) => if causes_capacity(causes) {
+                BoundedOutOfBytes(limit_bytes, None)
+            } else {
+                BoundedFaulted
+            },
+            Error(_) => BoundedOutOfBytes(limit_bytes, Some(0u64)),
+        }
+    }
+    match take stepped {
+        Ok(take r) => take r,
+        Error(_) => BoundedOutOfSteps(limit_steps),
+    }
+}
+
+fn gate_bytes_fault(what: String, limit: u64, clamped: Option[u64]) -> String {
+    match clamped {
+        Some(
+            avail,
+        ) => "\(what) exceeded limits.gate_bytes (\(limit) bytes; transaction headroom \(avail) bytes)",
+        None => "\(what) exceeded limits.gate_bytes (\(limit) bytes)",
+    }
+}
+
 // Runs the tool's repair on the call's arguments, bounded like a gate.
 fn repaired[G: send, App: inert + send](
     t: Tool[G, App],
@@ -338,21 +416,30 @@ fn repaired[G: send, App: inert + send](
         Blob(_) => return Error("blob arguments are not supported yet")
     }
     let go = code.callable(f)
-    let ran = bound bytes l.gate_bytes {
-        bound steps l.gate_steps {
-            go(raw)
-        }
-    }
+    let ran = run_bounded(
+        l.gate_bytes,
+        l.gate_steps,
+        scoped fn() -> Result[Bytes, Fault] {
+            go(clone(raw))
+        },
+    )
     match take ran {
-        Ok(Ok(Ok(take fixed))) => {
+        BoundedOk(Ok(take fixed)) => {
             if list.len(fixed) > INLINE_LIMIT {
                 return Error("repaired arguments too large")
             }
             call.args = Inline(take fixed)
             Ok(())
         },
-        Ok(Ok(Error(take fault))) => Error(fault_text(take fault)),
-        _ => Error("argument repair exceeded its bounds"),
+        BoundedOk(Error(take fault)) => Error(fault_text(take fault)),
+        BoundedOutOfBytes(
+            limit,
+            clamped,
+        ) => Error(gate_bytes_fault("argument repair", limit, clamped)),
+        BoundedOutOfSteps(
+            limit,
+        ) => Error("argument repair exceeded limits.gate_steps (\(limit) steps)"),
+        BoundedFaulted => Error("argument repair faulted"),
     }
 }
 
@@ -364,14 +451,23 @@ fn checked_arguments[G: send, App: inert + send](
     let Inline(raw) = view args else {
         return Error("tool arguments must be JSON")
     }
-    let checked = bound bytes l.gate_bytes {
-        bound steps l.gate_steps {
+    let checked = run_bounded(
+        l.gate_bytes,
+        l.gate_steps,
+        scoped fn() -> Result[(), String] {
             schema_arguments(t.input, raw)
-        }
-    }
+        },
+    )
     match take checked {
-        Ok(Ok(take accepted)) => take accepted,
-        _ => Error("tool argument validation exceeded its bounds"),
+        BoundedOk(take accepted) => take accepted,
+        BoundedOutOfBytes(
+            limit,
+            clamped,
+        ) => Error(gate_bytes_fault("tool argument validation", limit, clamped)),
+        BoundedOutOfSteps(
+            limit,
+        ) => Error("tool argument validation exceeded limits.gate_steps (\(limit) steps)"),
+        BoundedFaulted => Error("tool argument validation faulted"),
     }
 }
 
@@ -387,7 +483,7 @@ fn schema_arguments(schema: String, raw: Bytes) -> Result[(), String] {
         match jsonschema.check(check, args, None) {
             Ok(()) => Ok(()),
             Error(Violation(..)) => Error("tool arguments do not match the input schema"),
-            Error(Exceeded(_)) => Error("tool argument validation exceeded its bounds"),
+            Error(Exceeded(_)) => Error("tool argument validation exceeded jsonschema limits"),
         }
     }
 }
@@ -411,14 +507,23 @@ pub fn verdict[G: send, App: inert + send](
     let mut out: Verdict = Pass
     for g in a.gates {
         let go = code.callable(g.check)
-        let ran = bound bytes a.limits.gate_bytes {
-            bound steps a.limits.gate_steps {
+        let ran = run_bounded(
+            a.limits.gate_bytes,
+            a.limits.gate_steps,
+            scoped fn() -> Verdict {
                 go(tx, h, a.app, ask)
-            }
-        }
+            },
+        )
         let v: Verdict = match take ran {
-            Ok(Ok(take v)) => take v,
-            _ => Deny(clone(g.name)),
+            BoundedOk(take v) => take v,
+            BoundedOutOfBytes(
+                limit,
+                clamped,
+            ) => Deny("\(g.name): \(gate_bytes_fault("gate", limit, clamped))"),
+            BoundedOutOfSteps(
+                limit,
+            ) => Deny("\(g.name): gate exceeded limits.gate_steps (\(limit) steps)"),
+            BoundedFaulted => Deny("\(g.name): gate faulted"),
         }
         if rank(v) > rank(out) {
             out = take v
@@ -956,6 +1061,7 @@ fn advance_with[G: send, App: inert + send](
             n,
             true,
             from_settle,
+            from_settle,
             None,
         ),
         Finished(_) => Ok(()),
@@ -1218,6 +1324,7 @@ fn derive_calls[G: send, App: inert + send](
             ordinal,
             session_dirty,
             ordinal > 1u64,
+            true,
             asst_pos,
         )
     }
@@ -1347,7 +1454,7 @@ fn step_round[G: send, App: inert + send](
     round: u64,
     n: u64,
 ) -> Result[(), Refused] {
-    step_round_with(mut tx, h, a, w, mut s, id, take r, round, n, true, false, None)
+    step_round_with(mut tx, h, a, w, mut s, id, take r, round, n, true, false, false, None)
 }
 
 fn step_round_with[G: send, App: inert + send](
@@ -1362,6 +1469,7 @@ fn step_round_with[G: send, App: inert + send](
     n: u64,
     session_dirty: bool,
     from_settle: bool,
+    present_from_settle: bool,
     asst_pos: Option[u64],
 ) -> Result[(), Refused] {
     let mut open = false
@@ -1520,7 +1628,7 @@ fn step_round_with[G: send, App: inert + send](
     if open {
         return Ok(())
     }
-    present(mut tx, h, a, w, mut s, id, take r, round, n)
+    present_with(mut tx, h, a, w, mut s, id, take r, round, n, present_from_settle)
 }
 
 // Runs an Inside tool in the advance transaction under its byte and step
@@ -1584,7 +1692,7 @@ fn fault_text(take f: Fault) -> String {
 
 // All members settled: append their results in model order, then prepare the
 // next request in the same transaction.
-fn present[G: send, App: inert + send](
+fn present_with[G: send, App: inert + send](
     mut tx: store.Tx,
     h: Handles,
     a: Agent[G, App],
@@ -1594,6 +1702,7 @@ fn present[G: send, App: inert + send](
     take r: Run,
     round: u64,
     n: u64,
+    from_settle: bool,
 ) -> Result[(), Refused] {
     let mut run = take r
     let mut progressed = false
@@ -1633,7 +1742,7 @@ fn present[G: send, App: inert + send](
             return finish(mut tx, h, w, mut s, id, take run, Stopped("no progress"), None)
         }
     }
-    prepare(mut tx, h, a, w, mut s, id, take run)
+    prepare_with(mut tx, h, a, w, mut s, id, take run, true, from_settle)
 }
 
 fn present_single[G: send, App: inert + send](

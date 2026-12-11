@@ -33,13 +33,15 @@ fn presented[G: send, App: inert + send](a: Agent[G, App], c: Call, o: Outcome) 
         return worded(o)
     }
     let go = code.callable(hook)
-    let ran = bound bytes a.limits.gate_bytes {
-        bound steps a.limits.gate_steps {
+    let ran = run_bounded(
+        a.limits.gate_bytes,
+        a.limits.gate_steps,
+        scoped fn() -> Presented {
             go(c, o)
-        }
-    }
+        },
+    )
     match take ran {
-        Ok(Ok(take p)) => if string.byte_len(p.text) <= INLINE_LIMIT {
+        BoundedOk(take p) => if string.byte_len(p.text) <= INLINE_LIMIT {
             take p
         } else {
             worded(o)

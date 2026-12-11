@@ -10,18 +10,20 @@ fn render[App: inert + send](
     l: Limits,
 ) -> Shown {
     let go = code.callable(sec.render)
-    let ran = bound bytes l.section_bytes {
-        bound steps l.section_steps {
+    let ran = run_bounded(
+        l.section_bytes,
+        l.section_steps,
+        scoped fn() -> Result[Option[String], store.Error] {
             go(tx, h, app)
-        }
-    }
+        },
+    )
     match take ran {
-        Ok(Ok(Ok(Some(take text)))) => if string.byte_len(text) > INLINE_LIMIT {
+        BoundedOk(Ok(Some(take text))) => if string.byte_len(text) > INLINE_LIMIT {
             Kept
         } else {
             Text(take text)
         },
-        Ok(Ok(Ok(None))) => Absent,
+        BoundedOk(Ok(None)) => Absent,
         _ => Kept,
     }
 }

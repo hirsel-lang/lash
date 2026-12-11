@@ -2110,3 +2110,446 @@ fn test_parallel_tools_complete_under_tight_head_budget(
     }
     Ok(())
 }
+
+type HubScope: codec {
+    org: String,
+    project: String,
+}
+
+type HubVisibility: codec = Project | Org | Public
+
+type HubAliasKey: codec {
+    scope: HubScope,
+    name: String,
+}
+
+type HubFindCursor: codec {
+    visibility: HubVisibility,
+    after: HubAliasKey,
+}
+
+type HubFindArgs: codec {
+    text: Option[String],
+    kind: Option[String],
+    category: Option[String],
+    tags: Option[List[String]],
+    scope: Option[HubScope],
+    limit: Option[u64],
+    cursor: Option[HubFindCursor],
+}
+
+fn hub_find_schema() -> String {
+    let format: std.json.Format[HubFindArgs] = result.unwrap(std.json.interop(RejectUnknown))
+    let mut schema: Bytes = list.new()
+    result.unwrap(std.json.schema(mut schema, format, []))
+    result.unwrap(string.from_utf8(take schema))
+}
+
+fn bloat_bytes_gate(_tx: store.Tx, _h: lash.Handles, _app: (), _ask: lash.Ask) -> lash.Verdict {
+    let _waste: Bytes = list.with_capacity(131072u64)
+    Pass
+}
+
+fn spin_steps_gate(_tx: store.Tx, _h: lash.Handles, _app: (), _ask: lash.Ask) -> lash.Verdict {
+    loop {}
+    Pass
+}
+
+fn bloat_bytes_repair(raw: Bytes) -> Result[Bytes, lash.Fault] {
+    let _waste: Bytes = list.with_capacity(131072u64)
+    Ok(clone(raw))
+}
+
+fn spin_steps_repair(raw: Bytes) -> Result[Bytes, lash.Fault] {
+    loop {}
+    Ok(clone(raw))
+}
+
+fn gate_limit_base_agent() -> lash.Agent[Grants, ()] {
+    let mut a = lash.agent("hub-gate", "scripted", code.describe(scripted_model), ())
+    list.push(
+        mut a.tools,
+        lash.outside(
+            "assets_find",
+            "Find visible Hub asset aliases.",
+            hub_find_schema(),
+            Repeatable(2u64),
+            code.describe(bump),
+        ),
+    )
+    a
+}
+
+fn gate_limit_tight_bytes_agent() -> lash.Agent[Grants, ()] {
+    let mut a = gate_limit_base_agent()
+    a.limits.gate_bytes = 16384u64
+    a
+}
+
+fn gate_limit_tight_steps_agent() -> lash.Agent[Grants, ()] {
+    let mut a = gate_limit_base_agent()
+    a.limits.gate_bytes = 262144u64
+    a.limits.gate_steps = 100u64
+    a
+}
+
+fn gate_limit_repair_bytes_agent() -> lash.Agent[Grants, ()] {
+    let mut a = gate_limit_base_agent()
+    a.tools[0].repair = Some(code.describe(bloat_bytes_repair))
+    a.limits.gate_bytes = 16384u64
+    a
+}
+
+fn gate_limit_repair_steps_agent() -> lash.Agent[Grants, ()] {
+    let mut a = gate_limit_base_agent()
+    a.tools[0].repair = Some(code.describe(spin_steps_repair))
+    a.limits.gate_bytes = 262144u64
+    a.limits.gate_steps = 100u64
+    a
+}
+
+fn gate_limit_gate_bytes_agent() -> lash.Agent[Grants, ()] {
+    let mut a = gate_limit_base_agent()
+    a.tools[0].input = "{}"
+    a.limits.gate_bytes = 16384u64
+    list.push(mut a.gates, lash.Gate(name: "hub-policy", check: code.describe(bloat_bytes_gate)))
+    a
+}
+
+fn gate_limit_gate_steps_agent() -> lash.Agent[Grants, ()] {
+    let mut a = gate_limit_base_agent()
+    a.tools[0].input = "{}"
+    a.limits.gate_bytes = 262144u64
+    a.limits.gate_steps = 10000u64
+    list.push(mut a.gates, lash.Gate(name: "hub-policy", check: code.describe(spin_steps_gate)))
+    a
+}
+
+fn gate_limit_case_agent(route: String) -> lash.Agent[Grants, ()] {
+    if route == "tight-bytes" {
+        gate_limit_tight_bytes_agent()
+    } else if route == "tight-steps" {
+        gate_limit_tight_steps_agent()
+    } else if route == "repair-bytes" {
+        gate_limit_repair_bytes_agent()
+    } else if route == "repair-steps" {
+        gate_limit_repair_steps_agent()
+    } else if route == "gate-bytes" {
+        gate_limit_gate_bytes_agent()
+    } else if route == "gate-steps" {
+        gate_limit_gate_steps_agent()
+    } else {
+        gate_limit_base_agent()
+    }
+}
+
+fn gate_limit_session_agent(tx: store.Tx, h: lash.Handles) -> lash.Agent[Grants, ()] {
+    let route = match lash.test_fetch_session(tx, h) {
+        Ok(Some(s)) => clone(s.model),
+        _ => "default",
+    }
+    let mut a = gate_limit_case_agent(route)
+    a.route = string.from(route)
+    a
+}
+
+fn gate_limit_wired() -> Result[lash.Wiring, lash.Refused] {
+    lash.wiring(code.describe(gate_limit_advance), code.describe(gate_limit_effect))
+}
+
+fn gate_limit_advance(
+    mut tx: store.Tx,
+    h: lash.Handles,
+    caller: store.Caller,
+    take wake: runner.park.ParkId,
+) -> Result[(), lash.Refused] {
+    let w = gate_limit_wired()?
+    let a = gate_limit_session_agent(tx, h)
+    lash.advance_park(mut tx, h, take a, w, take wake)
+}
+
+fn gate_limit_effect(
+    g: Grants,
+    caller: store.Caller,
+    take key: lash.EffectKey,
+) -> Result[lash.Worked, Capacity] waits {
+    let Some(ctx) = view g.context else {
+        fail("only an attempt's G reaches an effect")
+    }
+    lash.effect(
+        ctx,
+        g.handles,
+        g,
+        take key,
+        gate_limit_base_agent(),
+        code.describe(gate_limit_settle),
+        None,
+    )
+}
+
+fn gate_limit_settle(
+    mut tx: store.Tx,
+    h: lash.Handles,
+    a: runner.triggers.Attempt,
+    take m: lash.Settle,
+) -> Result[lash.Filed, store.Error] {
+    let Ok(w) = gate_limit_wired() else {
+        return Error(Missing("harness: wiring"))
+    }
+    let agent = gate_limit_session_agent(tx, h)
+    lash.settle(mut tx, h, take agent, w, a, take m)
+}
+
+fn gate_limit_place(
+    mut r: runner.Registry[Grants, lash.Handles],
+) -> Result[(), runner.RegisterError] {
+    lash.register_standard(
+        mut r,
+        code.describe(gate_limit_advance),
+        code.describe(gate_limit_effect),
+        code.describe(gate_limit_settle),
+        lash.select_handles,
+        1048576u64,
+        33554432u64,
+    )
+}
+
+fn seed_gate_limit_case(
+    dir: Dir,
+    clock: Clock,
+    random: Random,
+    tasks: Tasks,
+    a: lash.Agent[Grants, ()],
+    w: lash.Wiring,
+    case_route: String,
+) -> () waits {
+    let mut db = result.unwrap(store.open(tasks, dir, clock, random, runner.triggers.law_options()))
+    let h = result.unwrap(store.bind_declaration(mut db, Migrate, lash.declare_tables))
+    let ran = store.run(
+        mut db,
+        None,
+        (store.copy_env(a), store.copy_env(w), store.copy_env(h), store.copy_env(case_route)),
+        fn(mut tx, call_env) -> Result[lash.Disposition, lash.Refused] {
+            lash.open_session(mut tx, call_env.2, clone(call_env.3), All)?
+            lash.submit(
+                mut tx,
+                call_env.2,
+                call_env.0,
+                call_env.1,
+                store.Caller(issuer: 1u8, subject: list.new()),
+                NextTurn,
+                lash.Submit(client_key: "k1", text: "bump it"),
+            )
+        },
+    )
+    match take ran {
+        Ok(Committed(store.Done(value: Placed(0u64), ..))) => (),
+        _ => fail("gate limit seed: submit did not place run 0"),
+    }
+    result.unwrap(store.close(take db))
+}
+
+fn run_gate_limit_case(
+    parent: Dir,
+    clock: Clock,
+    random: Random,
+    tasks: Tasks,
+    net: Net,
+    telemetry: Telemetry,
+    case_route: String,
+    expect_ran: u64,
+    expect_token: Option[String],
+    expect_denied: bool,
+) -> Result[(), String] waits {
+    let mut name = string.with_capacity(32u64)
+    let dir = result.unwrap(host.mkdtemp(parent, mut name))
+    let w = result.unwrap(gate_limit_wired())
+    let mut seed_agent = gate_limit_case_agent(case_route)
+    seed_agent.route = clone(case_route)
+    seed_gate_limit_case(dir, clock, random, tasks, take seed_agent, w, clone(case_route))
+    let call = lash.Call(
+        id: "search",
+        name: "assets_find",
+        args: Inline(b"{\"text\":\"fixture-asset\"}"),
+    )
+    let mut steps: List[ScriptedStep] = list.new()
+    list.push(mut steps, script_step(0u64, 0u64, batch_answer([clone(call)])))
+    list.push(mut steps, script_step(0u64, 1u64, script_text("after")))
+    let (model, models) = open_model_peer(tasks, take steps, 1048576u64)
+    let (tool, tool_in): (Sender[ToolAsk], Receiver[ToolAsk]) = channel.new(4u64)
+    let tools = task.spawn(tasks, bytes 65536u64, take tool_in, answering_tools)
+    let peer = Services(model: take model, tool: take tool, blobs: None)
+    let cfg = settings_of(
+        code.describe(gate_limit_place),
+        lash.entries(result.unwrap(gate_limit_wired())),
+        dir,
+        clock,
+        random,
+        tasks,
+        net,
+        telemetry,
+        copy_services(peer),
+        Some(IDLE_MS),
+    )
+    let (life, _stop, _) = launch(tasks, take cfg)
+    let _ = result.unwrap(result.unwrap(task.join(take life)))
+    let ran = tool_ran(peer)
+    let actual = chat_log(dir, clock, random, tasks)
+    let mut db = result.unwrap(store.open(tasks, dir, clock, random, runner.triggers.law_options()))
+    let h = result.unwrap(store.bind_declaration(mut db, Open, lash.declare_tables))
+    let reader = result.unwrap(store.reader(db))
+    let snap = store.snapshot(db)
+    let finished_answered = match result.unwrap(lash.test_read_run(reader, snap, h, 0u64)) {
+        Some(r) => match r.phase {
+            Finished(Answered) => true,
+            _ => false,
+        },
+        None => false,
+    }
+    result.unwrap(store.close(take db))
+    drop(take peer)
+    result.unwrap(task.join(take models))
+    result.unwrap(task.join(take tools))
+    result.unwrap(std.dir.remove_all(parent, name))
+    if !finished_answered {
+        return Error(
+            "case \(case_route): run stalled instead of finishing (entries=\(list.len(actual)), ran=\(ran))",
+        )
+    }
+    if ran != expect_ran {
+        return Error("case \(case_route): expected tool ran=\(expect_ran), got \(ran)")
+    }
+    let mut saw_tool = false
+    for e in actual {
+        if let ToolResult("search", outcome, shown) = e {
+            saw_tool = true
+            match expect_token {
+                None => match outcome {
+                    Returned(_) if !shown.error => (),
+                    _ => return Error(
+                        "case \(case_route): expected Returned outcome, got error=\(shown.error) text=\(shown.text)",
+                    ),
+                },
+                Some(token) => if expect_denied {
+                    match outcome {
+                        Denied(
+                            why,
+                        ) => if !shown.error
+                            || option.is_none(string.find(why, 0u64, token))
+                            || option.is_none(string.find(shown.text, 0u64, token)) {
+                            return Error(
+                                "case \(case_route): Denied reason '\(why)' / shown '\(shown.text)' did not name '\(token)'",
+                            )
+                        },
+                        _ => return Error(
+                            "case \(case_route): expected Denied naming '\(token)', got '\(shown.text)'",
+                        ),
+                    }
+                } else {
+                    match outcome {
+                        Failed(
+                            why,
+                        ) => if !shown.error
+                            || option.is_none(string.find(why, 0u64, token))
+                            || option.is_none(string.find(shown.text, 0u64, token)) {
+                            return Error(
+                                "case \(case_route): Failed reason '\(why)' / shown '\(shown.text)' did not name '\(token)'",
+                            )
+                        },
+                        _ => return Error(
+                            "case \(case_route): expected Failed naming '\(token)', got '\(shown.text)'",
+                        ),
+                    }
+                },
+            }
+        }
+    }
+    if !saw_tool {
+        return Error("case \(case_route): missing ToolResult row in transcript")
+    }
+    Ok(())
+}
+
+@test
+fn test_gate_limits_surface_typed_faults_without_stalling(
+    parent: Dir,
+    clock: Clock,
+    random: Random,
+    tasks: Tasks,
+    net: Net,
+    telemetry: Telemetry,
+) -> Result[(), String] waits {
+    run_gate_limit_case(
+        parent,
+        clock,
+        random,
+        tasks,
+        net,
+        telemetry,
+        "tight-bytes",
+        0u64,
+        Some("limits.gate_bytes"),
+        false,
+    )?
+    run_gate_limit_case(
+        parent,
+        clock,
+        random,
+        tasks,
+        net,
+        telemetry,
+        "tight-steps",
+        0u64,
+        Some("limits.gate_steps"),
+        false,
+    )?
+    run_gate_limit_case(
+        parent,
+        clock,
+        random,
+        tasks,
+        net,
+        telemetry,
+        "repair-bytes",
+        0u64,
+        Some("limits.gate_bytes"),
+        false,
+    )?
+    run_gate_limit_case(
+        parent,
+        clock,
+        random,
+        tasks,
+        net,
+        telemetry,
+        "repair-steps",
+        0u64,
+        Some("limits.gate_steps"),
+        false,
+    )?
+    run_gate_limit_case(
+        parent,
+        clock,
+        random,
+        tasks,
+        net,
+        telemetry,
+        "gate-bytes",
+        0u64,
+        Some("limits.gate_bytes"),
+        true,
+    )?
+    run_gate_limit_case(
+        parent,
+        clock,
+        random,
+        tasks,
+        net,
+        telemetry,
+        "gate-steps",
+        0u64,
+        Some("limits.gate_steps"),
+        true,
+    )?
+    run_gate_limit_case(parent, clock, random, tasks, net, telemetry, "default", 1u64, None, false)
+}

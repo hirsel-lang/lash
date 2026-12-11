@@ -265,16 +265,20 @@ Each derived call passes, in order:
 1. The limits. A call past `limits.calls` fails, and a tool that is narrowed
    out or unknown is `Gone`.
 2. The tool's `repair`, if it has one. It is a pure function from argument
-   bytes to argument bytes, run under `bound bytes limits.gate_bytes` and
-   `bound steps limits.gate_steps`. A fault or an overrun fails the call.
-   Everything after this step sees the repaired arguments, and the member
-   row stores them.
+   bytes to argument bytes, run isolated under `bound bytes limits.gate_bytes`
+   (default 256 KiB) and `bound steps limits.gate_steps` (default 1,048,576).
+   A fault or an overrun fails the call with a typed fault naming the
+   exhausted limit. Everything after this step sees the repaired arguments,
+   and the member row stores them. Argument schema validation runs under the
+   same isolated gate bounds and fails the call naming `limits.gate_bytes` or
+   `limits.gate_steps` if either is exhausted.
 3. The agent's `gates`. A gate is `fn(store.Tx, Ask) -> Verdict`: it gets a
    read-only transaction and `Ask{caller, call}`, where `caller` is the
    submitter of the run, never the trigger's caller. Each returns `Pass`,
-   `Hold(reason)` or `Deny(reason)` under the same bounds. The verdict is the greatest one
-   under `Pass < Hold < Deny`, so adding a gate can only make a call
-   stricter, and gate order never matters. A gate that overruns denies.
+   `Hold(reason)` or `Deny(reason)` under the same isolated bounds. The verdict
+   is the greatest one under `Pass < Hold < Deny`, so adding a gate can only
+   make a call stricter, and gate order never matters. A gate that overruns
+   denies and names the exhausted limit.
 
 A held call waits under the approval key
 `sha256(tool name, tool rev, repaired arguments)`. `lash.decide` approves

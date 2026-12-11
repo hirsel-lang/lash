@@ -249,10 +249,12 @@ fn authorize_child_dispatch[G: send, App: inert + send](
     if let None = h.children {
         return true
     }
+    let gate_budget = int.saturating_mul(a.limits.gate_steps, 2u64 + list.len(a.gates))
+    let look_steps = int.saturating_add(a.limits.inside_steps, gate_budget)
     let ran = store.look(
         reader,
         snap,
-        Some(a.limits.inside_steps),
+        Some(look_steps),
         (store.copy_env(h), store.copy_env(a), key),
         fn(tx, env) -> Result[bool, Refused] {
             let Some(owner) = owning_child(tx, env.0, env.2)? else {
@@ -699,13 +701,15 @@ fn child_projection[G: send, App: inert + send](
         return Some(worded(outcome))
     }
     let go = code.callable(hook)
-    let ran = bound bytes a.limits.gate_bytes {
-        bound steps a.limits.gate_steps {
+    let ran = run_bounded(
+        a.limits.gate_bytes,
+        a.limits.gate_steps,
+        scoped fn() -> Presented {
             go(call, outcome)
-        }
-    }
+        },
+    )
     match take ran {
-        Ok(Ok(take p)) => Some(take p),
+        BoundedOk(take p) => Some(take p),
         _ => None,
     }
 }
