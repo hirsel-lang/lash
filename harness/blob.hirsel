@@ -1,3 +1,5 @@
+//! Durable Place-backed LLM agent sessions, tools, approvals, and crash-resumable turns.
+
 // Module lash: outside payloads. Blob staging for results too large to inline, and
 // the granted worker that makes a sealed effect's one outside call and settles it.
 fn blob_key(hash: Bytes) -> String {

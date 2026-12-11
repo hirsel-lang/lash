@@ -1,3 +1,5 @@
+//! Trusted MCP tool catalog synchronization and dispatch for Lash sessions.
+
 // Catalog updates are trusted app transactions. Model input never supplies an
 // endpoint, a bearer credential, or the remote name to send.
 pub opaque type Remote: codec + send {

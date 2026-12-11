@@ -1,3 +1,5 @@
+//! Source and file release proposal workflow for authorized Lash hub workers.
+
 // The Hub's Inside tools write source and file release proposals in its store.
 // An authorized Hub worker selects a proposal and calls publish_step with the
 // approved open class, the child key, the required Runner entries and its fate policy.

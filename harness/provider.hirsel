@@ -1,3 +1,5 @@
+//! Streaming Anthropic Messages and OpenAI Chat Completions provider codecs and hedging.
+
 // Provider wire formats for the harness: the request body and the streamed
 // answer of the Anthropic Messages API and the OpenAI Chat Completions API.
 // The wire parser is pure: the transport feeds response chunks to `feed` and

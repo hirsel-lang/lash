@@ -1,3 +1,5 @@
+//! Ephemeral live draft preview streaming for active Lash gateway dispatches.
+
 // Ephemeral gateway preview. Each read has a one-slot reply mailbox. The hub
 // retains the latest bounded draft per active dispatch while it has an observer.
 pub type Key: codec + key + send {

@@ -63,7 +63,7 @@ pkg_v1.Lock(
         )),
         ("hirsel.ai/lash@1", LockRow(
             kind: Member(
-                version: "1.0.1",
+                version: "1.0.2",
                 dir: "harness",
             ),
             edges: ["hirsel.ai/jsonschema@1", "hirsel.ai/mcp@1", "hirsel.ai/s3@1", "hirsel.ai/search@1", "platform@1", "runner@1", "std@1", "store@1"],

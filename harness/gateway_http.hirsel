@@ -1,3 +1,5 @@
+//! HTTP and SSE gateway front serving Lash sessions, transcripts, and OpenAI-compatible routes.
+
 // Module gateway_http (package hirsel.ai/lash): the gateway's HTTP front. It serves /sessions
 // and holds each browser's event stream itself, so a session's place runs only while
 // the session works: a stream follows the place through a wire client while the session

@@ -1,3 +1,5 @@
+//! Session directory and gateway routing for in-process Lash session places.
+
 // Module gateway (package hirsel.ai/lash): the Directory/Gateway. Each session is a keyed
 // session of an in-process platform host (`platform.local`, RUNNER-SPEC §14.9), which keeps
 // the catalog, routes and wakes. The host owns the wake: a route wakes a session on

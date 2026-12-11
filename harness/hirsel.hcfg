@@ -1,8 +1,9 @@
 pkg_v1.Package(
     name: "hirsel.ai/lash",
-    version: "1.0.1",
+    version: "1.0.2",
     min_hirsel: "0.5.1",
     description: Some("Durable agent sessions, tools, approvals, and model execution."),
+    topics: Some(["ai", "agents", "llm", "sessions", "harness"]),
     charge: ChargeV1,
     sources: [
         ("harness.hirsel", "lash"),
