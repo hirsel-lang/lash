@@ -228,14 +228,11 @@ fn mcp_response(
     fields: String,
     body: Bytes,
 ) -> Result[(), NetError] waits {
-    let mut head = string.from("HTTP/1.1 ")
-    string.push(mut head, status)
-    string.push(mut head, "\r\nConnection: close\r\n")
-    string.push(mut head, fields)
-    string.push(mut head, "Content-Length: ")
-    string.push_u64(mut head, list.len(body))
-    string.push(mut head, "\r\n\r\n")
-    write_mcp_response(mut w, string.as_bytes(head), body, until)
+    let mut head: Bytes = list.new()
+    bytebuf.write(
+        mut head, "HTTP/1.1 \(status)\r\nConnection: close\r\n\(fields)Content-Length: \(list.len(body))\r\n\r\n",
+    )
+    write_mcp_response(mut w, head, body, until)
 }
 
 fn mcp_exchange(

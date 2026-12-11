@@ -637,26 +637,6 @@ fn log_of(take tool: String, take outcome: lash.Outcome) -> List[Bytes] {
             catalog: None,
         ),
     )
-    list.push(
-        mut defs,
-        lash.ToolDef(
-            name: "note_add",
-            about: "saves a note",
-            input: "{}",
-            rev: 1u64,
-            catalog: None,
-        ),
-    )
-    list.push(
-        mut defs,
-        lash.ToolDef(
-            name: "note_delete",
-            about: "deletes a note",
-            input: "{}",
-            rev: 1u64,
-            catalog: None,
-        ),
-    )
     let mut said = string.from(tool)
     string.push(mut said, " it")
     let mut entries_want: List[lash.Entry] = list.new()

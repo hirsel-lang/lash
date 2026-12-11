@@ -1,10 +1,48 @@
 // Module lash: views. The transcript lines and status a reader sees, and the
 // ACL-checked windows over them.
+pub fn view_text(text: String) -> String {
+    if string.byte_len(text) > INLINE_LIMIT {
+        truncate_middle(text, EXCERPT_BYTES)
+    } else {
+        clone(text)
+    }
+}
+
+pub type EntryChunk: codec + send {
+    pos: u64,
+    offset: u64,
+    limit: u64,
+}
+
+pub type EntrySlice: codec + send {
+    total: u64,
+    bytes: Bytes,
+}
+
+pub fn read_user_slice(
+    tx: store.Tx,
+    h: Handles,
+    caller: store.Caller,
+    ask: EntryChunk,
+) -> Result[Option[EntrySlice], Refused] {
+    if !(reader_allowed(tx, h, caller) ?=> |_| Storage) {
+        return Error(NotAllowed)
+    }
+    let Some(User(text)) = kept(entry_in(tx, h, ask.pos))? else {
+        return Ok(None)
+    }
+    let raw = string.as_bytes(text)
+    let total = list.len(raw)
+    let start = order.min(ask.offset, total)
+    let end = order.min(total, int.saturating_add(start, ask.limit))
+    Ok(Some(EntrySlice(total, bytes: clone(list.slice(raw, start, end)))))
+}
+
 fn line(tx: store.Tx, h: Handles, at: u64, e: Entry) -> Result[Option[View], Refused] {
     Ok(
         match e {
-            User(text) => Some(Line("user", clone(text))),
-            Inform(text) => Some(Line("info", clone(text))),
+            User(text) => Some(Line("user", view_text(text))),
+            Inform(text) => Some(Line("info", view_text(text))),
             Assistant(answer) => {
                 let mut calls: List[CallEvent] = list.new()
                 for call in answer.calls {

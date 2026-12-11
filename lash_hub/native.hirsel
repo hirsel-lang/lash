@@ -114,9 +114,46 @@ fn native_read(
         let Ok(take entry) = std.codec.decode(codec, raw) else {
             return error(503u16)
         }
-        list.push(mut rows, lash.gateway_http.Shown(at, line: lash.native_line(take entry)))
+        let shown = match lash.native_line(take entry) {
+            Line(
+                "user",
+                take text,
+            ) if at > 0u64 && option.is_some(string.find(text, 0u64, " bytes omitted]\n")) => {
+                let Ok(take full) = full_user_text(mut c, at - 1u64) else {
+                    return error(503u16)
+                }
+                lash.Line("user", take full)
+            },
+            take other => take other,
+        }
+        list.push(mut rows, lash.gateway_http.Shown(at, line: take shown))
     }
     json(200u16, lash.gateway_http.Page(from, rows: take rows))
+}
+
+fn full_user_text(mut c: runner.client.Client, pos: u64) -> Result[String, u16] waits {
+    let mut out: Bytes = list.new()
+    let mut offset = 0u64
+    loop {
+        let reply = runner.client.call(
+            mut c,
+            session.main.user_slice_entry(),
+            lash.EntryChunk(pos, offset, limit: 6144u64),
+            int.truncate(WITHIN_MS),
+        )
+        let Ok(
+            runner.client.Replied(answer: Returned(Ok(Some(take slice))), ..),
+        ) = take reply else {
+            return Error(503u16)
+        }
+        let got = list.len(slice.bytes)
+        list.append(mut out, slice.bytes)
+        offset += got
+        if offset >= slice.total || got == 0u64 {
+            break
+        }
+    }
+    Ok(string.from_utf8(take out) ?=> |_| 503u16)
 }
 
 fn query_uint(req: std.http.Request, name: String, fallback: u64) -> u64 {

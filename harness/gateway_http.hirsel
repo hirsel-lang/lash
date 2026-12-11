@@ -582,7 +582,7 @@ fn send_preview(
 
 fn send_batch(mut w: WriteHalf, f: Front, version: u64) -> bool waits {
     let mut out = string.from("event: batch\ndata: ")
-    string.push_u64(mut out, version)
+    string.push(mut out, "\(version)")
     string.push(mut out, "\n\n")
     send_out(mut w, f, string.into_bytes(take out))
 }

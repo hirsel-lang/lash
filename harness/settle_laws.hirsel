@@ -569,7 +569,7 @@ fn check_matrix(
                         DuplicateModel => "paid-call crash matrix: filesystem operation ",
                     },
                 )
-                string.push_u64(mut why, site)
+                string.push(mut why, "\(site)")
                 fail(take why)
             },
         }

@@ -69,19 +69,13 @@ fn law_stream(clock: Clock, n: u64) -> store.StreamId {
 // A stored request's headers: the credential, and its stream and position in the runner's
 // HTTP `Idempotency-Key` form, `"<32 hex: t ‖ n>.<p>"`.
 fn posting(credential: Bytes, s: store.StreamId, p: u64) -> List[std.http_client.Header] {
-    let mut key = string.from("\"")
     let mut name: Bytes = list.new()
     std.codec.encode_key(std.codec.key_u64(), mut name, s.t)
     std.codec.encode_key(std.codec.key_u64(), mut name, s.n)
-    std.hex.encode(mut key, name)
-    string.push(mut key, ".")
-    string.push_u64(mut key, p)
-    string.push(mut key, "\"")
+    let mut key: Bytes = list.new()
+    bytebuf.write(mut key, "\"\(name:x).\(p)\"")
     let mut out = person(credential)
-    list.push(
-        mut out,
-        std.http_client.Header(name: "Idempotency-Key", value: Public(string.into_bytes(take key))),
-    )
+    list.push(mut out, std.http_client.Header(name: "Idempotency-Key", value: Public(take key)))
     out
 }
 

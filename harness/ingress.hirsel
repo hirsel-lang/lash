@@ -36,9 +36,6 @@ pub fn submit_chat[G: send, App: inert + send](
     caller: store.Caller,
     take m: ChatSubmit,
 ) -> Result[Disposition, Refused] {
-    if string.byte_len(m.message.text) > CHAT_INPUT_LIMIT {
-        return Error(TooLarge)
-    }
     let ChatSubmit(message: take message, no_tools: no_tools) = take m
     let Submit(client_key: take client_key, text: take text) = take message
     let item = if no_tools {

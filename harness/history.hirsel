@@ -2,6 +2,13 @@ fn store_entry(mut tx: store.Tx, h: Handles, at: u64, e: Entry) -> Result[(), Re
     let Some(take shown) = line(tx, h, at, e)? else {
         return kept(store.put(mut tx, h.entries, at, clone(e)))
     }
+    match e {
+        User(text) | Inform(text) if string.byte_len(text) > INLINE_LIMIT => {
+            kept(store.put(mut tx, h.views, at + 1u64, shown))?
+            return kept(store.put(mut tx, h.entries, at, clone(e)))
+        },
+        _ => (),
+    }
     let detail = match e {
         User(_) | Inform(_) => DisplayLine,
         Assistant(a) => AssistantCalls(clone(a.calls)),

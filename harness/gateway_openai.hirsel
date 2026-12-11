@@ -309,9 +309,7 @@ pub fn chat_key(caller: store.Caller, id: Option[View[Bytes]], chat: ChatRequest
 }
 
 pub fn hex_bytes(raw: Bytes) -> String {
-    let mut text = string.new()
-    std.hex.encode(mut text, raw)
-    take text
+    "\(raw:x)"
 }
 
 pub type OpenAiTurn: send {
@@ -517,7 +515,7 @@ pub fn fold_rows(
             take other => take other,
         }
         match current {
-            Line("user", text) => if text == chat.prompt && turn.user_pos == None {
+            Line("user", text) => if text == lash.view_text(chat.prompt) && turn.user_pos == None {
                 turn.user_pos = Some(at - 1u64)
             },
             SettledAssistantEvent(text, calls, usage, stop) => {

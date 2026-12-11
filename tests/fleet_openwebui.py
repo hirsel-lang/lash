@@ -471,7 +471,7 @@ def law_midstream_disconnect_cancels_lash_run(fleet):
 def law_large_request_and_hold_approval(fleet):
     jwt = fleet.principal("approve")
     first = tool_completion(fleet, jwt, "approve")
-    prompt = "Delete Thursday" + " " * 105_000
+    prompt = "Delete Thursday" + " " * (300 * 1024)
     held = fleet.complete(jwt, "approve", [user(REMEMBER), assistant(SAVED), user(prompt)], chunked=True)
     require(held.place == first.place, "large edit did not route to the existing Place")
     require("/approve" in held.content and "note_delete" in "".join(held.reasoning), "missing actionable tool approval hold")
@@ -479,6 +479,8 @@ def law_large_request_and_hold_approval(fleet):
             "the child did not record the approval hold")
     approved = fleet.complete(jwt, "approve", [user("/approve")])
     require(approved.place == first.place and approved.content == "Deleted Thursday", "approval did not settle the held child run")
+    history = turns(fleet.history(jwt, first.place))
+    require(("user", prompt) in history, "the session did not persist the complete 300 KiB prompt")
     fleet.assignment(first.place)
 
 

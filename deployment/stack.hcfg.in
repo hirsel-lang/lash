@@ -1,6 +1,6 @@
 pkg_v1.Stack(members: [
     ("lash-hub", StackMember(role: Root, recipe: Some("HUB_RECIPE"), trusted: Some(true),
-        package: Package(name: "local/lash_hub", version: "1.0.0", min_hirsel: "0.5.0", charge: ChargeV1,
+        package: Package(name: "local/lash_hub", version: "1.0.0", min_hirsel: "0.5.1", charge: ChargeV1,
             sources: [], dependencies: [],
             program: Some(Program(grants: Some([Dir("."), Clock, Random, Tasks, Stderr,
                 Net(Connect(cidr: "127.0.0.0/8", first_port: 1, last_port: 65535)),
@@ -10,7 +10,7 @@ pkg_v1.Stack(members: [
                 places: [Class(param: "sessions", code: Pinned("lash-session"), children: 256,
                     memory_bytes: Some(536870912), retire: Keep, room: Some(Process), fork: Some(true))]))))),
     ("lash-session", StackMember(role: Template, recipe: Some("SESSION_RECIPE"),
-        package: Package(name: "local/lash_session", version: "1.0.0", min_hirsel: "0.5.0", charge: ChargeV1,
+        package: Package(name: "local/lash_session", version: "1.0.0", min_hirsel: "0.5.1", charge: ChargeV1,
             sources: [], dependencies: [],
             program: Some(Program(grants: Some([Dir("."), Clock, Random, Tasks, Telemetry, Stdout,
                 Net(Listen(cidr: "127.0.0.0/8", first_port: 0, last_port: 65535)),

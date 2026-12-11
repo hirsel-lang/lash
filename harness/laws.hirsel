@@ -2528,7 +2528,7 @@ fn stored_blob(
         match take ended {
             Some(Raised(raised_code)) => {
                 let mut why = string.from("blob: granted effect raised ")
-                string.push_u64(mut why, int.widen(raised_code))
+                string.push(mut why, "\(raised_code)")
                 fail(take why)
             },
             Some(OutOfTime(_)) => fail("blob: granted effect ran out of steps"),
@@ -2545,11 +2545,11 @@ fn stored_blob(
                 "blob: clean known spend "
             },
         )
-        string.push_u64(mut why, run.spend.known)
+        string.push(mut why, "\(run.spend.known)")
         string.push(mut why, ", reserved ")
-        string.push_u64(mut why, run.spend.reserved)
+        string.push(mut why, "\(run.spend.reserved)")
         string.push(mut why, ", unresolved ")
-        string.push_u64(mut why, run.spend.unresolved)
+        string.push(mut why, "\(run.spend.unresolved)")
         fail(take why)
     }
     let journal_bytes = store.accounts(db).journal

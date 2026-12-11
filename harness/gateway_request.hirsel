@@ -169,7 +169,7 @@ fn reply_with_retry(
     let mut head = string.from("HTTP/1.1 ")
     string.push_uint(mut head, int.widen(status), 10u32, 3u64, '0')
     string.push(mut head, " \r\nContent-Length: ")
-    string.push_u64(mut head, list.len(payload))
+    string.push(mut head, "\(list.len(payload))")
     if list.len(payload) > 0u64 {
         string.push(mut head, "\r\nContent-Type: application/json")
     }

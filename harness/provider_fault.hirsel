@@ -65,7 +65,7 @@ fn error_text(status: u16, detail: Option[String]) -> String {
     let mut why = string.new()
     if status != 0u16 {
         string.push(mut why, "HTTP ")
-        string.push_u64(mut why, int.widen(status))
+        string.push(mut why, "\(status)")
     } else {
         string.push(mut why, "provider error")
     }

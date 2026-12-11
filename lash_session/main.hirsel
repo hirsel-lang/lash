@@ -72,7 +72,13 @@ pub fn place(
     runner.transact_recovered(
         mut reg,
         code.describe(notes.main.class_submit_entry),
-        2097152u64,
+        8388608u64,
+        runner.DEFAULT_STEPS,
+    )?
+    runner.transact_unrecovered(
+        mut reg,
+        code.describe(notes.main.class_user_slice_entry),
+        8388608u64,
         runner.DEFAULT_STEPS,
     )?
     runner.granted(mut reg, code.describe(read_preview), PREVIEW_CALL_BYTES, runner.DEFAULT_STEPS)
@@ -82,8 +88,15 @@ pub fn open_entry() -> runner.client.Callee[lash.ClassOpening, Result[(), lash.R
     runner.client.transact_entry(code.describe(initialize))
 }
 
-pub fn submit_entry() -> runner.client.Callee[lash.ChatSubmit, Result[Turn, lash.Refused]] {
+pub fn submit_entry() -> runner.client.Callee[notes.main.ClassSubmit, Result[Turn, lash.Refused]] {
     runner.client.transact_entry(code.describe(notes.main.class_submit_entry))
+}
+
+pub fn user_slice_entry() -> runner.client.Callee[
+    lash.EntryChunk,
+    Result[Option[lash.EntrySlice], lash.Refused],
+] {
+    runner.client.unrecovered_entry(code.describe(notes.main.class_user_slice_entry))
 }
 
 pub fn preview_entry() -> runner.client.Callee[(), Option[lash.preview.Draft]] {

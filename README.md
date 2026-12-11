@@ -14,11 +14,10 @@ Run the commands below from the workspace root.
 
 ## The Hirsel toolchain
 
-The workspace requires Hirsel 0.5.0. CI uses the signed
-`v0.5.1-canary.20261210185156.g693f5e1` toolchain with package encoding 6 and
-Runner wire protocol `hirsel.13`. The toolchain provides `std`, `store`, `runner`
-and `platform`. The harness uses S3 from pkg.hirsel.ai and pins JSON Schema, MCP
-and Search by Git revision and content root.
+The workspace requires Hirsel 0.5.1. CI uses the signed `v0.5.1-pre` toolchain
+with package encoding 6 and Runner wire protocol `hirsel.14`. The toolchain
+provides `std`, `store`, `runner` and `platform`. The harness pins JSON Schema,
+MCP, S3 and Search by content root from pkg.hirsel.ai.
 
 To use another installation, such as a toolchain you built from the Hirsel repository with
 `buck2 build //:hirsel-toolchain`, put its directory first on `PATH`; `hirsel` finds its

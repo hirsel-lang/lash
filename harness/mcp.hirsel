@@ -225,7 +225,7 @@ fn discover_pages(
     let mut params: mcp.rpc.Fields = map.new()
     loop {
         let mut id = string.new()
-        string.push_u64(mut id, list.len(pages))
+        string.push(mut id, "\(list.len(pages))")
         let reply = mcp.streamable_http.call(
             peer.net,
             peer.clock,

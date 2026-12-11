@@ -124,7 +124,7 @@ fn id_arg(raw: Bytes) -> Result[u64, lash.Fault] {
 
 fn numbered(take head: String, n: u64) -> Bytes {
     let mut s = take head
-    string.push_u64(mut s, n)
+    string.push(mut s, "\(n)")
     string.into_bytes(take s)
 }
 
@@ -204,7 +204,7 @@ fn notes_section(tx: store.Tx, h: lash.Handles, t: Tables) -> Result[Option[Stri
     for id in 0u64 .. next {
         if let Some(line) = store.fetch(tx, t.notes, id)? {
             string.push(mut out, "\n")
-            string.push_u64(mut out, id)
+            string.push(mut out, "\(id)")
             string.push(mut out, ". ")
             string.push(mut out, line)
         }
@@ -785,9 +785,9 @@ fn live_model(
             let hit = a.usage.cache_read
             if hit <= a.usage.input {
                 let mut s = string.from("OpenRouter prompt tokens: hit ")
-                string.push_u64(mut s, hit)
+                string.push(mut s, "\(hit)")
                 string.push(mut s, ", miss ")
-                string.push_u64(mut s, a.usage.input - hit)
+                string.push(mut s, "\(a.usage.input - hit)")
                 emit(live.out, take s, "")
             }
             Ok(take a)
@@ -950,13 +950,30 @@ pub type ClassTurn: codec + send {
     user_pos: u64
 }
 
+pub type ClassSubmit: codec + send {
+    client_key: Bytes,
+    text: Bytes,
+    no_tools: bool
+}
+
 // Record both cut coordinates with ingress so replay keeps the original Store version.
 pub fn class_submit_entry(
     mut tx: store.Tx,
     h: Handles,
     caller: store.Caller,
-    take m: lash.ChatSubmit,
+    take raw: ClassSubmit,
 ) -> Result[ClassTurn, lash.Refused] {
+    let ClassSubmit(client_key: take client_key, text: take text, no_tools: no_tools) = take raw
+    let Ok(take client_key) = string.from_utf8(take client_key) else {
+        return Error(Malformed("client_key"))
+    }
+    let Ok(take text) = string.from_utf8(take text) else {
+        return Error(Malformed("text"))
+    }
+    let m = lash.ChatSubmit(
+        message: lash.Submit(client_key: take client_key, text: take text),
+        no_tools: no_tools,
+    )
     if !(lash.reader_allowed(tx, h.harness, caller) ?=> |_| Storage) {
         return Error(NotAllowed)
     }
@@ -986,6 +1003,15 @@ pub fn class_submit_entry(
     let receipt = ClassTurn(run: run, before: before, user_pos: pos)
     store.put(mut tx, h.class_turns, take key, clone(receipt)) ?=> |_| Storage
     Ok(take receipt)
+}
+
+pub fn class_user_slice_entry(
+    mut tx: store.Tx,
+    h: Handles,
+    caller: store.Caller,
+    take ask: lash.EntryChunk,
+) -> Result[Option[lash.EntrySlice], lash.Refused] {
+    lash.read_user_slice(tx, h.harness, caller, ask)
 }
 
 pub fn cancel_entry(
@@ -1021,7 +1047,7 @@ pub fn place(mut r: runner.Registry[Grants, Handles]) -> Result[(), runner.Regis
 }
 
 pub fn class_place(mut r: runner.Registry[Grants, Handles]) -> Result[(), runner.RegisterError] {
-    register_notes(mut r, 2097152u64, 4194304u64)
+    register_notes(mut r, 8388608u64, 16777216u64)
 }
 
 fn register_notes(
@@ -1306,7 +1332,7 @@ fn helper_ask(seed: HelperSeed, n: u64, take line: String) -> Result[String, Str
         return Error("helper: wiring")
     }
     let mut client_key = string.from("ask-")
-    string.push_u64(mut client_key, n)
+    string.push(mut client_key, "\(n)")
     let ran = store.run(
         mut db,
         None,
@@ -1578,11 +1604,11 @@ fn show_entry(out: Stdout, e: lash.Entry) -> () waits {
         },
         System(p) => {
             let mut s = string.from("  system: ")
-            string.push_u64(mut s, list.len(p.changes))
+            string.push(mut s, "\(list.len(p.changes))")
             string.push(mut s, " section change(s)")
             if let Some(d) = p.tools {
                 string.push(mut s, ", ")
-                string.push_u64(mut s, list.len(d))
+                string.push(mut s, "\(list.len(d))")
                 string.push(mut s, " tools")
             }
             emit(out, take s, "")
@@ -1603,7 +1629,7 @@ pub const HTTP_MS: u64 = 5000u64
 
 pub fn count(out: Stdout, label: String, value: u64) -> () waits {
     let mut text = string.new()
-    string.push_u64(mut text, value)
+    string.push(mut text, "\(value)")
     emit(out, string.from(label), text)
 }
 
@@ -1781,7 +1807,7 @@ fn report(
     }
     while let Ok(Some((id, text))) = store.next(result.unwrap(store.reader(db)), mut rows) {
         let mut s = string.from("  ")
-        string.push_u64(mut s, id)
+        string.push(mut s, "\(id)")
         string.push(mut s, ". ")
         emit(out, take s, text)
     }
@@ -1790,15 +1816,15 @@ fn report(
         _ => 0u64
     }
     let mut tallied = string.from("tool results counted by the reaction: ")
-    string.push_u64(mut tallied, counted)
+    string.push(mut tallied, "\(counted)")
     emit(out, take tallied, "")
     let Ok(Some(run)) = store.get(result.unwrap(store.reader(db)), snap, h.runs, 0u64) else {
         return Error("no run")
     }
     let mut s = string.from("spend: ")
-    string.push_u64(mut s, run.spend.known)
+    string.push(mut s, "\(run.spend.known)")
     string.push(mut s, " tokens, ")
-    string.push_u64(mut s, run.spend.reserved)
+    string.push(mut s, "\(run.spend.reserved)")
     string.push(mut s, " reserved")
     emit(out, take s, "")
     let _ = store.close(take db)

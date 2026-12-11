@@ -241,7 +241,7 @@ fn hedge_submit(
     enabled: bool,
 ) -> Result[(), lash.Refused] {
     let mut key = string.new()
-    string.push_u64(mut key, i)
+    string.push(mut key, "\(i)")
     let caller = store.Caller(issuer: 1u8, subject: b"hedge")
     let _ = lash.submit(
         mut tx,
@@ -416,7 +416,7 @@ fn law_hedge_charge(
         }
         let Settled(Model(answer)) = view e.phase else {
             let mut message = string.from("model did not settle for run ")
-            string.push_u64(mut message, id)
+            string.push(mut message, "\(id)")
             if let Settled(ModelFailed(fault)) = view e.phase {
                 match fault {
                     Rejected(why) => {

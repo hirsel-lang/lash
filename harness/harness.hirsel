@@ -13,9 +13,6 @@ pub type Payload: codec + send = Inline(Bytes) | Blob(BlobRef)
 
 pub const INLINE_LIMIT: u64 = 65536u64
 
-// Leaves framing room within WIRE's 256 KiB message limit.
-pub const CHAT_INPUT_LIMIT: u64 = 245760u64
-
 pub type Call: codec + send {
     id: String,
     name: String,

@@ -489,11 +489,7 @@ fn publish_tree(
         child.expected,
         fates,
     ) {
-        Ok(_) => {
-            let mut text = string.from("child on image ")
-            std.hex.encode(mut text, description.digest)
-            Decided(Published(take text))
-        },
+        Ok(_) => Decided(Published("child on image \(description.digest:x)")),
         Error(Failed(take why)) => Decided(Rejected(take why)),
         Error(Denied) => Decided(Rejected("the child upgrade was denied")),
         Error(Gone) => Decided(Rejected("the child is gone")),

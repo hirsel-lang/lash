@@ -6,7 +6,7 @@ runs:
     - shell: bash
       env:
         HIRSEL_HOME: ${{ runner.temp }}/hirsel-home
-        RELEASE: 0.5.1-canary.20261210185156.g693f5e1
+        RELEASE: 0.5.1-pre
         LAUNCHER_SHA256: 36255e392446c99115121d2813b2c7b4b97f5f18b65cf11f276decb869d9a5fe
       run: |
         set -euo pipefail

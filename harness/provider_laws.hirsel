@@ -1447,7 +1447,13 @@ fn law_warm_bounds(tasks: Tasks, random: Random, seed: Option[u64]) -> Result[()
     warm_tick(mut db, h, w, Kick)
     let timer = warm_wait(db, h, at + 4000u64)
     warm_submit(mut db, h, w, "three")
-    if !runner.triggers.cancelling(pending_id(db, h, timer)) {
+    let receipt = runner.triggers.outcome(
+        result.unwrap(store.reader(db)),
+        store.snapshot(db),
+        h.triggers,
+        timer,
+    )
+    if let Ok(Some(Cancelled)) = receipt {} else {
         return Error(8u64)
     }
     clock.set_wall(mut hand, at + 4000u64)
@@ -1460,11 +1466,15 @@ fn law_warm_bounds(tasks: Tasks, random: Random, seed: Option[u64]) -> Result[()
         return Error(10u64)
     }
     let third = lash.EffectKey(run: 2u64, round: 0u64, kind: lash.MODEL, ordinal: 0u64)
-    let _ = warm_answer(mut db, h, w, third)
+    let at = warm_answer(mut db, h, w, third)
+    let due = at + 4000u64
+    let _ = warm_wait(db, h, due)
+    let frame = read_session(db, h).frame
+    clock.set_wall(mut hand, due)
     let off = store.run(
         mut db,
         None,
-        (store.copy_env(h), store.copy_env(w)),
+        (store.copy_env(h), store.copy_env(w), frame),
         fn(mut tx, call_env) -> Result[(), lash.Refused] {
             let mut a = warm_agent()
             a
@@ -1474,7 +1484,7 @@ fn law_warm_bounds(tasks: Tasks, random: Random, seed: Option[u64]) -> Result[()
                 margin_ms: 1000u64,
                 requests: 2u64,
             ))
-            lash.advance(mut tx, call_env.0, a, call_env.1, Kick)
+            lash.advance(mut tx, call_env.0, a, call_env.1, Warm(call_env.2))
         },
     )
     if let Ok(Committed(_)) = off {} else {

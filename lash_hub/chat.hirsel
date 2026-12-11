@@ -51,9 +51,6 @@ fn chat_route(
     if !lash.gateway_http.known_model(app.model, chat.model) {
         return error(404u16)
     }
-    if string.byte_len(chat.prompt) > lash.CHAT_INPUT_LIMIT {
-        return error(413u16)
-    }
     let chat_id = std.http.field(req, b"x-openwebui-chat-id")
     let auxiliary = std.http.field(req, b"x-openwebui-task") != None
         || (chat_id == None && lash.gateway_http.starts_task(chat.system))
@@ -446,11 +443,16 @@ fn admit(job: ChatJob, mut c: runner.client.Client, from: u64) -> Result[TurnSta
         Some(id) => lash.gateway_http.hex_bytes(id),
         None => lash.gateway_http.hex_bytes(lash.gateway_http.hash_text(job.chat.prompt)),
     }
-    let message = lash.Submit(client_key: "\(from:d)/\(hash)", text: clone(job.chat.prompt))
+    let client_key = string.into_bytes("\(from:d)/\(hash)")
+    let text = string.into_bytes(clone(job.chat.prompt))
     let call = runner.client.call(
         mut c,
         session.main.submit_entry(),
-        lash.ChatSubmit(message: take message, no_tools: job.auxiliary || job.chat.no_tools),
+        notes.main.ClassSubmit(
+            client_key: take client_key,
+            text: take text,
+            no_tools: job.auxiliary || job.chat.no_tools,
+        ),
         int.truncate(WITHIN_MS),
     )
     match take call {
