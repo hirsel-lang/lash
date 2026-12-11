@@ -663,7 +663,9 @@ pub fn approval_text(
     for wait in waiting {
         if wait.run == run {
             let key = hex_bytes(wait.key)
-            let tool = if wait.ordinal < list.len(calls) {
+            let tool = if string.byte_len(wait.name) > 0u64 {
+                "\(wait.name) \(wait.args)"
+            } else if wait.ordinal < list.len(calls) {
                 let call = view calls[wait.ordinal]
                 "\(call.name) \(call.args)"
             } else {

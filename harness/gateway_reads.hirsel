@@ -14,12 +14,12 @@ fn checked_status(mut client: runner.client.Client, f: Front) -> Result[String, 
     }
 }
 
-fn read_cover[A: codec](
+fn read_cover[A: codec, R: codec](
     mut client: runner.client.Client,
     f: Front,
-    entry: runner.client.ViewEntry[A, ()],
+    entry: runner.client.ViewEntry[A, R],
     take arg: A,
-) -> Result[runner.client.Seen[()], u16] waits {
+) -> Result[runner.client.Seen[R], u16] waits {
     let Ok(sub) = runner.client.subscribe(mut client, entry, take arg, f.within_ms) else {
         return Error(503u16)
     }
@@ -77,37 +77,17 @@ fn waits_page(
     decode_waits(image)
 }
 
-pub fn waits_entry() -> runner.client.ViewEntry[(), ()] {
+pub fn waits_entry() -> runner.client.ViewEntry[(), List[lash.PendingWait]] {
     runner.client.query_as_entry(
         code.describe(lash.pending_waits),
         result.unwrap(lash.wait_slots()),
     )
 }
 
-pub fn decode_waits(image: runner.client.Seen[()]) -> Result[List[lash.PendingWait], u16] {
-    let codec: std.codec.Codec[lash.Wait] = std.codec.of()
-    let mut waits: List[lash.PendingWait] = list.new()
-    for row in image.rows {
-        let Some(raw) = view row.value else {
-            continue
-        }
-        let Ok(take wait) = std.codec.decode(codec, raw) else {
-            return Error(503u16)
-        }
-        // The store's table prefix precedes the fixed 25-byte WaitKey.
-        let width = list.len(row.key)
-        if width < 25u64 {
-            return Error(503u16)
-        }
-        let mut at = width - 25u64
-        let Ok(key) = lash.take_wait_key(row.key, mut at) else {
-            return Error(503u16)
-        }
-        if let Some(take open) = lash.open_wait(key, take wait) {
-            list.push(mut waits, take open)
-        }
-    }
-    Ok(take waits)
+pub fn decode_waits(
+    image: runner.client.Seen[List[lash.PendingWait]],
+) -> Result[List[lash.PendingWait], u16] {
+    Ok(clone(image.value))
 }
 
 fn visible_sessions(

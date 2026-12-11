@@ -109,12 +109,32 @@ fn event_summary(text: String) -> String {
     "\(string.slice(text, 0u64, at))…"
 }
 
-// The native HTTP transcript keeps its existing line format.
+// The native HTTP transcript preserves tool call names/arguments, tool
+// outcomes (name, bounded summary, error flag), and truncated stop reasons
+// while keeping plain assistant replies in the compact Line("assistant", text) form.
 pub fn native_line(take v: View) -> View {
     match take v {
-        AssistantEvent(take text, _, _)
-            | SettledAssistantEvent(take text, _, _, _) => Line("assistant", take text),
-        ToolEvent(take id, _, _, _) => Line("tool", take id),
+        AssistantEvent(take text, take calls, take usage) => if list.len(calls) == 0u64 {
+            Line("assistant", take text)
+        } else {
+            AssistantEvent(take text, take calls, take usage)
+        },
+        SettledAssistantEvent(
+            take text,
+            take calls,
+            take usage,
+            take stop,
+        ) => if list.len(calls) == 0u64 && stop != "length" && stop != "max_tokens" {
+            Line("assistant", take text)
+        } else {
+            SettledAssistantEvent(take text, take calls, take usage, take stop)
+        },
+        ToolEvent(
+            take id,
+            take name,
+            take summary,
+            error,
+        ) => ToolEvent(take id, take name, take summary, error),
         take other => take other,
     }
 }

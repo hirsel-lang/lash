@@ -612,7 +612,7 @@ fn follow_windows(
                 }
             }
             if turn.user_pos != None {
-                if current == "answered" {
+                if current == "answered" || current == "stopped: truncated" {
                     return Ok(())
                 }
                 if current == "waiting" {
@@ -627,7 +627,9 @@ fn follow_windows(
                         return Ok(())
                     }
                 }
-                if current == "stopped" || current == "cancelled" || current == "out of rounds" {
+                if string.starts_with(current, "stopped")
+                    || current == "cancelled"
+                    || current == "out of rounds" {
                     return Error(422u16)
                 }
             }

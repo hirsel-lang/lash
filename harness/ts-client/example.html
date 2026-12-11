@@ -47,7 +47,22 @@
       $("older").hidden = !s.live || !s.older;
       $("rows").replaceChildren(...s.rows.map((r) => {
         const p = document.createElement("p");
-        const [who, text] = "Line" in r.line ? r.line.Line : ["status", r.line.Status];
+        let who = "status";
+        let text = "";
+        if ("Line" in r.line) {
+          [who, text] = r.line.Line;
+        } else if ("Status" in r.line) {
+          text = r.line.Status;
+        } else if ("SettledAssistantEvent" in r.line || "AssistantEvent" in r.line) {
+          const ev = "SettledAssistantEvent" in r.line ? r.line.SettledAssistantEvent : r.line.AssistantEvent;
+          who = "assistant";
+          const calls = ev[1].map((c) => `${c.name}(${c.args})`).join(", ");
+          text = [ev[0], calls].filter(Boolean).join(" ");
+        } else if ("ToolEvent" in r.line) {
+          const [id, tool, summary, isError] = r.line.ToolEvent;
+          who = `tool:${tool || id}${isError ? " (error)" : ""}`;
+          text = summary;
+        }
         const name = document.createElement("span");
         name.className = "who"; name.textContent = who;
         p.append(name, text);

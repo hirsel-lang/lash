@@ -95,19 +95,65 @@ fn scripted_model(
         return streaming_model(g, take r, mut sink)
     }
     let mut tool = "bump"
+    let mut args = "{}"
+    let mut text_out = ""
+    let mut last_user = ""
+    let mut saw_any_tool = false
+    let mut saw_tool_since_user = false
     for e in r.messages {
         match e {
-            ToolResult(_, _, _) => return Ok(finished()),
-            User(text) => if text == "tally it" {
-                tool = "tally"
-            } else if text == "delegate it" {
-                tool = "delegate"
+            ToolResult(_, _, _) => {
+                saw_any_tool = true
+                saw_tool_since_user = true
+            },
+            User(text) => {
+                saw_tool_since_user = false
+                last_user = clone(text)
+                if text == "tally it" {
+                    tool = "tally"
+                    args = "{}"
+                    text_out = ""
+                } else if text == "delegate it" {
+                    tool = "delegate"
+                    args = "{}"
+                    text_out = ""
+                } else if text == "bump args" {
+                    tool = "bump"
+                    args = "{\"op\":\"hold\"}"
+                    text_out = "calling bump"
+                } else if text == "fail tool" {
+                    tool = "fail_me"
+                    args = "{\"why\":\"boom\"}"
+                    text_out = ""
+                } else {
+                    tool = "bump"
+                    args = "{}"
+                    text_out = ""
+                }
             },
             _ => (),
         }
     }
+    if last_user == "truncate it" {
+        ask_service(g.s.model) ?=> |_| Rejected("scripted model unavailable")
+        return Ok(lash.Answer(
+            text: "partial cut",
+            calls: list.new(),
+            stop: "length",
+            usage: usage(),
+        ))
+    }
+    let custom = last_user == "bump args" || last_user == "fail tool"
+    if (custom && saw_tool_since_user) || (!custom && saw_any_tool) {
+        return Ok(finished())
+    }
     ask_service(g.s.model) ?=> |_| Rejected("scripted model unavailable")
-    Ok(asking(string.from(tool)))
+    let mut calls: List[lash.Call] = list.new()
+    list.push(
+        mut calls,
+        lash.Call(id: "c1", name: string.from(tool), args: Inline(string.into_bytes(take args))),
+    )
+    Ok(lash.Answer(text: take text_out, calls: take calls, stop: "end", usage: usage()))
 }
 
 fn preview_answer() -> lash.Answer {
@@ -150,6 +196,11 @@ fn bump(g: Grants, take args: Bytes) -> Result[Bytes, lash.Fault] waits {
 fn tally(g: Grants, take args: Bytes) -> Result[Bytes, lash.Fault] waits {
     ask_service(g.s.tallies)?
     Ok(string.into_bytes("1"))
+}
+
+fn fail_me(g: Grants, take args: Bytes) -> Result[Bytes, lash.Fault] waits {
+    ask_service(g.s.model)?
+    Error(Refused("tool exploded"))
 }
 
 fn child_spec(tasks: Tasks, clock: Clock, random: Random, net: Net) -> lash.gateway.Child {
@@ -233,6 +284,10 @@ fn gated_agent() -> lash.Agent[Grants, ()] {
     let mut a = lash.agent("gated", "scripted", code.describe(scripted_model), ())
     list.push(mut a.tools, lash.outside("bump", "adds one", "{}", Once, code.describe(bump)))
     list.push(mut a.tools, lash.outside("tally", "counts one", "{}", Once, code.describe(tally)))
+    list.push(
+        mut a.tools,
+        lash.outside("fail_me", "fails on purpose", "{}", Once, code.describe(fail_me)),
+    )
     list.push(
         mut a.tools,
         lash.outside("delegate", "asks a subagent", "{}", Once, code.describe(delegate)),
@@ -626,6 +681,16 @@ fn log_of(take tool: String, take outcome: lash.Outcome) -> List[Bytes] {
     list.push(
         mut defs,
         lash.ToolDef(name: "tally", about: "counts one", input: "{}", rev: 1u64, catalog: None),
+    )
+    list.push(
+        mut defs,
+        lash.ToolDef(
+            name: "fail_me",
+            about: "fails on purpose",
+            input: "{}",
+            rev: 1u64,
+            catalog: None,
+        ),
     )
     list.push(
         mut defs,

@@ -254,12 +254,18 @@ pub fn main(
         tail_lines: 4u64,
         within_ms: notes.main.HTTP_MS,
         beat_ms: 200u64,
-        conn_bytes: 8388608u64,
-        conns_max: 8u64,
+        conn_bytes: lash.gateway_http.DEFAULT_CONN_BYTES,
+        conns_max: lash.gateway_http.DEFAULT_CONNS_MAX,
         head_max: 8192u64,
         body_max: 65536u64,
     )
-    let served = lash.gateway_http.serve(d, take front, take listener)
+    let Ok(take served) = lash.gateway_http.try_serve(d, take front, take listener) else {
+        let _ = lash.gateway.stop(take g)
+        lash.preview.stop(take hub)
+        let _ = take ask
+        let _ = task.join(take helping)
+        return notes.main.quit(out, "HTTP front capacity exhausted")
+    }
     notes.main.count(out, "port ", int.widen(address.port))
     let watching = task.spawn(
         tasks,

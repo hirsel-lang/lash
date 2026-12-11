@@ -59,6 +59,14 @@ pub type ForkAsk: codec + send {
 // How long a front call waits before connecting to a place again.
 const RECONNECT_MS: u64 = 20u64
 
+const RECONNECT_MAX_MS: u64 = 250u64
+
+// Default connection concurrency and per-connection byte budget for HTTP fronts.
+// A wire client needs ~2.1 MiB, so 4 MiB per connection fits 32 connections in 128 MiB.
+pub const DEFAULT_CONNS_MAX: u64 = 32u64
+
+pub const DEFAULT_CONN_BYTES: u64 = 4194304u64
+
 // The most a history page may ask for.
 const PAGE_LINES_MAX: u64 = 256u64
 
@@ -166,6 +174,7 @@ fn reach(
     wake: bool,
 ) -> Result[Option[runner.client.Client], u16] waits {
     let until = deadline_ms(f.clock, f.within_ms)
+    let mut backoff_ms = RECONNECT_MS
     loop {
         match lash.gateway.access(d, id, identity.caller, wake) {
             Ok(None) => return Ok(None),
@@ -202,14 +211,18 @@ fn reach(
                         }
                     }
                 }
+                backoff_ms = RECONNECT_MS
             },
-            Error(Asleep) => (),
+            Error(Asleep) | Error(Full) => (),
             Error(why) => return Error(turned(why)),
         }
-        if host.mono_ns(f.clock) >= until {
+        let now = host.mono_ns(f.clock)
+        if now >= until {
             return Error(503u16)
         }
-        host.sleep_until(f.clock, deadline_ms(f.clock, RECONNECT_MS))
+        let next = order.min(until, std.clock.deadline_after_ms(now, backoff_ms))
+        host.sleep_until(f.clock, next)
+        backoff_ms = order.min(RECONNECT_MAX_MS, backoff_ms * 2u64)
     }
 }
 
@@ -1078,15 +1091,36 @@ fn serve_front(take job: FrontJob) -> () waits {
     }
 }
 
-// Serves the gateway behind `d` on `listener` until `halt`.
-pub fn serve(d: lash.gateway.Door, take front: Front, take listener: Listener) -> Served {
+// Bytes required to run `serve` for this front (supervisor + acceptor + connection slots).
+pub fn serve_bytes(front: Front) -> Result[u64, Capacity] {
+    if front.conns_max == 0u64 || front.conn_bytes == 0u64 {
+        return Error(Capacity(requested: 1u64, available: 0u64))
+    }
+    let Some(conns) = int.checked_mul(front.conns_max, front.conn_bytes) else {
+        return Error(Capacity(
+            requested: front.conn_bytes,
+            available: int.U64_MAX / front.conns_max,
+        ))
+    }
+    let Some(room) = int.checked_add(1048576u64, conns) else {
+        return Error(Capacity(requested: conns, available: int.U64_MAX - 1048576u64))
+    }
+    Ok(room)
+}
+
+// Serves the gateway behind `d` on `listener` until `halt`, returning a typed
+// Capacity refusal instead of panicking when `conns_max * conn_bytes` exceeds room.
+pub fn try_serve(
+    d: lash.gateway.Door,
+    take front: Front,
+    take listener: Listener,
+) -> Result[Served, Capacity] {
+    let room = serve_bytes(front)?
     let (
         to,
         inbox,
     ): (Sender[FrontEvent], Receiver[FrontEvent]) = channel.new(front.conns_max + 2u64)
     let tasks = front.tasks
-    // The supervisor and acceptor's buffers, and the connections' tasks.
-    let room = 1048576u64 + front.conns_max * front.conn_bytes
     let job = FrontJob(
         door: lash.gateway.copy_door(d),
         front: take front,
@@ -1095,8 +1129,13 @@ pub fn serve(d: lash.gateway.Door, take front: Front, take listener: Listener) -
         inbox: take inbox,
     )
     let run: fn(take FrontJob) -> () waits = serve_front
-    let serving = task.spawn(tasks, bytes room, take job, run)
-    Served(to: take to, serving: take serving)
+    let serving = task.try_spawn(tasks, bytes room, take job, run) ?=> |(cap, _)| cap
+    Ok(Served(to: take to, serving: take serving))
+}
+
+// Serves the gateway behind `d` on `listener` until `halt`.
+pub fn serve(d: lash.gateway.Door, take front: Front, take listener: Listener) -> Served {
+    result.unwrap(try_serve(d, take front, take listener))
 }
 
 // Stops accepting, ends every open stream and waits for every connection's task.

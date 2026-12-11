@@ -96,7 +96,7 @@ function progress(session: Session, after: number, status: string) {
     const s = session.read();
     if (s?.eventError) throw new Error(s.eventError.message);
     if (s && last(s) > after) {
-      if (s.status === "stopped" || s.status === "out of rounds" || s.status === "cancelled") {
+      if (s.status.startsWith("stopped") || s.status === "out of rounds" || s.status === "cancelled") {
         throw new Error(`The run ${s.status}. Check the gateway output and try a short message.`);
       }
       if (s.status === status) return s;

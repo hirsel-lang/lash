@@ -169,11 +169,13 @@ fn row_of(at: u64, v: lash.View) -> (u64, Bytes) {
 
 fn rows_want(take status: String, finished_run: bool) -> List[(u64, Bytes)] {
     let mut want: List[(u64, Bytes)] = list.new()
+    let mut calls: List[lash.CallEvent] = list.new()
+    list.push(mut calls, lash.CallEvent(name: "bump", args: "{}"))
     list.push(mut want, row_of(0u64, Status(take status)))
     list.push(mut want, row_of(1u64, Line("user", "bump it")))
-    list.push(mut want, row_of(3u64, Line("assistant", "")))
+    list.push(mut want, row_of(3u64, SettledAssistantEvent("", take calls, usage(), "end")))
     if finished_run {
-        list.push(mut want, row_of(4u64, Line("tool", "c1")))
+        list.push(mut want, row_of(4u64, ToolEvent("c1", "bump", "1", false)))
         list.push(mut want, row_of(5u64, Line("assistant", "done")))
     }
     want
@@ -675,4 +677,606 @@ fn test_front_shows_tool_progress(
     } else {
         Error(bad)
     }
+}
+
+type ConcurrentSend: send {
+    net: Net,
+    clock: Clock,
+    port: u16,
+    id: u64,
+    me: Bytes,
+    stream: store.StreamId,
+}
+
+fn send_concurrent_message(take job: ConcurrentSend) -> u16 waits {
+    let ConcurrentSend(
+        net: net,
+        clock: clock,
+        port: port,
+        id: id,
+        me: take me,
+        stream: stream,
+    ) = take job
+    let (
+        status,
+        _,
+    ) = http(
+        net,
+        clock,
+        port,
+        "POST", "/sessions/\(id)/messages",
+        posting(me, stream, 0u64),
+        json(lash.Submit(client_key: "k-\(id)", text: "tally it")),
+    )
+    status
+}
+
+@test
+fn test_concurrent_fresh_sessions_wake_without_503_storm(
+    parent: Dir,
+    clock: Clock,
+    random: Random,
+    tasks: Tasks,
+    net: Net,
+    telemetry: Telemetry,
+) -> Result[(), String] waits {
+    let mut name = string.with_capacity(32u64)
+    let root = result.unwrap(host.mkdtemp(parent, mut name))
+    let (
+        asks,
+        inbox,
+    ): (Client[Client[()]], Inbox[Client[()]]) = result.unwrap(conn.new(16u64, bytes 0u64))
+    let modelling = task.spawn(tasks, bytes 1048576u64, take inbox, model_service)
+    let (
+        tallies,
+        tally_inbox,
+    ): (Client[Client[()]], Inbox[Client[()]]) = result.unwrap(conn.new(16u64, bytes 0u64))
+    let tallying = task.spawn(tasks, bytes 1048576u64, take tally_inbox, model_service)
+    let way: lash.gateway.Doorway = lash.gateway.doorway(lash.declare_tables)
+    let door = lash.gateway.door_of(way)
+    let seed = Services(
+        model: take asks,
+        tallies: take tallies,
+        subagents: None,
+        name: "",
+        tasks: tasks,
+        clock: clock,
+        random: random,
+        net: net,
+        preview: None,
+        chunks: 0u64,
+    )
+    let config = lash.gateway.GatewayConfig(
+        root: root,
+        options: runner.triggers.law_options(),
+        factory: session_factory(),
+        max_sessions: 5u64,
+        idle_ms: 100u64,
+        place_bytes: 134217728u64,
+        units: 2u64,
+        tasks: tasks,
+        clock: clock,
+        random: random,
+        net: net,
+        telemetry: telemetry,
+        seed: take seed,
+    )
+    let g = match lash.gateway.gateway(take way, take config) {
+        Ok(take made) => take made,
+        Error(_) => return Error("gateway failed to start"),
+    }
+    let (listener, at) = result.unwrap(host.listen(net, std.net.localhost(0u16), 32u16))
+    let front = lash.gateway_http.Front(
+        bind: code.describe(lash.gateway.local_caller),
+        bind_bytes: 4096u64,
+        bind_steps: 65536u64,
+        authority: string.into_bytes("localhost"),
+        submit: runner.client.transact_entry(code.describe(submit_entry)),
+        decide: runner.client.transact_entry(code.describe(decide_entry)),
+        settle: None,
+        keys: result.unwrap(runner.client.entry_keys(code.describe(place))),
+        socket: clone(wire().socket),
+        agent: "scripted",
+        narrow: All,
+        preview: None,
+        tasks: tasks,
+        clock: clock,
+        random: random,
+        net: net,
+        tail_lines: 64u64,
+        within_ms: 10000u64,
+        beat_ms: 200u64,
+        conn_bytes: 4194304u64,
+        conns_max: 16u64,
+        head_max: 8192u64,
+        body_max: 65536u64,
+    )
+    let served = lash.gateway_http.serve(door, take front, take listener)
+    let me = lash.gateway.local_credential(random)
+    for i in 0u64 .. 5u64 {
+        let (
+            created,
+            _,
+        ) = http(net, clock, at.port, "POST", "/sessions", person(me), string.into_bytes("s-\(i)"))
+        if created != 201u16 {
+            lash.gateway_http.halt(take served)
+            let _ = lash.gateway.stop(take g)
+            let _ = task.join(take modelling)
+            let _ = task.join(take tallying)
+            let _ = std.dir.remove_all(parent, name)
+            return Error("create session \(i) returned HTTP \(created)")
+        }
+    }
+    let mut senders: List[Task[u16]] = list.new()
+    for i in 0u64 .. 5u64 {
+        let job = ConcurrentSend(
+            net: net,
+            clock: clock,
+            port: at.port,
+            id: i,
+            me: clone(me),
+            stream: law_stream(clock, 100u64 + i),
+        )
+        list.push(
+            mut senders,
+            task.spawn(tasks, bytes 262144u64, take job, send_concurrent_message),
+        )
+    }
+    let mut bad = 0u64
+    let mut first_status = 202u16
+    for take t in take senders {
+        let status = result.unwrap(task.join(take t))
+        if status != 202u16 {
+            if bad == 0u64 {
+                first_status = status
+            }
+            bad += 1u64
+        }
+    }
+    lash.gateway_http.halt(take served)
+    let _ = lash.gateway.stop(take g)
+    let _ = task.join(take modelling)
+    let _ = task.join(take tallying)
+    result.unwrap(std.dir.remove_all(parent, name))
+    if bad > 0u64 {
+        return Error(
+            "concurrent fresh session wakes failed: \(bad)/5 non-202 (first HTTP \(first_status))",
+        )
+    }
+    Ok(())
+}
+
+@test
+fn test_gateway_config_rejects_undersized_place_units(
+    parent: Dir,
+    clock: Clock,
+    random: Random,
+    tasks: Tasks,
+    net: Net,
+    telemetry: Telemetry,
+) -> Result[(), String] waits {
+    let mut name = string.with_capacity(32u64)
+    let root = result.unwrap(host.mkdtemp(parent, mut name))
+    let (
+        asks,
+        inbox,
+    ): (Client[Client[()]], Inbox[Client[()]]) = result.unwrap(conn.new(4u64, bytes 0u64))
+    let modelling = task.spawn(tasks, bytes 262144u64, take inbox, model_service)
+    let (
+        tallies,
+        tally_inbox,
+    ): (Client[Client[()]], Inbox[Client[()]]) = result.unwrap(conn.new(4u64, bytes 0u64))
+    let tallying = task.spawn(tasks, bytes 262144u64, take tally_inbox, model_service)
+    let way: lash.gateway.Doorway = lash.gateway.doorway(lash.declare_tables)
+    let seed = Services(
+        model: take asks,
+        tallies: take tallies,
+        subagents: None,
+        name: "",
+        tasks: tasks,
+        clock: clock,
+        random: random,
+        net: net,
+        preview: None,
+        chunks: 0u64,
+    )
+    let config = lash.gateway.GatewayConfig(
+        root: root,
+        options: runner.triggers.law_options(),
+        factory: session_factory(),
+        max_sessions: 8u64,
+        idle_ms: IDLE_MS,
+        place_bytes: 67108864u64,
+        units: 8u64,
+        tasks: tasks,
+        clock: clock,
+        random: random,
+        net: net,
+        telemetry: telemetry,
+        seed: take seed,
+    )
+    let started = lash.gateway.gateway(take way, take config)
+    let ok = match take started {
+        Ok(take g) => {
+            let _ = lash.gateway.stop(take g)
+            false
+        },
+        Error(Place(Failed(_))) => true,
+        Error(_) => false,
+    }
+    let _ = task.join(take modelling)
+    let _ = task.join(take tallying)
+    result.unwrap(std.dir.remove_all(parent, name))
+    if !ok {
+        return Error(
+            "expected gateway() to reject undersized place_bytes/units upfront with Place(Failed)",
+        )
+    }
+    Ok(())
+}
+
+@test
+fn test_gateway_http_try_serve_refuses_oversized_front(
+    parent: Dir,
+    clock: Clock,
+    random: Random,
+    tasks: Tasks,
+    net: Net,
+    telemetry: Telemetry,
+) -> Result[(), String] waits {
+    let mut name = string.with_capacity(32u64)
+    let root = result.unwrap(host.mkdtemp(parent, mut name))
+    let (
+        asks,
+        inbox,
+    ): (Client[Client[()]], Inbox[Client[()]]) = result.unwrap(conn.new(4u64, bytes 0u64))
+    let modelling = task.spawn(tasks, bytes 262144u64, take inbox, model_service)
+    let (
+        tallies,
+        tally_inbox,
+    ): (Client[Client[()]], Inbox[Client[()]]) = result.unwrap(conn.new(4u64, bytes 0u64))
+    let tallying = task.spawn(tasks, bytes 262144u64, take tally_inbox, model_service)
+    let way: lash.gateway.Doorway = lash.gateway.doorway(lash.declare_tables)
+    let door = lash.gateway.door_of(way)
+    let seed = Services(
+        model: take asks,
+        tallies: take tallies,
+        subagents: None,
+        name: "",
+        tasks: tasks,
+        clock: clock,
+        random: random,
+        net: net,
+        preview: None,
+        chunks: 0u64,
+    )
+    let config = lash.gateway.GatewayConfig(
+        root: root,
+        options: runner.triggers.law_options(),
+        factory: session_factory(),
+        max_sessions: 1u64,
+        idle_ms: IDLE_MS,
+        place_bytes: 67108864u64,
+        units: 1u64,
+        tasks: tasks,
+        clock: clock,
+        random: random,
+        net: net,
+        telemetry: telemetry,
+        seed: take seed,
+    )
+    let g = result.unwrap(lash.gateway.gateway(take way, take config))
+    let (listener, _) = result.unwrap(host.listen(net, std.net.localhost(0u16), 16u16))
+    let front = lash.gateway_http.Front(
+        bind: code.describe(lash.gateway.local_caller),
+        bind_bytes: 4096u64,
+        bind_steps: 65536u64,
+        authority: string.into_bytes("localhost"),
+        submit: runner.client.transact_entry(code.describe(submit_entry)),
+        decide: runner.client.transact_entry(code.describe(decide_entry)),
+        settle: None,
+        keys: result.unwrap(runner.client.entry_keys(code.describe(place))),
+        socket: clone(wire().socket),
+        agent: "scripted",
+        narrow: All,
+        preview: None,
+        tasks: tasks,
+        clock: clock,
+        random: random,
+        net: net,
+        tail_lines: 64u64,
+        within_ms: WITHIN_MS,
+        beat_ms: 200u64,
+        conn_bytes: 1073741824u64,
+        conns_max: 64u64,
+        head_max: 8192u64,
+        body_max: 65536u64,
+    )
+    let refused = match lash.gateway_http.try_serve(door, take front, take listener) {
+        Ok(take served) => {
+            lash.gateway_http.halt(take served)
+            false
+        },
+        Error(_) => true,
+    }
+    let _ = lash.gateway.stop(take g)
+    let _ = task.join(take modelling)
+    let _ = task.join(take tallying)
+    result.unwrap(std.dir.remove_all(parent, name))
+    if !refused {
+        return Error(
+            "expected try_serve() to return Error(Capacity) when conns_max * conn_bytes exceeds root limit",
+        )
+    }
+    Ok(())
+}
+
+@test
+fn test_front_tool_transcript_and_waits_metadata(
+    parent: Dir,
+    clock: Clock,
+    random: Random,
+    tasks: Tasks,
+    net: Net,
+    telemetry: Telemetry,
+) -> Result[(), String] waits {
+    let mut name = string.with_capacity(32u64)
+    let root = result.unwrap(host.mkdtemp(parent, mut name))
+    let (
+        asks,
+        inbox,
+    ): (Client[Client[()]], Inbox[Client[()]]) = result.unwrap(conn.new(8u64, bytes 0u64))
+    let modelling = task.spawn(tasks, bytes 1048576u64, take inbox, model_service)
+    let (
+        tallies,
+        tally_inbox,
+    ): (Client[Client[()]], Inbox[Client[()]]) = result.unwrap(conn.new(8u64, bytes 0u64))
+    let tallying = task.spawn(tasks, bytes 1048576u64, take tally_inbox, model_service)
+    let way: lash.gateway.Doorway = lash.gateway.doorway(lash.declare_tables)
+    let door = lash.gateway.door_of(way)
+    let seed = Services(
+        model: take asks,
+        tallies: take tallies,
+        subagents: None,
+        name: "",
+        tasks: tasks,
+        clock: clock,
+        random: random,
+        net: net,
+        preview: None,
+        chunks: 0u64,
+    )
+    let config = lash.gateway.GatewayConfig(
+        root: root,
+        options: runner.triggers.law_options(),
+        factory: session_factory(),
+        max_sessions: 1u64,
+        idle_ms: IDLE_MS,
+        place_bytes: 67108864u64,
+        units: 1u64,
+        tasks: tasks,
+        clock: clock,
+        random: random,
+        net: net,
+        telemetry: telemetry,
+        seed: take seed,
+    )
+    let g = result.unwrap(lash.gateway.gateway(take way, take config))
+    let (listener, at) = result.unwrap(host.listen(net, std.net.localhost(0u16), 16u16))
+    let front = lash.gateway_http.Front(
+        bind: code.describe(lash.gateway.local_caller),
+        bind_bytes: 4096u64,
+        bind_steps: 65536u64,
+        authority: string.into_bytes("localhost"),
+        submit: runner.client.transact_entry(code.describe(submit_entry)),
+        decide: runner.client.transact_entry(code.describe(decide_entry)),
+        settle: None,
+        keys: result.unwrap(runner.client.entry_keys(code.describe(place))),
+        socket: clone(wire().socket),
+        agent: "scripted",
+        narrow: All,
+        preview: None,
+        tasks: tasks,
+        clock: clock,
+        random: random,
+        net: net,
+        tail_lines: 64u64,
+        within_ms: WITHIN_MS,
+        beat_ms: 200u64,
+        conn_bytes: 4194304u64,
+        conns_max: 8u64,
+        head_max: 8192u64,
+        body_max: 65536u64,
+    )
+    let served = lash.gateway_http.serve(door, take front, take listener)
+    let port = at.port
+    let me = lash.gateway.local_credential(random)
+    let s = law_stream(clock, 50u64)
+    let (
+        created,
+        _,
+    ) = http(net, clock, port, "POST", "/sessions", person(me), string.into_bytes("meta"))
+    if created != 201u16 {
+        return Error("create failed")
+    }
+    let mut stream = result.unwrap(browser_at(net, clock, port, me, "/sessions/0/events"))
+    let mut decoder = std.sse.decoder(65536u64)
+    let mut rows: List[(u64, Bytes)] = list.new()
+    let (
+        p0,
+        _,
+    ) = http(
+        net,
+        clock,
+        port,
+        "POST",
+        "/sessions/0/messages",
+        posting(me, s, 0u64),
+        json(lash.Submit(client_key: "m1", text: "bump args")),
+    )
+    if p0 != 202u16 || !read_until(mut stream, mut decoder, mut rows, "waiting") {
+        return Error("did not reach waiting status")
+    }
+    let (
+        waits_status,
+        waits_body,
+    ) = http(net, clock, port, "GET", "/sessions/0/waits", person(me), list.new())
+    let waits_text = result.unwrap(string.from_utf8(clone(waits_body)))
+    let waits_has_meta = waits_status == 200u16
+        && option.is_some(string.find(waits_text, 0u64, "\"bump\""))
+        && option.is_some(string.find(waits_text, 0u64, "hold"))
+    let key = lash.approval_key("bump", 1u64, Inline(string.into_bytes("{\"op\":\"hold\"}")))
+    let (
+        ruled,
+        _,
+    ) = http(
+        net,
+        clock,
+        port,
+        "POST",
+        "/sessions/0/decisions",
+        posting(me, s, 1u64),
+        json(lash.Decision(run: 0u64, round: 0u64, ordinal: 0u64, key: take key, allow: true)),
+    )
+    if ruled != 200u16 || !read_until_row(mut stream, mut decoder, mut rows, "answered", 5u64) {
+        return Error("did not answer after approval")
+    }
+    let (
+        p1,
+        _,
+    ) = http(
+        net,
+        clock,
+        port,
+        "POST",
+        "/sessions/0/messages",
+        posting(me, s, 2u64),
+        json(lash.Submit(client_key: "m2", text: "fail tool")),
+    )
+    if p1 != 202u16 || !read_until_row(mut stream, mut decoder, mut rows, "answered", 9u64) {
+        return Error("did not answer after failing tool")
+    }
+    let (
+        p2,
+        _,
+    ) = http(
+        net,
+        clock,
+        port,
+        "POST",
+        "/sessions/0/messages",
+        posting(me, s, 3u64),
+        json(lash.Submit(client_key: "m3", text: "truncate it")),
+    )
+    let mut truncated_status = false
+    if p2 == 202u16 {
+        let format_shown: std.json.Format[
+            lash.gateway_http.Shown,
+        ] = result.unwrap(std.json.interop(IgnoreUnknown))
+        let mut chunk: Bytes = list.with_capacity(8192u64)
+        let mut saw_row_11 = false
+        let mut terminal = ""
+        loop {
+            match std.http_client.read(mut stream, mut chunk) {
+                Ok(0u64) => break,
+                Ok(_) => (),
+                Error(_) => break,
+            }
+            let _ = std.sse.feed(
+                mut decoder,
+                chunk,
+                fn(name: Bytes, data: Bytes, event_id: Bytes) -> std.sse.FeedControl[()] {
+                    if name != b"message" {
+                        return Continue
+                    }
+                    let Ok(
+                        row,
+                    ) = std.json.decode_typed(
+                        format_shown,
+                        std.http.copy_bytes(data),
+                        65536u64,
+                    ) else {
+                        return Fail(())
+                    }
+                    if let Status(text) = row.line {
+                        if text == "answered" || string.starts_with(text, "stopped") {
+                            terminal = clone(text)
+                        }
+                    }
+                    if row.at == 11u64 {
+                        saw_row_11 = true
+                    }
+                    let mut kept: List[(u64, Bytes)] = list.new()
+                    while let Some((p, take old)) = list.pop(mut rows) {
+                        if p != row.at {
+                            list.push(mut kept, (p, take old))
+                        }
+                    }
+                    list.push(mut kept, (row.at, bytes_of(row.line)))
+                    rows = take kept
+                    Continue
+                },
+            )
+            list.clear(mut chunk)
+            if saw_row_11 && string.byte_len(terminal) > 0u64 {
+                break
+            }
+        }
+        truncated_status = terminal == "stopped: truncated"
+    }
+    let _ = take stream
+    lash.gateway_http.halt(take served)
+    let _ = lash.gateway.stop(take g)
+    let _ = task.join(take modelling)
+    let _ = task.join(take tallying)
+    result.unwrap(std.dir.remove_all(parent, name))
+    if !waits_has_meta {
+        return Error("/waits omitted tool name or args: \(waits_text)")
+    }
+    let view_codec: std.codec.Codec[lash.View] = std.codec.of()
+    let mut saw_call_meta = false
+    let mut saw_tool_ok = false
+    let mut saw_tool_err = false
+    let mut saw_truncated_event = false
+    for (at_pos, raw) in rows {
+        if let Ok(v) = std.codec.decode(view_codec, raw) {
+            match v {
+                SettledAssistantEvent(text, calls, _, stop) => {
+                    if list.len(calls) == 1u64
+                        && calls[0].name == "bump"
+                        && option.is_some(string.find(calls[0].args, 0u64, "hold")) {
+                        saw_call_meta = true
+                    }
+                    if stop == "length" && text == "partial cut" {
+                        saw_truncated_event = true
+                    }
+                },
+                ToolEvent(id, tool_name, summary, is_error) => {
+                    if id == "c1" && tool_name == "bump" && summary == "1" && !is_error {
+                        saw_tool_ok = true
+                    }
+                    if id == "c1"
+                        && tool_name == "fail_me"
+                        && option.is_some(string.find(summary, 0u64, "tool exploded"))
+                        && is_error {
+                        saw_tool_err = true
+                    }
+                },
+                _ => (),
+            }
+        }
+    }
+    if !saw_call_meta {
+        return Error("live transcript omitted assistant tool call name/args")
+    }
+    if !saw_tool_ok {
+        return Error("live transcript omitted successful ToolEvent metadata")
+    }
+    if !saw_tool_err {
+        return Error("live transcript omitted failed ToolEvent metadata (error: true)")
+    }
+    if !truncated_status || !saw_truncated_event {
+        return Error("truncated answer did not surface stopped: truncated status and stop=length")
+    }
+    Ok(())
 }

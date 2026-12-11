@@ -10,14 +10,28 @@
 // the same position, and moves on only after an answer. Keep `stream` and `position` with
 // the credential (for example in localStorage) to continue after a reload.
 
-export type View = { Status: string } | { Line: [string, string] };
+export type CallEvent = { name: string; args: string };
+export type Usage = {
+  input: number;
+  output: number;
+  cache_read: number;
+  cache_write: number;
+  reasoning: number;
+  input_excludes_cache?: boolean;
+};
+export type View =
+  | { Status: string }
+  | { Line: [string, string] }
+  | { AssistantEvent: [string, CallEvent[], Usage] }
+  | { SettledAssistantEvent: [string, CallEvent[], Usage, string] }
+  | { ToolEvent: [string, string, string, boolean] };
 export type Shown = { at: number; line: View };
 // Compare keys by run, entry, tool and attempt: `dispatch` holds u64s past 2^53.
 export type DraftKey = { run: number; entry: number; tool?: number; attempt: number };
 export type Draft = { key: DraftKey; offset: number; text: string };
 export type ForkEdge = { parent: number; cut: number; child: number };
 export type Decision = { run: number; round: number; ordinal: number; key: string; allow: boolean };
-export type PendingWait = Omit<Decision, "allow"> & { expires: number };
+export type PendingWait = Omit<Decision, "allow"> & { expires: number; name?: string; args?: string };
 export type ReleaseDecision = "Publish" | { Reject: string };
 export type FiledRelease = {
   id: string;

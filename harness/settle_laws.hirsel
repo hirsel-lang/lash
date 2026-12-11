@@ -1949,3 +1949,164 @@ fn check_ingress_cuts(clock: Clock, random: Random, tasks: Tasks) waits {
         site += 1u64
     }
 }
+
+fn tight_parallel_agent() -> lash.Agent[Grants, ()] {
+    let mut a = crash_agent()
+    a.limits.tool_ms = 600u64
+    a
+}
+
+fn tight_parallel_wired() -> Result[lash.Wiring, lash.Refused] {
+    lash.wiring(code.describe(tight_parallel_advance), code.describe(tight_parallel_effect))
+}
+
+fn tight_parallel_advance(
+    mut tx: store.Tx,
+    h: lash.Handles,
+    caller: store.Caller,
+    take wake: runner.park.ParkId,
+) -> Result[(), lash.Refused] {
+    let w = tight_parallel_wired()?
+    lash.advance_park(mut tx, h, tight_parallel_agent(), w, take wake)
+}
+
+fn tight_parallel_effect(
+    g: Grants,
+    caller: store.Caller,
+    take key: lash.EffectKey,
+) -> Result[lash.Worked, Capacity] waits {
+    let Some(ctx) = view g.context else {
+        fail("only an attempt's G reaches an effect")
+    }
+    lash.effect(
+        ctx,
+        g.handles,
+        g,
+        take key,
+        tight_parallel_agent(),
+        code.describe(tight_parallel_settle),
+        None,
+    )
+}
+
+fn tight_parallel_settle(
+    mut tx: store.Tx,
+    h: lash.Handles,
+    a: runner.triggers.Attempt,
+    take m: lash.Settle,
+) -> Result[lash.Filed, store.Error] {
+    let Ok(w) = tight_parallel_wired() else {
+        return Error(Missing("harness: wiring"))
+    }
+    lash.settle(mut tx, h, tight_parallel_agent(), w, a, take m)
+}
+
+fn tight_parallel_place(
+    mut r: runner.Registry[Grants, lash.Handles],
+) -> Result[(), runner.RegisterError] {
+    lash.register_standard(
+        mut r,
+        code.describe(tight_parallel_advance),
+        code.describe(tight_parallel_effect),
+        code.describe(tight_parallel_settle),
+        lash.select_handles,
+        BYTES,
+        33554432u64,
+    )
+}
+
+type SlowEchoTools: send {
+    inbox: Receiver[ToolAsk],
+    clock: Clock,
+}
+
+fn slow_echo_tools(take seed: SlowEchoTools) -> () waits {
+    let SlowEchoTools(inbox: take inbox, clock: clock) = take seed
+    let mut ran = 0u64
+    let mut mutations: List[Bytes] = list.new()
+    while let Ok(take asked) = channel.receive(inbox) {
+        match take asked {
+            Run(take raw, take reply) => {
+                ran += 1u64
+                std.clock.sleep_ns(clock, 40000000u64)
+                list.push(mut mutations, clone(raw))
+                let _ = channel.send(reply, take raw)
+            },
+            Ran(reply) => {
+                let _ = channel.send(reply, ran)
+            },
+            Mutations(reply) => {
+                let _ = channel.send(reply, clone(mutations))
+            },
+        }
+    }
+}
+
+@test
+fn test_parallel_tools_complete_under_tight_head_budget(
+    parent: Dir,
+    clock: Clock,
+    random: Random,
+    tasks: Tasks,
+    net: Net,
+    telemetry: Telemetry,
+) -> Result[(), String] waits {
+    let mut name = string.with_capacity(32u64)
+    let dir = result.unwrap(host.mkdtemp(parent, mut name))
+    let w = result.unwrap(tight_parallel_wired())
+    seed_with(dir, clock, random, tasks, tight_parallel_agent(), w)
+    let a = b"{\"op\":\"one\"}"
+    let b = b"{\"op\":\"two\"}"
+    let c = b"{\"op\":\"three\"}"
+    let calls: List[lash.Call] = [batch_call("t1", a), batch_call("t2", b), batch_call("t3", c)]
+    let mut history: List[lash.Entry] = [User("bump it")]
+    let mut steps: List[ScriptedStep] = list.new()
+    list.push(mut steps, script_step(0u64, 0u64, batch_answer(calls)))
+    list.push(mut history, tool_answer(calls))
+    list.push(mut history, batch_result("t1", "{\"op\":\"one\"}"))
+    list.push(mut history, batch_result("t2", "{\"op\":\"two\"}"))
+    list.push(mut history, batch_result("t3", "{\"op\":\"three\"}"))
+    let mut done = script_step(0u64, 1u64, script_text("all three"))
+    done.messages = Some(clone(history))
+    list.push(mut steps, take done)
+    list.push(mut history, chat_answer("all three"))
+    let (model, models) = open_model_peer(tasks, take steps, 1048576u64)
+    let (tool, tool_in): (Sender[ToolAsk], Receiver[ToolAsk]) = channel.new(8u64)
+    let tools = task.spawn(
+        tasks,
+        bytes 262144u64,
+        SlowEchoTools(inbox: take tool_in, clock: clock),
+        slow_echo_tools,
+    )
+    let peer = Services(model: take model, tool: take tool, blobs: None)
+    let mut cfg = settings_of(
+        code.describe(tight_parallel_place),
+        lash.entries(result.unwrap(tight_parallel_wired())),
+        dir,
+        clock,
+        random,
+        tasks,
+        net,
+        telemetry,
+        copy_services(peer),
+        Some(IDLE_MS),
+    )
+    cfg.sizes.resident_limit = Some(4194304u64)
+    cfg.sizes.pack_bytes = Some(1048576u64)
+    cfg.sizes.group_bytes = Some(1048576u64)
+    let (life, _stop, _) = launch(tasks, take cfg)
+    let _ = result.unwrap(result.unwrap(task.join(take life)))
+    let ran = tool_ran(peer)
+    let actual = chat_log(dir, clock, random, tasks)
+    drop(take peer)
+    result.unwrap(task.join(take models))
+    result.unwrap(task.join(take tools))
+    result.unwrap(std.dir.remove_all(parent, name))
+    if ran != 3u64 {
+        return Error("expected 3 tool runs under tight Head budget, got \(ran)")
+    }
+    if !same_messages(actual, history) {
+        return Error("parallel tool batch did not settle cleanly in order")
+    }
+    Ok(())
+}

@@ -566,6 +566,15 @@ fn scripted_model(g: Grants, take r: lash.Request) -> Result[lash.Answer, lash.M
         words = take color
     } else if test_script && prompt == "unicode preview" {
         words = "A界🙂x tail"
+    } else if test_script && prompt == "fail tool" {
+        match script_result(r, "fail-c1") {
+            Some(_) => {
+                words = "handled tool error"
+            },
+            None => {
+                list.push(mut calls, call("fail-c1", "note_add", "{}"))
+            },
+        }
     } else if let Some((written, result)) = scripted_release(r) {
         if let Some(text) = result {
             words = string.from(text)

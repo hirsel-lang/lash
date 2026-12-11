@@ -86,7 +86,11 @@ fn finish(
     let shown = match why {
         Answered => "answered",
         OutOfRounds => "out of rounds",
-        Stopped(_) => "stopped",
+        Stopped(reason) => if string.byte_len(reason) > 0u64 {
+            "stopped: \(reason)"
+        } else {
+            "stopped"
+        },
         Cancelled => "cancelled"
     }
     let round = run.round
@@ -674,6 +678,30 @@ fn narrowed(s: Session, name: String) -> bool {
     }
 }
 
+const OUT_OF_BYTES_RETRY_MS: u64 = 15u64
+
+fn trigger_out_of_bytes(
+    tx: store.Tx,
+    h: Handles,
+    trigger: Option[runner.triggers.Id],
+) -> Result[bool, Refused] {
+    let Some(id) = trigger else {
+        return Ok(false)
+    }
+    match kept(runner.triggers.fetch_outcome(tx, h.triggers, id))? {
+        Some(OutOfBytes(_, _)) => Ok(true),
+        _ => Ok(false),
+    }
+}
+
+fn settle_due(mut tx: store.Tx, from_settle: bool) -> runner.triggers.Due {
+    if from_settle {
+        At(int.saturating_add(now(mut tx), OUT_OF_BYTES_RETRY_MS))
+    } else {
+        AfterCommit
+    }
+}
+
 fn seal(
     mut tx: store.Tx,
     h: Handles,
@@ -681,7 +709,7 @@ fn seal(
     key: EffectKey,
     take e: Effect,
 ) -> Result[(), Refused] {
-    seal_with(mut tx, h, w, key, take e, None)
+    seal_due(mut tx, h, w, key, take e, None, AfterCommit)
 }
 
 fn seal_with(
@@ -692,23 +720,28 @@ fn seal_with(
     take e: Effect,
     wake_due: Option[u64],
 ) -> Result[(), Refused] {
+    seal_due(mut tx, h, w, key, take e, wake_due, AfterCommit)
+}
+
+fn seal_due(
+    mut tx: store.Tx,
+    h: Handles,
+    w: Wiring,
+    key: EffectKey,
+    take e: Effect,
+    wake_due: Option[u64],
+    due: runner.triggers.Due,
+) -> Result[(), Refused] {
     let mut sealed = take e
-    let id = armed(runner.triggers.write(
-        mut tx,
-        h.triggers,
-        w.entries,
-        w.effect,
-        key,
-        AfterCommit,
-    ))?
+    let id = armed(runner.triggers.write(mut tx, h.triggers, w.entries, w.effect, key, due))?
     if key.kind == WARM {
         let _ = arm_deadline(mut tx, h, w, key, sealed.deadline)?
     } else {
-        let due = match wake_due {
+        let deadline_due = match wake_due {
             Some(at) => at,
             None => sealed.deadline,
         }
-        ensure_run_deadline(mut tx, h, w, key.run, key, due)?
+        ensure_run_deadline(mut tx, h, w, key.run, key, deadline_due)?
     }
     sealed.trigger = Some(id)
     sealed.phase = Sealed
@@ -816,6 +849,36 @@ pub fn advance[G: send, App: inert + send](
     w: Wiring,
     take wake: Wake,
 ) -> Result[(), Refused] {
+    advance_with(mut tx, h, a, w, take wake, false)
+}
+
+fn retry_sealed_effect(
+    mut tx: store.Tx,
+    h: Handles,
+    w: Wiring,
+    key: EffectKey,
+    from_settle: bool,
+) -> Result[(), Refused] {
+    let Some(take e) = kept(fetch_effect(tx, h, key))? else {
+        return Ok(())
+    }
+    if let Sealed = e.phase {
+        if now(mut tx) < e.deadline && trigger_out_of_bytes(tx, h, e.trigger)? {
+            let due = settle_due(mut tx, from_settle)
+            return seal_due(mut tx, h, w, key, take e, None, due)
+        }
+    }
+    Ok(())
+}
+
+fn advance_with[G: send, App: inert + send](
+    mut tx: store.Tx,
+    h: Handles,
+    a: Agent[G, App],
+    w: Wiring,
+    take wake: Wake,
+    from_settle: bool,
+) -> Result[(), Refused] {
     let mut s = session_of(tx, h)?
     if let Warm(frame) = wake {
         return warm_wake(mut tx, h, a, w, mut s, frame)
@@ -851,10 +914,27 @@ pub fn advance[G: send, App: inert + send](
     let run = take found
     match run.phase {
         Preparing => prepare(mut tx, h, a, w, mut s, id, take run),
-        AwaitingModel(_) => Ok(()),
-        Summarizing => Ok(()),
+        AwaitingModel(
+            round,
+        ) => retry_sealed_effect(
+            mut tx,
+            h,
+            w,
+            EffectKey(run: id, round: round, kind: MODEL, ordinal: 0u64),
+            from_settle,
+        ),
+        Summarizing => retry_sealed_effect(
+            mut tx,
+            h,
+            w,
+            EffectKey(run: id, round: run.round, kind: SUMMARY, ordinal: 0u64),
+            from_settle,
+        ),
         AnswerReady(round, at) => derive(mut tx, h, a, w, mut s, id, take run, round, at, false),
-        AwaitingRound(round, n) => step_round(mut tx, h, a, w, mut s, id, take run, round, n),
+        AwaitingRound(
+            round,
+            n,
+        ) => step_round_with(mut tx, h, a, w, mut s, id, take run, round, n, true, from_settle),
         Finished(_) => Ok(()),
     }
 }
@@ -868,7 +948,7 @@ fn prepare[G: send, App: inert + send](
     id: u64,
     take r: Run,
 ) -> Result[(), Refused] {
-    prepare_with(mut tx, h, a, w, mut s, id, take r, true)
+    prepare_with(mut tx, h, a, w, mut s, id, take r, true, false)
 }
 
 fn prepare_with[G: send, App: inert + send](
@@ -880,6 +960,7 @@ fn prepare_with[G: send, App: inert + send](
     id: u64,
     take r: Run,
     session_dirty: bool,
+    from_settle: bool,
 ) -> Result[(), Refused] {
     if r.rounds_left == 0u64 {
         return finish(mut tx, h, w, mut s, id, take r, OutOfRounds, None)
@@ -889,7 +970,7 @@ fn prepare_with[G: send, App: inert + send](
     let before_frame = s.frame
     pressed(mut tx, h, a, mut s, id, r.round)?
     let dirty = session_dirty || s.next_pos != before_steer || s.frame != before_frame
-    prepare_request_with(mut tx, h, a, w, mut s, id, take r, true, dirty)
+    prepare_request_with(mut tx, h, a, w, mut s, id, take r, true, dirty, from_settle)
 }
 
 fn prepare_request[G: send, App: inert + send](
@@ -902,7 +983,7 @@ fn prepare_request[G: send, App: inert + send](
     take r: Run,
     compact: bool,
 ) -> Result[(), Refused] {
-    prepare_request_with(mut tx, h, a, w, mut s, id, take r, compact, true)
+    prepare_request_with(mut tx, h, a, w, mut s, id, take r, compact, true, false)
 }
 
 fn prepare_request_with[G: send, App: inert + send](
@@ -915,6 +996,7 @@ fn prepare_request_with[G: send, App: inert + send](
     take r: Run,
     compact: bool,
     session_dirty: bool,
+    from_settle: bool,
 ) -> Result[(), Refused] {
     let mut run = take r
     let planned = plan(mut tx, h, a, mut s)?
@@ -966,7 +1048,8 @@ fn prepare_request_with[G: send, App: inert + send](
     } else {
         None
     }
-    seal_with(mut tx, h, w, key, take e, wake_due)?
+    let due = settle_due(mut tx, from_settle)
+    seal_due(mut tx, h, w, key, take e, wake_due, due)?
     run.spend.reserved += a.limits.model_reserve
     run.phase = AwaitingModel(run.round)
     kept(store.put(mut tx, h.runs, id, run))?
@@ -1072,7 +1155,19 @@ fn derive_calls[G: send, App: inert + send](
     run.phase = AwaitingRound(round, ordinal)
     kept(store.put(mut tx, h.runs, id, clone(run)))?
     if coalesce {
-        return step_round_with(mut tx, h, a, w, mut s, id, take run, round, ordinal, session_dirty)
+        return step_round_with(
+            mut tx,
+            h,
+            a,
+            w,
+            mut s,
+            id,
+            take run,
+            round,
+            ordinal,
+            session_dirty,
+            true,
+        )
     }
     if !session_dirty {
         kept(store.put(mut tx, h.meta, META_ACTIVE_NEXT_POS, s.next_pos))?
@@ -1204,7 +1299,7 @@ fn step_round[G: send, App: inert + send](
     round: u64,
     n: u64,
 ) -> Result[(), Refused] {
-    step_round_with(mut tx, h, a, w, mut s, id, take r, round, n, true)
+    step_round_with(mut tx, h, a, w, mut s, id, take r, round, n, true, false)
 }
 
 fn step_round_with[G: send, App: inert + send](
@@ -1218,12 +1313,14 @@ fn step_round_with[G: send, App: inert + send](
     round: u64,
     n: u64,
     session_dirty: bool,
+    from_settle: bool,
 ) -> Result[(), Refused] {
     let mut open = false
     // Whether an open member has a worker or a sealed call; a round whose
     // open members are all Held or Parked shows "waiting".
     let mut working = false
     let mut ran_inside = false
+    let seal_when = settle_due(mut tx, from_settle)
     let end = next_ordinal(tx, h, id, round, n)?
     for i in 0u64 .. end {
         let key = EffectKey(run: id, round: round, kind: TOOL, ordinal: i)
@@ -1260,6 +1357,14 @@ fn step_round_with[G: send, App: inert + send](
                 continue
             }
         }
+        if let Sealed = e.phase {
+            open = true
+            working = true
+            if now(mut tx) < e.deadline && trigger_out_of_bytes(tx, h, e.trigger)? {
+                seal_due(mut tx, h, w, key, take e, None, seal_when)?
+            }
+            continue
+        }
         let pending = match e.phase {
             Pending => true,
             Settled(_) | ModelAt(_) | SummaryAt(_, _, _) | ToolAt(_) | Doubted => false,
@@ -1291,7 +1396,7 @@ fn step_round_with[G: send, App: inert + send](
                 working = true
                 e.repeat = Once
                 e.deadline = tool_deadline(now(mut tx), a.limits.tool_ms, e.deadline)
-                seal(mut tx, h, w, key, take e)?
+                seal_due(mut tx, h, w, key, take e, None, seal_when)?
             } else {
                 e.phase = Settled(Tool(Gone))
                 kept(put_effect_full(mut tx, h, key, e))?
@@ -1353,7 +1458,7 @@ fn step_round_with[G: send, App: inert + send](
                 working = true
                 e.repeat = clone(repeat)
                 e.deadline = tool_deadline(now(mut tx), a.limits.tool_ms, e.deadline)
-                seal(mut tx, h, w, key, take e)?
+                seal_due(mut tx, h, w, key, take e, None, seal_when)?
             },
             Mcp(_) => return Error(Malformed("member tool")),
         }
@@ -1527,7 +1632,7 @@ fn present_single[G: send, App: inert + send](
             return finish(mut tx, h, w, mut s, id, take run, Stopped("no progress"), None)
         }
     }
-    prepare_with(mut tx, h, a, w, mut s, id, take run, false)
+    prepare_with(mut tx, h, a, w, mut s, id, take run, false, true)
 }
 
 // A deadline fired for one effect. A settled effect is left alone. Otherwise

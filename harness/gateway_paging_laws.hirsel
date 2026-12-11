@@ -24,7 +24,7 @@ fn tail_and_history(net: Net, clock: Clock, port: u16, me: Bytes, again: bool) -
         list.push(mut tail, row_of(6u64, Line("user", "again")))
         list.push(mut tail, row_of(7u64, Line("assistant", "done")))
     } else {
-        list.push(mut tail, row_of(4u64, Line("tool", "c1")))
+        list.push(mut tail, row_of(4u64, ToolEvent("c1", "bump", "1", false)))
         list.push(mut tail, row_of(5u64, Line("assistant", "done")))
     }
     if !same_rows(rows, tail) {

@@ -371,7 +371,11 @@ try {
   await until("the approval hold", () => state?.status === "waiting");
 
   const waits = await client.pendingWaits();
-  check("note_delete is the pending approval", waits.length === 1 && waits[0].run === 0 && waits[0].round === 1 && waits[0].ordinal === 1);
+  check(
+    "note_delete is the pending approval with name and args",
+    waits.length === 1 && waits[0].run === 0 && waits[0].round === 1 && waits[0].ordinal === 1 &&
+      waits[0].name === "note_delete" && waits[0].args === '{"id":0}',
+  );
   const { run, round, ordinal, key } = waits[0];
   const decision = { run, round, ordinal, key, allow: true };
   const approvalStart = posts.length;
@@ -422,9 +426,18 @@ try {
     original.body === replay.body && original.key === `"${client.stream}.1"` && original.key === replay.key &&
     successor.path === "/sessions/0/messages" && successor.key === `"${client.stream}.2"`);
   const secondRows = [...(await transcript())].sort(([a], [b]) => a - b)
-    .map(([, row]) => row)
-    .filter((row) => row === '{"Line":["tool","c4"]}' || row === '{"Line":["user","Thanks."]}');
-  assert.deepEqual(secondRows, ['{"Line":["tool","c4"]}', '{"Line":["user","Thanks."]}']);
+    .map(([, row]) => JSON.parse(row))
+    .filter((row) =>
+      ("ToolEvent" in row && row.ToolEvent[0] === "c4") ||
+      ("Line" in row && row.Line[0] === "user" && row.Line[1] === "Thanks."));
+  assert.equal(secondRows.length, 2);
+  assert.deepEqual(secondRows[0], { ToolEvent: ["c4", "note_delete", "deleted note 0", false] });
+  assert.deepEqual(secondRows[1], { Line: ["user", "Thanks."] });
+  const assistantCalls = [...(await transcript())].map(([, row]) => JSON.parse(row))
+    .filter((row) => "SettledAssistantEvent" in row);
+  check("live transcript exposes assistant tool names and bounded args",
+    assistantCalls.some((row) => row.SettledAssistantEvent[1].some((c: { name: string; args: string }) =>
+      c.name === "note_delete" && c.args === '{"id":0}')));
   const second = assistant(state)!;
   const answerText = "Line" in second.line ? second.line.Line[1] : "";
   check("every draft is a slice of the answer",
@@ -584,6 +597,17 @@ try {
   }
   await settleRelease("Publish", "approved, not deployed");
   await settleRelease({ Reject: "try another source change" }, "try another source change");
+
+  // A failing tool call surfaces ToolEvent with error: true and tool name on the live stream.
+  const beforeFail = assistant(state)!.at;
+  check("sent a failing tool request", (await client.send("fail tool", "fail-tool")).status === 202);
+  await until("failing tool answer", () =>
+    state?.status === "answered" && (assistant(state)?.at ?? 0) > beforeFail);
+  check("failed tool surfaces ToolEvent with error=true",
+    state!.rows.some((r) => "ToolEvent" in r.line &&
+      r.line.ToolEvent[0] === "fail-c1" &&
+      r.line.ToolEvent[1] === "note_add" &&
+      r.line.ToolEvent[3] === true));
 
   // Remove the run owner's read access while their draft is visible.
   drafts.length = 0;

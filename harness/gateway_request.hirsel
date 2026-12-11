@@ -173,8 +173,15 @@ fn reply_with_retry(
     if list.len(payload) > 0u64 {
         string.push(mut head, "\r\nContent-Type: application/json")
     }
-    if retry {
-        string.push(mut head, "\r\nRetry-After: 5")
+    if retry || status == 503u16 {
+        string.push(
+            mut head,
+            if retry {
+                "\r\nRetry-After: 5"
+            } else {
+                "\r\nRetry-After: 1"
+            },
+        )
     }
     string.push(mut head, "\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n")
     let _ = std.http.write_wire(
@@ -206,8 +213,13 @@ fn json_body[V: codec](req: Request, f: Front) -> Option[V] {
     ) = (std.json.interop(IgnoreUnknown) : Result[std.json.Format[V], std.json.TypedError]) else {
         return None
     }
-    let text = string.view_utf8(body(req))?
-    match std.json.from_string(format, text, f.body_max) {
+    let raw = body(req)
+    let text = string.view_utf8(raw)?
+    let limit = order.min(
+        f.body_max,
+        int.saturating_add(int.saturating_mul(list.len(raw), 4u64), 65536u64),
+    )
+    match std.json.from_string(format, text, limit) {
         Ok(take v) => Some(take v),
         Error(_) => None
     }

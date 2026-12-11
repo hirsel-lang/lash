@@ -227,7 +227,18 @@ class Fleet:
 
     def history(self, jwt, place):
         page = self.get(self.session_path(place, "history?before=64&lines=64"), jwt)
-        return [(row["at"], tuple(row["line"]["Line"])) for row in page["rows"] if "Line" in row["line"]]
+        rows = []
+        for row in page["rows"]:
+            line = row["line"]
+            if "Line" in line:
+                rows.append((row["at"], tuple(line["Line"])))
+            elif "SettledAssistantEvent" in line:
+                rows.append((row["at"], ("assistant", line["SettledAssistantEvent"][0])))
+            elif "AssistantEvent" in line:
+                rows.append((row["at"], ("assistant", line["AssistantEvent"][0])))
+            elif "ToolEvent" in line:
+                rows.append((row["at"], ("tool", line["ToolEvent"][1] or line["ToolEvent"][0])))
+        return rows
 
     def restart(self):
         before = self.operator("status", "--group", self.args.hub, "--ready")

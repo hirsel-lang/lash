@@ -155,8 +155,26 @@ pub fn gateway[T: cross](
         telemetry: telemetry,
         seed: take seed,
     ) = take config
+    if units == 0u64 {
+        return Error(Place(Failed(string.from("gateway.units must be > 0"))))
+    }
+    if max_sessions == 0u64 {
+        return Error(Place(Failed(string.from("gateway.max_sessions must be > 0"))))
+    }
+    if place_bytes == 0u64 {
+        return Error(Place(Failed(string.from("gateway.place_bytes must be > 0"))))
+    }
     let wire = runner.wire_defaults(65536u64, std.http_origin.native_origin())
     let front = runner.front_grant_bytes(PLACE_SESSIONS, 0u64, wire.socket.max_frame) ?=> |_| Full
+    let store_need = store.place_need(Directory, options.settings)
+        ?=> |_| Place(Failed(string.from("gateway.options store settings exceed capacity")))
+    let per_unit = place_bytes / units
+    let min_unit = int.saturating_add(store_need, runner.PLACE_KEEP)
+    if per_unit < min_unit {
+        return Error(Place(Failed(
+            "gateway.place_bytes (\(place_bytes)) / gateway.units (\(units)) = \(per_unit) bytes per unit is below minimum \(min_unit) bytes",
+        )))
+    }
     let Some(front_bytes) = int.checked_mul(front, order.max(max_sessions, units)) else {
         return Error(Full)
     }

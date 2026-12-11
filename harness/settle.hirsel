@@ -85,7 +85,7 @@ fn settle_in[G: send, App: inert + send](
                 e.phase = Settled(Tool(InDoubt))
                 let _ = child_receipt(mut tx, h, a, w, key, e)?
                 kept(put_effect_full(mut tx, h, key, e))?
-                advance(mut tx, h, a, w, Kick)?
+                advance_with(mut tx, h, a, w, Kick, true)?
             }
         },
         Some(Model(take answer)) => {
@@ -129,7 +129,18 @@ fn settle_in[G: send, App: inert + send](
                     kept(put_effect_full(mut tx, h, key, e))?
                 }
                 if opened && automatic {
-                    prepare_request(mut tx, h, a, w, mut session, key.run, take run, false)?
+                    prepare_request_with(
+                        mut tx,
+                        h,
+                        a,
+                        w,
+                        mut session,
+                        key.run,
+                        take run,
+                        false,
+                        true,
+                        true,
+                    )?
                     return Ok(Recorded)
                 }
                 finish(
@@ -150,15 +161,23 @@ fn settle_in[G: send, App: inert + send](
             }
             let answered_ms = now(mut tx)
             if list.len(answer.calls) == 0u64 {
+                let truncated = answer.stop == "length" || answer.stop == "max_tokens"
                 let mut s = session_of(tx, h)?
                 let at = append(mut tx, h, a, mut s, Assistant(take answer))?
                 let dispatches = e.dispatches
                 kept(put_effect_progress(mut tx, h, key, take e, ModelSettled(at, dispatches)))?
-                let warm = match a.keep_warm {
-                    Some(config) => Some((config, answered_ms)),
-                    None => None,
+                let (take outcome, warm): (Finish, Option[(KeepWarm, u64)]) = if truncated {
+                    (Stopped("truncated"), None)
+                } else {
+                    (
+                        Answered,
+                        match a.keep_warm {
+                            Some(config) => Some((config, answered_ms)),
+                            None => None,
+                        },
+                    )
                 }
-                finish(mut tx, h, w, mut s, key.run, take run, Answered, warm)?
+                finish(mut tx, h, w, mut s, key.run, take run, take outcome, warm)?
                 return Ok(Recorded)
             }
             let inline = derive_on_settle(a, answer)
@@ -238,7 +257,7 @@ fn settle_in[G: send, App: inert + send](
             e.phase = Settled(Tool(take outcome))
             let _ = child_receipt(mut tx, h, a, w, key, e)?
             kept(put_effect_full(mut tx, h, key, e))?
-            advance(mut tx, h, a, w, Kick)?
+            advance_with(mut tx, h, a, w, Kick, true)?
         },
     }
     Ok(Recorded)

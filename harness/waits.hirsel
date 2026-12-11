@@ -23,31 +23,99 @@ pub fn wait_slots() -> Result[runner.Slots[Handles], runner.RegisterError] {
     runner.table_slot("waits", code.describe(wait_table))
 }
 
+fn wait_args(args: Payload) -> String {
+    match args {
+        Inline(raw) => match string.view_utf8(raw) {
+            Some(t) => if string.byte_len(t) > EXCERPT_BYTES {
+                truncate_middle(t, EXCERPT_BYTES)
+            } else {
+                clone(t)
+            },
+            None => "Non-text arguments",
+        },
+        Blob(_) => "Stored arguments",
+    }
+}
+
+fn wait_call_in(tx: store.Tx, h: Handles, k: WaitKey) -> (String, String) {
+    let key = EffectKey(run: k.run, round: k.generation, kind: TOOL, ordinal: k.slot)
+    if let Ok(Some(e)) = fetch_effect(tx, h, key) {
+        if let Some(call) = view e.call {
+            return (clone(call.name), wait_args(call.args))
+        }
+    }
+    (string.new(), string.new())
+}
+
+fn wait_call_at(
+    read_handle: store.Reader,
+    snap: store.Snapshot,
+    h: Handles,
+    k: WaitKey,
+) -> Result[(String, String), Refused] waits {
+    let key = EffectKey(run: k.run, round: k.generation, kind: TOOL, ordinal: k.slot)
+    if let Some(e) = kept(read_effect(read_handle, snap, h, key))? {
+        if let Some(call) = view e.call {
+            return Ok((clone(call.name), wait_args(call.args)))
+        }
+    }
+    Ok((string.new(), string.new()))
+}
+
 pub fn pending_waits(
     tx: store.Tx,
     h: Handles,
     caller: store.Caller,
     take unused: (),
-) -> Result[runner.Answer[()], Capacity] {
+) -> Result[runner.Answer[List[PendingWait]], Capacity] {
     let waits = view h.waits
     let zero = first_wait(0u64)
+    let mut pending: List[PendingWait] = list.new()
     if reader_allowed(tx, h, caller)? {
         if let Ok(Some(s)) = store.fetch(tx, h.session, 0u64) {
             if let Some(id) = s.active_run {
                 if let Ok(Some(r)) = store.fetch(tx, h.runs, id) {
                     if r.caller.issuer == caller.issuer && r.caller.subject == caller.subject {
-                        return runner.table_answer(
+                        if let Ok(
+                            take cursor,
+                        ) = store.range(
+                            tx,
+                            h.waits,
+                            Included(first_wait(id)),
+                            Included(last_wait(id)),
+                        ) {
+                            let mut rows = take cursor
+                            while let Ok(Some((k, take w))) = store.next_in(tx, mut rows) {
+                                if k.kind == APPROVAL {
+                                    let (take name, take args) = wait_call_in(tx, h, k)
+                                    if let Some(
+                                        take row,
+                                    ) = open_wait_with(k, take w, take name, take args) {
+                                        list.push(mut pending, take row)
+                                    }
+                                }
+                            }
+                        }
+                        let runner.Answer(
+                            covers: take covers,
+                            ..,
+                        ) = runner.table_answer(
                             "waits",
                             waits,
                             Included(first_wait(id)),
                             Included(last_wait(id)),
-                        )
+                        )?
+                        return Ok(runner.Answer(value: take pending, covers: take covers))
                     }
                 }
             }
         }
     }
-    runner.table_answer("waits", waits, Included(zero), Excluded(zero))
+    let runner.Answer(
+        covers: take covers,
+        ..,
+    ) = runner.table_answer("waits", waits, Included(zero), Excluded(zero))?
+    Ok(runner.Answer(value: take pending, covers: take covers))
 }
 
 fn first_wait(id: u64) -> WaitKey {
@@ -68,10 +136,21 @@ pub type PendingWait: codec + send {
     round: u64,
     ordinal: u64,
     key: Bytes,
-    expires: u64
+    expires: u64,
+    name: String = "",
+    args: String = ""
 }
 
 pub fn open_wait(k: WaitKey, take w: Wait) -> Option[PendingWait] {
+    open_wait_with(k, take w, string.new(), string.new())
+}
+
+fn open_wait_with(
+    k: WaitKey,
+    take w: Wait,
+    take name: String,
+    take args: String,
+) -> Option[PendingWait] {
     if k.kind == APPROVAL {
         if let Open(take key, expires, _) = take w {
             return Some(PendingWait(
@@ -80,6 +159,8 @@ pub fn open_wait(k: WaitKey, take w: Wait) -> Option[PendingWait] {
                 ordinal: k.slot,
                 key: take key,
                 expires: expires,
+                name: take name,
+                args: take args,
             ))
         }
     }
@@ -118,8 +199,11 @@ pub fn pending_approvals(
         Included(last_wait(id)),
     ))?
     while let Some((k, take w)) = kept(store.next(read_handle, mut rows))? {
-        if let Some(take row) = open_wait(k, take w) {
-            list.push(mut pending, take row)
+        if k.kind == APPROVAL {
+            let (take name, take args) = wait_call_at(read_handle, snap, h, k)?
+            if let Some(take row) = open_wait_with(k, take w, take name, take args) {
+                list.push(mut pending, take row)
+            }
         }
     }
     Ok(take pending)

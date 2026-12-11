@@ -57,7 +57,27 @@ For a gateway you can call from your own Node.js client, run
 `harness/serve.sh --gateway` and use
 `http://127.0.0.1:<port>` from its `port` line. Closing stdin stops it.
 Create a session with a bearer credential and use the same credential to
-send a message, fork or decide a release. The agent can call
+send a message, fork or decide a release.
+
+For manual debugging with `curl`, the bearer credential must be the standard
+base64 encoding of exactly 16 random bytes, and each `POST` to `/messages`,
+`/decisions`, or `/releases` must include `Idempotency-Key: "<32-hex>.<pos>"`
+(16 hex of wall-clock ms + 16 random hex, followed by a sequential 0-based
+position):
+
+```sh
+TOKEN=$(openssl rand -base64 16)
+STREAM="$(printf '%016x' "$(date +%s%3N)")$(openssl rand -hex 8)"
+SESSION=$(curl -fsS -X POST "http://127.0.0.1:$PORT/sessions" \
+  -H "Authorization: Bearer $TOKEN" --data "manual")
+curl -fsS -X POST "http://127.0.0.1:$PORT/sessions/$SESSION/messages" \
+  -H "Authorization: Bearer $TOKEN" \
+  -H "Content-Type: application/json" \
+  -H "Idempotency-Key: \"$STREAM.0\"" \
+  --data '{"client_key":"m0","text":"Reply with READY and nothing else."}'
+curl -fsSN "http://127.0.0.1:$PORT/sessions/$SESSION/events" \
+  -H "Authorization: Bearer $TOKEN"
+``` The agent can call
 `write_source` to prepare a file and `propose_release` to file it. Read the
 filed ID with `client.releases()`, then call `client.settle(id, "Publish")`
 or `client.settle(id, { Reject: "your reason" })`. To compare the example
