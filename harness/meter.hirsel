@@ -19,10 +19,14 @@ type Meter: codec + send {
 }
 
 fn declare_meters(mut d: store.Declare) -> Result[MeterTables, store.Error] {
-    let codec: std.codec.Codec[Meter] = std.codec.of()
     Ok(MeterTables(
-        session: declare_table(mut d, "harness.meter", std.codec.key_u64(), codec)?,
-        steps: declare_table(mut d, "harness.step_receipts", effect_key(), std.codec.of_u64())?,
+        session: declare_table(mut d, "harness.meter")?,
+        steps: declare_table_with(
+            mut d,
+            "harness.step_receipts",
+            effect_key(),
+            std.codec.of_u64(),
+        )?,
     ))
 }
 

@@ -79,9 +79,9 @@ pub fn declare_children(mut d: store.Declare, mut h: Handles) -> Result[(), stor
     let owners: std.codec.Codec[ChildOwner] = std.codec.of()
     h
         .children = Some(ChildTables(
-        roots: declare_table(mut d, "harness.child_roots", effect_key(), roots)?,
-        owners: declare_table(mut d, "harness.child_owners", effect_key(), owners)?,
-        next: declare_table(mut d, "harness.child_next", effect_key(), std.codec.of_u64())?,
+        roots: declare_table_with(mut d, "harness.child_roots", effect_key(), roots)?,
+        owners: declare_table_with(mut d, "harness.child_owners", effect_key(), owners)?,
+        next: declare_table_with(mut d, "harness.child_next", effect_key(), std.codec.of_u64())?,
     ))
     Ok(())
 }

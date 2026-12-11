@@ -56,13 +56,11 @@ pub type Handles: shareable + send {
 pub fn schema(mut d: store.Declare) -> Result[Handles, store.Error] {
     let mut handles = lash.declare_tables(mut d)?
     lash.declare_children(mut d, mut handles)?
-    let c_note: std.codec.Codec[String] = std.codec.of()
-    let notes = store.declare_table(mut d, notes_name(), std.codec.key_u64(), c_note)?
+    let notes: store.TableDecl[u64, String] = store.declare_table(mut d, notes_name())?
     let notes_table = store.finish(mut d, take notes)?
-    let stats = store.declare_table(mut d, stats_name(), std.codec.key_u64(), std.codec.of_u64())?
+    let stats: store.TableDecl[u64, u64] = store.declare_table(mut d, stats_name())?
     let stats_table = store.finish(mut d, take stats)?
-    let c_turn: std.codec.Codec[ClassTurn] = std.codec.of()
-    let turns = store.declare_table(mut d, "notes.class_turns", std.codec.key_bytes(), c_turn)?
+    let turns: store.TableDecl[Bytes, ClassTurn] = store.declare_table(mut d, "notes.class_turns")?
     Ok(Handles(
         harness: take handles,
         tables: Tables(notes: take notes_table, stats: take stats_table),

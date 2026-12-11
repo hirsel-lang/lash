@@ -550,117 +550,67 @@ pub fn wait_key() -> std.codec.Key[WaitKey] {
 
 // Re-running the migration on a migrated store is a no-op, as for the
 // trigger tables, so a place reopens a store a host seeded.
-fn declare_table[K, V](
+fn declare_table[K: key, V: codec](
+    mut d: store.Declare,
+    name: String,
+) -> Result[store.Table[K, V], store.Error] {
+    let table: store.TableDecl[K, V] = store.declare_table(mut d, name)?
+    store.finish(mut d, take table)
+}
+
+fn declare_table_with[K, V](
     mut d: store.Declare,
     name: String,
     key: std.codec.Key[K],
     value: std.codec.Codec[V],
 ) -> Result[store.Table[K, V], store.Error] {
-    let table = store.declare_table(mut d, name, key, value)?
+    let table = store.declare_table_with(mut d, name, key, value)?
     store.finish(mut d, take table)
 }
 
 pub fn declare_tables(mut d: store.Declare) -> Result[Handles, store.Error] {
     let trigger_tables = runner.triggers.declare_tables(mut d)?
     let mcp_catalog = mcp_tools.declare_catalog(mut d)?
-    let c_session: std.codec.Codec[Session] = std.codec.of()
-    let c_entry: std.codec.Codec[Entry] = std.codec.of()
-    let c_detail: std.codec.Codec[EntryDetail] = std.codec.of()
     let c_received: std.codec.Codec[Received] = std.codec.of()
-    let c_lodged: std.codec.Codec[Lodged] = std.codec.of()
-    let c_frame: std.codec.Codec[Frame] = std.codec.of()
-    let c_run: std.codec.Codec[Run] = std.codec.of()
     let c_effect: std.codec.Codec[Effect] = std.codec.of()
     let c_wait: std.codec.Codec[Wait] = std.codec.of()
-    let c_shown: std.codec.Codec[View] = std.codec.of()
-    let c_reader: std.codec.Codec[bool] = std.codec.of()
     Ok(Handles(
-        session: declare_table(mut d, session_name(), std.codec.key_u64(), c_session)?,
-        prompt_state: declare_table(
+        session: declare_table(mut d, session_name())?,
+        prompt_state: declare_table(mut d, "harness.prompt_state")?,
+        active: declare_table(mut d, "harness.active")?,
+        cutoff_templates: declare_table(mut d, "harness.cutoff_templates")?,
+        entries: declare_table(mut d, entries_name())?,
+        entry_details: declare_table(mut d, "harness.entry_details")?,
+        history_entries: declare_table(mut d, "harness.history_entries")?,
+        history_details: declare_table(mut d, "harness.history_details")?,
+        inbox: declare_table_with(mut d, inbox_name(), inbox_key(), c_received)?,
+        ingress: declare_table(mut d, ingress_name())?,
+        frames: declare_table(mut d, "harness.frames")?,
+        context_size: declare_table(mut d, "harness.context_size")?,
+        runs: declare_table(mut d, runs_name())?,
+        effects: declare_table_with(mut d, effects_name(), effect_key(), c_effect)?,
+        effect_slots: declare_table(mut d, "harness.effect_slots")?,
+        effect_states: declare_table(mut d, "harness.effect_states")?,
+        history_effects: declare_table_with(
             mut d,
-            "harness.prompt_state",
-            std.codec.key_u64(),
-            (std.codec.of() : std.codec.Codec[PromptState]),
+            "harness.history_effects",
+            effect_key(),
+            c_effect,
         )?,
-        active: declare_table(mut d, "harness.active", std.codec.key_u64(), std.codec.of_bytes())?,
-        cutoff_templates: declare_table(
-            mut d,
-            "harness.cutoff_templates",
-            std.codec.key_u64(),
-            (std.codec.of() : std.codec.Codec[CutoffTemplate]),
-        )?,
-        entries: declare_table(mut d, entries_name(), std.codec.key_u64(), c_entry)?,
-        entry_details: declare_table(
-            mut d,
-            "harness.entry_details",
-            std.codec.key_u64(),
-            c_detail,
-        )?,
-        history_entries: declare_table(
-            mut d,
-            "harness.history_entries",
-            std.codec.key_u64(),
-            c_entry,
-        )?,
-        history_details: declare_table(
-            mut d,
-            "harness.history_details",
-            std.codec.key_u64(),
-            c_detail,
-        )?,
-        inbox: declare_table(mut d, inbox_name(), inbox_key(), c_received)?,
-        ingress: declare_table(mut d, ingress_name(), std.codec.key_u64(), c_lodged)?,
-        frames: declare_table(mut d, "harness.frames", std.codec.key_u64(), c_frame)?,
-        context_size: declare_table(
-            mut d,
-            "harness.context_size",
-            std.codec.key_u64(),
-            (std.codec.of() : std.codec.Codec[ContextEstimate]),
-        )?,
-        runs: declare_table(mut d, runs_name(), std.codec.key_u64(), c_run)?,
-        effects: declare_table(mut d, effects_name(), effect_key(), c_effect)?,
-        effect_slots: declare_table(
-            mut d,
-            "harness.effect_slots",
-            std.codec.key_u64(),
-            std.codec.of_bytes(),
-        )?,
-        effect_states: declare_table(
-            mut d,
-            "harness.effect_states",
-            std.codec.key_u64(),
-            (std.codec.of() : std.codec.Codec[EffectProgress]),
-        )?,
-        history_effects: declare_table(mut d, "harness.history_effects", effect_key(), c_effect)?,
-        effect_deadlines: declare_table(
+        effect_deadlines: declare_table_with(
             mut d,
             "harness.effect_deadlines",
             effect_key(),
             (std.codec.of() : std.codec.Codec[EffectDeadline]),
         )?,
-        run_deadlines: declare_table(
-            mut d,
-            "harness.run_deadlines",
-            std.codec.key_u64(),
-            (std.codec.of() : std.codec.Codec[RunDeadline]),
-        )?,
-        meta: declare_table(mut d, "harness.meta", std.codec.key_u64(), std.codec.of_u64())?,
-        waits: declare_table(mut d, waits_name(), wait_key(), c_wait)?,
+        run_deadlines: declare_table(mut d, "harness.run_deadlines")?,
+        meta: declare_table(mut d, "harness.meta")?,
+        waits: declare_table_with(mut d, waits_name(), wait_key(), c_wait)?,
         wakes: runner.park.declare_tables(mut d, "harness.wakes", clone(trigger_tables))?,
-        views: declare_table(mut d, views_name(), std.codec.key_u64(), c_shown)?,
-        readers: declare_table(mut d, "harness.readers", std.codec.key_bytes(), c_reader)?,
-        fork_parent: declare_table(
-            mut d,
-            "harness.fork_parent",
-            std.codec.key_u64(),
-            (std.codec.of() : std.codec.Codec[ForkParent]),
-        )?,
-        fork_cuts: declare_table(
-            mut d,
-            "harness.fork_cuts",
-            std.codec.key_u64(),
-            std.codec.of_u64(),
-        )?,
+        views: declare_table(mut d, views_name())?,
+        readers: declare_table(mut d, "harness.readers")?,
+        fork_parent: declare_table(mut d, "harness.fork_parent")?,
+        fork_cuts: declare_table(mut d, "harness.fork_cuts")?,
         mcp_catalog: take mcp_catalog,
         triggers: take trigger_tables,
         source: release.declare_tables(mut d)?,
