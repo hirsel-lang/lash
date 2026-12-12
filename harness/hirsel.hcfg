@@ -61,7 +61,7 @@ pkg_v1.Package(
             authority: [Dir, Clock, Random, Tasks],
         )),
         ("s3", Published(package: "hirsel.ai/s3", major: 1,
-            root: "sha256:9dbfb4a336c67d3a90c2af23158a4817b88500f63ea58ce945548a21348d1098",
+            root: "sha256:fd0a6b0fd6f66086d18f5b023f518642077c882a6ab86e58f63fb94efd1d819f",
             locator: Registry("https://pkg.hirsel.ai"),
             authority: [Net, Clock, Random, Tasks, Secret, Cred])),
         ("store", Toolchain(package: "store", major: 1, authority: [])),
