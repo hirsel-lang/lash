@@ -952,6 +952,9 @@ fn check_window_storage(
         Some(
             ResultDetail(Some(Returned(Inline(body))), OutcomeText),
         ) if tool_bytes >= 256u64 && list.len(body) == tool_bytes => (),
+        Some(
+            CompressedResultDetail(compressed),
+        ) if tool_bytes > 512u64 && list.len(compressed) < tool_bytes => (),
         _ => return Error("the stored tool bytes do not match the view's bounds"),
     }
     let Some(
@@ -1109,5 +1112,385 @@ fn test_default_window_compacts_at_tool_boundaries(
             )
         }
     }
+    Ok(())
+}
+
+fn incompressible_bytes(n: u64) -> Bytes {
+    let mut out: Bytes = list.with_capacity(n)
+    let mut state = 0x9e3779b97f4a7c15u64
+    for _ in 0u64 .. n {
+        state ^= state << 13u64
+        state ^= state >> 7u64
+        state ^= state << 17u64
+        list.push(mut out, int.truncate(state & 255u64))
+    }
+    take out
+}
+
+fn dummy_model_effect(tail_pos: u64) -> lash.Effect {
+    lash.Effect(
+        cutoff: lash.Cutoff(
+            frame: 0u64,
+            tail_pos: tail_pos,
+            route: "scripted",
+            policy: 0u64,
+            tools_pos: None,
+            omit: list.new(),
+        ),
+        call: None,
+        repeat: Once,
+        deadline: 0u64,
+        phase: Sealed,
+        trigger: None,
+        dispatches: 0u64,
+        stream: true,
+        reserve: 0u64,
+    )
+}
+
+@test
+fn test_result_detail_zstd_round_trip(
+    parent: Dir,
+    clock: Clock,
+    random: Random,
+    tasks: Tasks,
+) -> Result[(), String] waits {
+    let mut name = string.with_capacity(32u64)
+    let dir = result.unwrap(host.mkdtemp(parent, mut name))
+    let small_text = repeated_text("s", 320u64)
+    let comp_text = repeated_text("settlement-notes-", 1200u64)
+    let written_text = repeated_text("custom-presented-", 1200u64)
+    let incomp_raw = incompressible_bytes(1200u64)
+    let legacy_text = repeated_text("legacy-raw-entry-", 1200u64)
+
+    let calls: List[
+        lash.Call,
+    ] = [
+        lash.Call(id: "c_small", name: "read", args: Inline(string.into_bytes("{}"))),
+        lash.Call(id: "c_comp", name: "read", args: Inline(string.into_bytes("{}"))),
+        lash.Call(id: "c_written", name: "read", args: Inline(string.into_bytes("{}"))),
+        lash.Call(id: "c_incomp", name: "read", args: Inline(string.into_bytes("{}"))),
+        lash.Call(id: "c_legacy", name: "read", args: Inline(string.into_bytes("{}"))),
+    ]
+    let small_entry: lash.Entry = ToolResult(
+        "c_small",
+        Returned(Inline(string.into_bytes(clone(small_text)))),
+        lash.Presented(text: clone(small_text), error: false),
+    )
+    let comp_entry: lash.Entry = ToolResult(
+        "c_comp",
+        Returned(Inline(string.into_bytes(clone(comp_text)))),
+        lash.Presented(text: clone(comp_text), error: false),
+    )
+    let written_entry: lash.Entry = ToolResult(
+        "c_written",
+        Returned(Inline(string.into_bytes(clone(comp_text)))),
+        lash.Presented(text: clone(written_text), error: true),
+    )
+    let incomp_entry: lash.Entry = ToolResult(
+        "c_incomp",
+        Returned(Inline(clone(incomp_raw))),
+        lash.Presented(text: "binary output", error: true),
+    )
+    let legacy_entry: lash.Entry = ToolResult(
+        "c_legacy",
+        Returned(Inline(string.into_bytes(clone(legacy_text)))),
+        lash.Presented(text: clone(legacy_text), error: false),
+    )
+
+    let prefix = lash.Prefix(
+        model: "scripted",
+        tools_narrow: All,
+        frame: 0u64,
+        frames: list.new(),
+        entries: [
+            User("run tools"),
+            Assistant(lash.Answer(text: "", calls: take calls, stop: "tool_use", usage: usage())),
+            clone(small_entry),
+            clone(comp_entry),
+            clone(written_entry),
+            clone(incomp_entry),
+        ],
+        cuts: list.new(),
+    )
+
+    let mut db = result.unwrap(store.open(tasks, dir, clock, random, runner.triggers.law_options()))
+    let h = result.unwrap(store.bind_declaration(mut db, Migrate, lash.declare_tables))
+    let adopted = store.run(
+        mut db,
+        None,
+        (store.copy_env(h), store.copy_env(prefix), store.copy_env(legacy_text)),
+        fn(mut tx, env) -> Result[(), lash.Refused] {
+            lash.adopt(mut tx, env.0, clone(env.1))?
+            // Seed position 6 as a pre-L1 uncompressed raw ResultDetail row.
+            store.put(mut tx, env.0.views, 7u64, ToolEvent("c_legacy", "read", "", false))
+                ?=> |_| Storage
+            store.put(
+                mut tx,
+                env.0.entry_details,
+                6u64,
+                ResultDetail(Some(Returned(Inline(string.into_bytes(clone(env.2))))), OutcomeText),
+            )
+                ?=> |_| Storage
+            let Some(take s0) = store.fetch(tx, env.0.session, 0u64) ?=> |_| Storage else {
+                return Error(Storage)
+            }
+            let mut s = take s0
+            s.next_pos = 7u64
+            store.put(mut tx, env.0.session, 0u64, take s) ?=> |_| Storage
+            Ok(())
+        },
+    )
+    let Ok(Committed(_)) = take adopted else {
+        return Error("adopt + legacy seed did not commit")
+    }
+
+    let reader = result.unwrap(store.reader(db))
+    let snap = store.snapshot(db)
+    match result.unwrap(store.get(reader, snap, h.entry_details, 2u64)) {
+        Some(ResultDetail(_, OutcomeText)) => (),
+        _ => return Error("small <= 512 B ToolResult should remain raw ResultDetail"),
+    }
+    match result.unwrap(store.get(reader, snap, h.entry_details, 3u64)) {
+        Some(CompressedResultDetail(c)) if list.len(c) < 256u64 => (),
+        _ => return Error("large compressible OutcomeText ToolResult did not compress inline"),
+    }
+    match result.unwrap(store.get(reader, snap, h.entry_details, 4u64)) {
+        Some(CompressedResultDetail(c)) if list.len(c) < 300u64 => (),
+        _ => return Error("large compressible Written ToolResult did not compress inline"),
+    }
+    match result.unwrap(store.get(reader, snap, h.entry_details, 5u64)) {
+        Some(ResultDetail(Some(Returned(Inline(raw))), Written(_))) if raw == incomp_raw => (),
+        _ => return Error("incompressible ToolResult did not fall back to raw ResultDetail"),
+    }
+    match result.unwrap(store.get(reader, snap, h.entry_details, 6u64)) {
+        Some(ResultDetail(_, OutcomeText)) => (),
+        _ => return Error("legacy raw ResultDetail row missing"),
+    }
+
+    let expected: List[
+        (u64, lash.Entry),
+    ] = [
+        (2u64, small_entry),
+        (3u64, comp_entry),
+        (4u64, written_entry),
+        (5u64, incomp_entry),
+        (6u64, legacy_entry),
+    ]
+    for (pos, want) in expected {
+        let Some(got) = result.unwrap(lash.read_entry(reader, snap, h, pos)) else {
+            return Error("read_entry missing at \(pos)")
+        }
+        if bytes_of(got) != bytes_of(want) {
+            return Error("read_entry mismatch at \(pos)")
+        }
+    }
+    let tx_ok = store.run(
+        mut db,
+        None,
+        (store.copy_env(h), store.copy_env(expected)),
+        fn(mut tx, env) -> Result[bool, store.Error] {
+            for (pos, want) in env.1 {
+                let Some(got) = lash.entry_in(tx, env.0, pos)? else {
+                    return Ok(false)
+                }
+                if bytes_of(got) != bytes_of(want) {
+                    return Ok(false)
+                }
+            }
+            Ok(true)
+        },
+    )
+    let Ok(Committed(done)) = take tx_ok else {
+        return Error("entry_in transaction did not commit")
+    }
+    if !done.value {
+        return Error("entry_in mismatch for L1 ToolResult entries")
+    }
+
+    let req = result
+        .unwrap(lash.request(
+        reader,
+        snap,
+        h,
+        lash.EffectKey(run: 0u64, round: 0u64, kind: lash.MODEL, ordinal: 0u64),
+        dummy_model_effect(6u64),
+    ))
+    if list.len(req.messages) != 7u64 {
+        return Error("request message count mismatch: \(list.len(req.messages))")
+    }
+    for (pos, want) in expected {
+        if bytes_of(req.messages[pos]) != bytes_of(want) {
+            return Error("read_entries_range mismatch at \(pos)")
+        }
+    }
+
+    result.unwrap(store.close(take db))
+    result.unwrap(std.dir.remove_all(parent, name))
+    Ok(())
+}
+
+@test
+fn test_overflow_entries_fast_skip_and_read_through(
+    parent: Dir,
+    clock: Clock,
+    random: Random,
+    tasks: Tasks,
+) -> Result[(), String] waits {
+    // Part A: non-overflow session skips scanning h.entries while still reading System rows;
+    // deleting META_OVERFLOW_ENTRIES restores conservative legacy scan through h.entries.
+    let mut name_a = string.with_capacity(32u64)
+    let dir_a = result.unwrap(host.mkdtemp(parent, mut name_a))
+    let patch = lash.Patch(
+        baseline: true,
+        changes: [lash.Change(key: "role", text: Some("system-ok"))],
+        tools: Some(list.new()),
+    )
+    let prefix = lash.Prefix(
+        model: "scripted",
+        tools_narrow: All,
+        frame: 0u64,
+        frames: list.new(),
+        entries: [
+            User("normal user line"),
+            System(take patch),
+            Assistant(lash.Answer(
+                text: "normal reply",
+                calls: list.new(),
+                stop: "end",
+                usage: usage(),
+            )),
+        ],
+        cuts: list.new(),
+    )
+    let mut db_a = result
+        .unwrap(store.open(tasks, dir_a, clock, random, runner.triggers.law_options()))
+    let h_a = result.unwrap(store.bind_declaration(mut db_a, Migrate, lash.declare_tables))
+    let seeded_a = store.run(
+        mut db_a,
+        None,
+        (store.copy_env(h_a), store.copy_env(prefix)),
+        fn(mut tx, env) -> Result[(), lash.Refused] {
+            lash.adopt(mut tx, env.0, clone(env.1))?
+            // Plant a canary in h.entries at pos 0 (where h.views already has Line("user", ...)).
+            store.put(mut tx, env.0.entries, 0u64, User("canary-in-entries")) ?=> |_| Storage
+            Ok(())
+        },
+    )
+    let Ok(Committed(_)) = take seeded_a else {
+        return Error("non-overflow setup did not commit")
+    }
+    let reader_a = result.unwrap(store.reader(db_a))
+    let snap_a = store.snapshot(db_a)
+    if result.unwrap(store.get(reader_a, snap_a, h_a.meta, 3u64)) != Some(0u64) {
+        return Error("non-overflow session did not persist META_OVERFLOW_ENTRIES = 0")
+    }
+    let req_fast = result
+        .unwrap(lash.request(
+        reader_a,
+        snap_a,
+        h_a,
+        lash.EffectKey(run: 0u64, round: 0u64, kind: lash.MODEL, ordinal: 0u64),
+        dummy_model_effect(2u64),
+    ))
+    if list.len(req_fast.system) != 1u64 || req_fast.system[0] != "system-ok" {
+        return Error("fast-skip path lost System baseline in h.entries")
+    }
+    if list.len(req_fast.messages) != 2u64
+        || bytes_of(req_fast.messages[0]) != bytes_of((User("normal user line") : lash.Entry)) {
+        return Error("non-overflow fast-skip path did not skip scanning h.entries")
+    }
+    // Remove META_OVERFLOW_ENTRIES to emulate a legacy pre-L2 store: must scan h.entries.
+    let cleared = store.run(
+        mut db_a,
+        None,
+        store.copy_env(h_a),
+        fn(mut tx, h) -> Result[(), store.Error] {
+            let _ = store.delete(mut tx, h.meta, 3u64)?
+            Ok(())
+        },
+    )
+    let Ok(Committed(_)) = take cleared else {
+        return Error("clearing META_OVERFLOW_ENTRIES did not commit")
+    }
+    let req_legacy = result
+        .unwrap(lash.request(
+        reader_a,
+        store.snapshot(db_a),
+        h_a,
+        lash.EffectKey(run: 0u64, round: 0u64, kind: lash.MODEL, ordinal: 0u64),
+        dummy_model_effect(2u64),
+    ))
+    if bytes_of(req_legacy.messages[0]) != bytes_of((User("canary-in-entries") : lash.Entry)) {
+        return Error("legacy store without META_OVERFLOW_ENTRIES failed to scan h.entries")
+    }
+    result.unwrap(store.close(take db_a))
+    result.unwrap(std.dir.remove_all(parent, name_a))
+
+    // Part B: overflow Inform (> INLINE_LIMIT) flips META_OVERFLOW_ENTRIES = 1 in the same commit
+    // and reads the full entry back through h.entries.
+    let mut name_b = string.with_capacity(32u64)
+    let dir_b = result.unwrap(host.mkdtemp(parent, mut name_b))
+    let huge = repeated_text("overflow-payload-", 70000u64)
+    let mut db_b = result.unwrap(store.open(tasks, dir_b, clock, random, window_opening()))
+    let h_b = result.unwrap(store.bind_declaration(mut db_b, Migrate, lash.declare_tables))
+    let ver_before = store.version(store.snapshot(db_b))
+    let seeded_b = store.run(
+        mut db_b,
+        None,
+        (store.copy_env(h_b), store.copy_env(huge)),
+        fn(mut tx, env) -> Result[(), lash.Refused] {
+            lash.open_session(mut tx, env.0, "scripted", All)?
+            lash.seed_context(mut tx, env.0, clone(env.1))
+        },
+    )
+    match take seeded_b {
+        Ok(Committed(_)) => (),
+        Ok(Aborted(_)) => return Error("overflow seed_context aborted"),
+        Ok(Refused(_)) => return Error("overflow seed_context refused"),
+        Ok(Failed(_)) => return Error("overflow seed_context failed"),
+        Ok(Stopped(_)) => return Error("overflow seed_context stopped"),
+        Error(err) => return Error("overflow seed_context store error: \(store.refusal_text(err))"),
+    }
+    let snap_b = store.snapshot(db_b)
+    if store.version(snap_b) != ver_before + 1u64 {
+        return Error("overflow tracking added an extra commit")
+    }
+    let reader_b = result.unwrap(store.reader(db_b))
+    if result.unwrap(store.get(reader_b, snap_b, h_b.meta, 3u64)) != Some(1u64) {
+        return Error("overflow entry did not set META_OVERFLOW_ENTRIES = 1")
+    }
+    let Some(
+        Line("info", excerpt),
+    ) = result.unwrap(store.get(reader_b, snap_b, h_b.views, 1u64)) else {
+        return Error("overflow view row missing")
+    }
+    if string.byte_len(excerpt) > 4096u64 {
+        return Error("overflow view row was not truncated")
+    }
+    let Some(
+        Inform(got_single),
+    ) = result.unwrap(lash.read_entry(reader_b, snap_b, h_b, 0u64)) else {
+        return Error("read_entry lost overflow entry")
+    }
+    if got_single != huge {
+        return Error("read_entry returned truncated overflow entry")
+    }
+    let req_over = result
+        .unwrap(lash.request(
+        reader_b,
+        snap_b,
+        h_b,
+        lash.EffectKey(run: 0u64, round: 0u64, kind: lash.MODEL, ordinal: 0u64),
+        dummy_model_effect(0u64),
+    ))
+    let Some(Inform(got_range)) = list.get(req_over.messages, 0u64) else {
+        return Error("read_entries_range lost overflow entry")
+    }
+    if got_range != huge {
+        return Error("read_entries_range returned truncated overflow entry")
+    }
+    result.unwrap(store.close(take db_b))
+    result.unwrap(std.dir.remove_all(parent, name_b))
     Ok(())
 }

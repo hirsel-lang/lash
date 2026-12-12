@@ -68,6 +68,64 @@ fn checked(req: lash.Request) -> Result[(), String] {
     Ok(())
 }
 
+fn estimated_body_bytes(m: Model, req: lash.Request) -> u64 {
+    let cache = m.cache_control == Ephemeral
+    let openai = m.dialect == OpenAi
+    let mut total = 256u64 + string.byte_len(m.name)
+    if list.len(req.system) > 0u64 {
+        total += 64u64
+        for s in req.system {
+            let n = string.byte_len(s)
+            total += 16u64 + n + n / 16u64
+        }
+    }
+    for t in req.tools {
+        total += 128u64
+            + string.byte_len(t.name)
+            + string.byte_len(t.about)
+            + string.byte_len(t.input)
+    }
+    let user_overhead = if cache && !openai {
+        112u64
+    } else {
+        64u64
+    }
+    for e in req.messages {
+        match e {
+            User(text) | Inform(text) => {
+                let n = string.byte_len(text)
+                total += user_overhead + n + n / 16u64
+            },
+            Assistant(a) => {
+                let tn = string.byte_len(a.text)
+                total += 80u64 + tn + tn / 16u64
+                for c in a.calls {
+                    let args_len = match c.args {
+                        Inline(b) => list.len(b),
+                        Blob(_) => 0u64,
+                    }
+                    let extra = if openai {
+                        args_len / 4u64
+                    } else {
+                        0u64
+                    }
+                    total += 96u64
+                        + string.byte_len(c.id)
+                        + string.byte_len(c.name)
+                        + args_len
+                        + extra
+                }
+            },
+            ToolResult(id, _, shown) => {
+                let n = string.byte_len(shown.text)
+                total += 128u64 + string.byte_len(id) + n + n / 16u64
+            },
+            _ => (),
+        }
+    }
+    total
+}
+
 // The JSON request body for a model. A resend of the same request is the
 // same bytes.
 pub fn body(m: Model, req: lash.Request) -> Result[String, String] {
@@ -75,7 +133,7 @@ pub fn body(m: Model, req: lash.Request) -> Result[String, String] {
     if req.warm && (req.stream || m.cache_control != Ephemeral) {
         return Error("keep-warm requires nonstreaming ephemeral cache control")
     }
-    let mut out = string.new()
+    let mut out = string.with_capacity(estimated_body_bytes(m, req))
     std.json.write(
         mut out,
         false,

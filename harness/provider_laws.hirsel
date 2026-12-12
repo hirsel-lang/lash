@@ -1684,3 +1684,118 @@ fn test_wire_arguments_admitted_uniformly(
     }
     Ok(())
 }
+
+@test
+fn test_large_request_body_presized() -> Result[(), String] {
+    let mut payload = string.with_capacity(1200u64)
+    while string.byte_len(payload) < 1200u64 {
+        string.push(mut payload, "settlement-notes-v1 ")
+    }
+    string.truncate(mut payload, 1200u64)
+    let mut messages: List[lash.Entry] = list.with_capacity(240u64)
+    for t in 0u64 .. 60u64 {
+        list.push(mut messages, User("Turn \(t): read settlement notes"))
+        list.push(
+            mut messages,
+            Assistant(lash.Answer(
+                text: "",
+                calls: [
+                    lash.Call(
+                        id: "read",
+                        name: "read",
+                        args: Inline(string.into_bytes("{\"path\":\"docs/settlement-notes.txt\"}")),
+                    ),
+                ],
+                stop: "tool_use",
+                usage: lash.Usage(
+                    input: 0u64,
+                    output: 0u64,
+                    cache_read: 0u64,
+                    cache_write: 0u64,
+                    reasoning: 0u64,
+                    input_excludes_cache: false,
+                ),
+            )),
+        )
+        list.push(
+            mut messages,
+            ToolResult(
+                "read",
+                Returned(Inline(string.into_bytes(clone(payload)))),
+                lash.Presented(text: clone(payload), error: false),
+            ),
+        )
+        list.push(
+            mut messages,
+            Assistant(lash.Answer(
+                text: "Summary for turn \(t).",
+                calls: list.new(),
+                stop: "end_turn",
+                usage: lash.Usage(
+                    input: 0u64,
+                    output: 0u64,
+                    cache_read: 0u64,
+                    cache_write: 0u64,
+                    reasoning: 0u64,
+                    input_excludes_cache: false,
+                ),
+            )),
+        )
+    }
+    let req = lash.Request(
+        route: "claude-sonnet-4-6",
+        system: ["You are a settlement assistant."],
+        tools: [
+            lash.ToolDef(
+                name: "read",
+                about: "Read a file",
+                input: "{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\"}}}",
+                rev: 1u64,
+                catalog: None,
+            ),
+        ],
+        messages: take messages,
+        key: bytes_of("large"),
+        stream: true,
+        warm: false,
+    )
+    let models: List[
+        provider.Model,
+    ] = [
+        provider.Model(
+            dialect: Anthropic,
+            name: "claude-sonnet-4-6",
+            max_tokens: 4096u64,
+            cache_control: Off,
+        ),
+        provider.Model(
+            dialect: Anthropic,
+            name: "claude-sonnet-4-6",
+            max_tokens: 4096u64,
+            cache_control: Ephemeral,
+        ),
+        provider.Model(dialect: OpenAi, name: "gpt-5", max_tokens: 4096u64, cache_control: Off),
+    ]
+    for m in models {
+        let body = match provider.body(m, req) {
+            Ok(take b) => take b,
+            Error(why) => return Error("provider.body failed: \(why)"),
+        }
+        if string.byte_len(body) <= 65536u64 {
+            return Error("expected > 64 KiB body, got \(string.byte_len(body))")
+        }
+        let ok = region r {
+            match std.json.parse(r, body) {
+                Ok(x) => match m.dialect {
+                    Anthropic => str_is(x, "/messages/238/content/0/content", payload),
+                    OpenAi => str_is(x, "/messages/239/content", payload),
+                },
+                Error(_) => false,
+            }
+        }
+        if !ok {
+            return Error("pre-sized provider.body JSON parse or content mismatch")
+        }
+    }
+    Ok(())
+}

@@ -25,6 +25,166 @@ fn can_omit_call_ids(calls: List[Call]) -> bool {
     true
 }
 
+const RESULT_COMPRESS_THRESHOLD: u64 = 512u64
+
+const RESULT_ZSTD_WINDOW_LOG: u8 = 18u8
+
+const RESULT_ZSTD_MAX_OUTPUT: u64 = 262144u64
+
+const RESULT_ZSTD_MAX_WINDOW: u64 = 262144u64
+
+fn result_payload_bytes(raw: Option[Outcome], rendered: ResultText) -> u64 {
+    let mut size = 0u64
+    if let Some(o) = view raw {
+        size += match o {
+            Returned(Inline(b)) => list.len(b),
+            Returned(Blob(r)) => 64u64 + string.byte_len(r.mime),
+            Failed(why) | Denied(why) => string.byte_len(why),
+            InDoubt | Gone => 0u64,
+        }
+    }
+    if let Written(p) = view rendered {
+        size += string.byte_len(p.text)
+    }
+    size
+}
+
+fn pack_result_detail(take raw: Option[Outcome], take rendered: ResultText) -> EntryDetail {
+    if result_payload_bytes(raw, rendered) <= RESULT_COMPRESS_THRESHOLD {
+        return ResultDetail(take raw, take rendered)
+    }
+    let pair = (take raw, take rendered)
+    let codec: std.codec.Codec[(Option[Outcome], ResultText)] = std.codec.of()
+    let Ok(plain_len) = std.codec.encoded_len(codec, pair) else {
+        let (take r, take t) = take pair
+        return ResultDetail(take r, take t)
+    }
+    if plain_len <= RESULT_COMPRESS_THRESHOLD || plain_len > RESULT_ZSTD_MAX_OUTPUT {
+        let (take r, take t) = take pair
+        return ResultDetail(take r, take t)
+    }
+    let Some(level) = std.zstd.checked_level(1u8) else {
+        let (take r, take t) = take pair
+        return ResultDetail(take r, take t)
+    }
+    let profile = std.zstd.Profile(
+        level: level,
+        window_log: RESULT_ZSTD_WINDOW_LOG,
+        checksum: false,
+    )
+    // CompressedResultDetail(Bytes) adds a 4-byte length prefix over ResultDetail,
+    // so only store compressed bytes when they are strictly smaller on disk.
+    let limit = plain_len - 5u64
+    let needed = std.zstd.encoder_bytes(profile, plain_len) + plain_len + limit + 1024u64
+    let compressed: Result[Option[Bytes], Capacity] = bound bytes needed {
+        let mut plain: Bytes = list.with_capacity(plain_len)
+        match std.codec.encode(codec, mut plain, pair) {
+            Ok(()) => match std.zstd.try_encoder(profile, plain_len) {
+                Ok(take enc_init) => {
+                    let mut enc = take enc_init
+                    let mut out: Bytes = list.with_capacity(limit)
+                    match std.zstd.encode_bounded(mut enc, mut out, plain, limit) {
+                        Fit => Some(take out),
+                        Over => None,
+                    }
+                },
+                Error(_) => None,
+            },
+            Error(_) => None,
+        }
+    }
+    if let Ok(Some(take body)) = take compressed {
+        return CompressedResultDetail(take body)
+    }
+    let (take r, take t) = take pair
+    ResultDetail(take r, take t)
+}
+
+fn unpack_result_detail(compressed: Bytes) -> Result[(Option[Outcome], ResultText), store.Error] {
+    let info = match std.zstd.frame_info(compressed) {
+        Ok(i) => i,
+        Error(_) => return Error(Missing("tool detail")),
+    }
+    let cap = match info.content_size {
+        Some(n) if n <= RESULT_ZSTD_MAX_OUTPUT => n,
+        Some(_) => return Error(Missing("tool detail")),
+        None => 4096u64,
+    }
+    let mut plain: Bytes = list.with_capacity(cap)
+    if let Error(
+        _,
+    ) = std.zstd.decode(mut plain, compressed, RESULT_ZSTD_MAX_OUTPUT, RESULT_ZSTD_MAX_WINDOW) {
+        return Error(Missing("tool detail"))
+    }
+    let codec: std.codec.Codec[(Option[Outcome], ResultText)] = std.codec.of()
+    match std.codec.decode(codec, plain) {
+        Ok(take pair) => Ok(take pair),
+        Error(_) => Error(Missing("tool detail")),
+    }
+}
+
+fn tool_result_from_detail(
+    take raw: Option[Outcome],
+    take rendered: ResultText,
+    take id: String,
+    take text: String,
+    error: bool,
+) -> Result[Entry, store.Error] {
+    let outcome = match take raw {
+        Some(take o) => take o,
+        None => Returned(Inline(clone(string.as_bytes(text)))),
+    }
+    let presented = match take rendered {
+        ViewText => Presented(text: take text, error: error),
+        Written(take p) => take p,
+        OutcomeText => match outcome {
+            Returned(Inline(raw_bytes)) => match string.from_utf8(clone(raw_bytes)) {
+                Ok(take text) => Presented(text: take text, error: false),
+                Error(_) => return Error(Missing("tool presentation")),
+            },
+            _ => return Error(Missing("tool presentation")),
+        },
+    }
+    Ok(ToolResult(take id, take outcome, take presented))
+}
+
+fn has_overflow_entries_tx(tx: store.Tx, h: Handles) -> Result[bool, store.Error] {
+    match store.fetch(tx, h.meta, META_OVERFLOW_ENTRIES)? {
+        Some(0u64) => Ok(false),
+        _ => Ok(true),
+    }
+}
+
+fn has_overflow_entries_at(
+    reader: store.Reader,
+    snap: store.Snapshot,
+    h: Handles,
+) -> Result[bool, store.Error] waits {
+    match store.get(reader, snap, h.meta, META_OVERFLOW_ENTRIES)? {
+        Some(0u64) => Ok(false),
+        _ => Ok(true),
+    }
+}
+
+fn fetch_raw_entry_in(tx: store.Tx, h: Handles, at: u64) -> Result[Option[Entry], store.Error] {
+    if let Some(take e) = store.fetch(tx, h.entries, at)? {
+        return Ok(Some(take e))
+    }
+    store.fetch(tx, h.history_entries, at)
+}
+
+fn read_raw_entry_at(
+    reader: store.Reader,
+    snap: store.Snapshot,
+    h: Handles,
+    at: u64,
+) -> Result[Option[Entry], store.Error] waits {
+    if let Some(take e) = store.get(reader, snap, h.entries, at)? {
+        return Ok(Some(take e))
+    }
+    store.get(reader, snap, h.history_entries, at)
+}
+
 fn store_entry(mut tx: store.Tx, h: Handles, at: u64, e: Entry) -> Result[(), Refused] {
     let Some(take shown) = line(tx, h, at, e)? else {
         return kept(store.put(mut tx, h.entries, at, clone(e)))
@@ -32,6 +192,7 @@ fn store_entry(mut tx: store.Tx, h: Handles, at: u64, e: Entry) -> Result[(), Re
     match e {
         User(text) | Inform(text) if string.byte_len(text) > INLINE_LIMIT => {
             kept(store.put(mut tx, h.views, at + 1u64, shown))?
+            kept(store.put(mut tx, h.meta, META_OVERFLOW_ENTRIES, 1u64))?
             return kept(store.put(mut tx, h.entries, at, clone(e)))
         },
         User(_) | Inform(_) => {
@@ -90,12 +251,8 @@ fn store_entry(mut tx: store.Tx, h: Handles, at: u64, e: Entry) -> Result[(), Re
             if option.is_none(raw) && is_view_text {
                 return Ok(())
             }
-            return kept(store.put(
-                mut tx,
-                h.entry_details,
-                at,
-                ResultDetail(take raw, take rendered),
-            ))
+            let detail = pack_result_detail(take raw, take rendered)
+            return kept(store.put(mut tx, h.entry_details, at, take detail))
         },
         _ => return Error(Malformed("entry view")),
     }
@@ -172,22 +329,11 @@ fn entry_from_view(take detail: EntryDetail, take shown: View) -> Result[Entry, 
             )))
         },
         (ResultDetail(take raw, take rendered), ToolEvent(take id, _, take text, error)) => {
-            let outcome = match take raw {
-                Some(take o) => take o,
-                None => Returned(Inline(clone(string.as_bytes(text)))),
-            }
-            let presented = match take rendered {
-                ViewText => Presented(text: take text, error: error),
-                Written(take p) => take p,
-                OutcomeText => match outcome {
-                    Returned(Inline(raw_bytes)) => match string.from_utf8(clone(raw_bytes)) {
-                        Ok(take text) => Presented(text: take text, error: false),
-                        Error(_) => return Error(Missing("tool presentation")),
-                    },
-                    _ => return Error(Missing("tool presentation")),
-                },
-            }
-            Ok(ToolResult(take id, take outcome, take presented))
+            tool_result_from_detail(take raw, take rendered, take id, take text, error)
+        },
+        (CompressedResultDetail(compressed), ToolEvent(take id, _, take text, error)) => {
+            let (take raw, take rendered) = unpack_result_detail(compressed)?
+            tool_result_from_detail(take raw, take rendered, take id, take text, error)
         },
         _ => Error(Missing("entry view")),
     }
@@ -212,11 +358,10 @@ pub fn entry_in(tx: store.Tx, h: Handles, at: u64) -> Result[Option[Entry], stor
             return Ok(entry_from_view_only(take shown))
         }
         if kind == 2u8 {
-            if let Some(take e) = store.fetch(tx, h.entries, at)? {
-                return Ok(Some(take e))
-            }
-            if let Some(take e) = store.fetch(tx, h.history_entries, at)? {
-                return Ok(Some(take e))
+            if has_overflow_entries_tx(tx, h)? {
+                if let Some(take e) = fetch_raw_entry_in(tx, h, at)? {
+                    return Ok(Some(take e))
+                }
             }
             return Ok(entry_from_view_only(take shown))
         }
@@ -230,13 +375,7 @@ pub fn entry_in(tx: store.Tx, h: Handles, at: u64) -> Result[Option[Entry], stor
             return Ok(entry_from_view_only(take shown))
         }
     }
-    if let Some(take e) = store.fetch(tx, h.entries, at)? {
-        return Ok(Some(take e))
-    }
-    if let Some(take e) = store.fetch(tx, h.history_entries, at)? {
-        return Ok(Some(take e))
-    }
-    Ok(None)
+    fetch_raw_entry_in(tx, h, at)
 }
 
 pub fn read_entry(
@@ -258,11 +397,10 @@ pub fn read_entry(
             return Ok(entry_from_view_only(take shown))
         }
         if kind == 2u8 {
-            if let Some(take e) = store.get(reader, snap, h.entries, at)? {
-                return Ok(Some(take e))
-            }
-            if let Some(take e) = store.get(reader, snap, h.history_entries, at)? {
-                return Ok(Some(take e))
+            if has_overflow_entries_at(reader, snap, h)? {
+                if let Some(take e) = read_raw_entry_at(reader, snap, h, at)? {
+                    return Ok(Some(take e))
+                }
             }
             return Ok(entry_from_view_only(take shown))
         }
@@ -276,13 +414,7 @@ pub fn read_entry(
             return Ok(entry_from_view_only(take shown))
         }
     }
-    if let Some(take e) = store.get(reader, snap, h.entries, at)? {
-        return Ok(Some(take e))
-    }
-    if let Some(take e) = store.get(reader, snap, h.history_entries, at)? {
-        return Ok(Some(take e))
-    }
-    Ok(None)
+    read_raw_entry_at(reader, snap, h, at)
 }
 
 fn read_entries_range(
@@ -310,9 +442,54 @@ fn read_entries_range(
         Included(upto + 1u64),
     )?
     let mut detail_rows = store.scan(reader, snap, h.entry_details, Included(from), Included(upto))?
-    let mut entry_rows = store.scan(reader, snap, h.entries, Included(from), Included(upto))?
     let mut cur_view = store.next(reader, mut view_rows)?
     let mut cur_detail = store.next(reader, mut detail_rows)?
+    if !has_overflow_entries_at(reader, snap, h)? {
+        let mut p = from
+        while p <= upto {
+            let mut detail: Option[EntryDetail] = None
+            if let Some((k, _)) = view cur_detail {
+                if k == p {
+                    if let Some((_, take d)) = replace(mut cur_detail, None) {
+                        detail = Some(take d)
+                    }
+                    cur_detail = store.next(reader, mut detail_rows)?
+                }
+            }
+            let mut shown: Option[View] = None
+            if let Some((k, _)) = view cur_view {
+                if k == p + 1u64 {
+                    if let Some((_, take v)) = replace(mut cur_view, None) {
+                        shown = Some(take v)
+                    }
+                    cur_view = store.next(reader, mut view_rows)?
+                }
+            }
+            let resolved: Entry = if let Some(take d) = take detail {
+                let Some(take v) = take shown else {
+                    return Error(Missing("entry view"))
+                }
+                entry_from_view(take d, take v)?
+            } else if let Some(take v) = take shown {
+                match entry_from_view_only(take v) {
+                    Some(take e) => take e,
+                    None => match read_raw_entry_at(reader, snap, h, p)? {
+                        Some(take e) => take e,
+                        None => return Error(Missing("entry")),
+                    },
+                }
+            } else {
+                match read_raw_entry_at(reader, snap, h, p)? {
+                    Some(take e) => take e,
+                    None => return Error(Missing("entry")),
+                }
+            }
+            list.push(mut out, (p, take resolved))
+            p += 1u64
+        }
+        return Ok(take out)
+    }
+    let mut entry_rows = store.scan(reader, snap, h.entries, Included(from), Included(upto))?
     let mut cur_entry = store.next(reader, mut entry_rows)?
     let mut p = from
     while p <= upto {
@@ -359,7 +536,7 @@ fn read_entries_range(
                 },
             }
         } else {
-            match read_entry(reader, snap, h, p)? {
+            match read_raw_entry_at(reader, snap, h, p)? {
                 Some(take e) => take e,
                 None => return Error(Missing("entry")),
             }
@@ -397,9 +574,54 @@ fn entry_in_range(
         ?=> |_| Storage
     let mut detail_rows = store.range(tx, h.entry_details, Included(from), Excluded(end))
         ?=> |_| Storage
-    let mut entry_rows = store.range(tx, h.entries, Included(from), Excluded(end)) ?=> |_| Storage
     let mut cur_view = kept(store.next_in(tx, mut view_rows))?
     let mut cur_detail = kept(store.next_in(tx, mut detail_rows))?
+    if !kept(has_overflow_entries_tx(tx, h))? {
+        let mut p = from
+        while p < end {
+            let mut detail: Option[EntryDetail] = None
+            if let Some((k, _)) = view cur_detail {
+                if k == p {
+                    if let Some((_, take d)) = replace(mut cur_detail, None) {
+                        detail = Some(take d)
+                    }
+                    cur_detail = kept(store.next_in(tx, mut detail_rows))?
+                }
+            }
+            let mut shown: Option[View] = None
+            if let Some((k, _)) = view cur_view {
+                if k == p + 1u64 {
+                    if let Some((_, take v)) = replace(mut cur_view, None) {
+                        shown = Some(take v)
+                    }
+                    cur_view = kept(store.next_in(tx, mut view_rows))?
+                }
+            }
+            let resolved: Entry = if let Some(take d) = take detail {
+                let Some(take v) = take shown else {
+                    return Error(Malformed("entry"))
+                }
+                kept(entry_from_view(take d, take v))?
+            } else if let Some(take v) = take shown {
+                match entry_from_view_only(take v) {
+                    Some(take e) => take e,
+                    None => match kept(fetch_raw_entry_in(tx, h, p))? {
+                        Some(take e) => take e,
+                        None => return Error(Malformed("entry")),
+                    },
+                }
+            } else {
+                match kept(fetch_raw_entry_in(tx, h, p))? {
+                    Some(take e) => take e,
+                    None => return Error(Malformed("entry")),
+                }
+            }
+            list.push(mut out, (p, take resolved))
+            p += 1u64
+        }
+        return Ok(take out)
+    }
+    let mut entry_rows = store.range(tx, h.entries, Included(from), Excluded(end)) ?=> |_| Storage
     let mut cur_entry = kept(store.next_in(tx, mut entry_rows))?
     let mut p = from
     while p < end {
@@ -446,7 +668,7 @@ fn entry_in_range(
                 },
             }
         } else {
-            match kept(entry_in(tx, h, p))? {
+            match kept(fetch_raw_entry_in(tx, h, p))? {
                 Some(take e) => take e,
                 None => return Error(Malformed("entry")),
             }
@@ -1243,6 +1465,7 @@ fn detail_size(d: EntryDetail) -> u64 {
             }
             size
         },
+        CompressedResultDetail(raw) => 24u64 + list.len(raw),
     }
 }
 

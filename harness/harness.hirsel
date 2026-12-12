@@ -392,6 +392,7 @@ pub type EntryDetail: codec + send =
     | AssistantCalls(List[Call])
     | AssistantCallIds(List[String])
     | ResultDetail(Option[Outcome], ResultText)
+    | CompressedResultDetail(Bytes)
 
 pub type ResultText: codec + send = ViewText | OutcomeText | Written(Presented)
 
@@ -958,6 +959,8 @@ const META_PRUNE_FLOOR: u64 = 0u64
 const META_ACTIVE_NEXT_POS: u64 = 1u64
 
 const META_LAST_TEMPLATE: u64 = 2u64
+
+const META_OVERFLOW_ENTRIES: u64 = 3u64
 
 fn compact_spend(s: Spend) -> CompactSpend {
     if s.known == 0u64 && s.reserved == 0u64 && s.unresolved == 0u64 {
@@ -1564,6 +1567,7 @@ pub fn open_session(
         warm_left: 0u64,
         warm: None,
     )
+    kept(store.put(mut tx, h.meta, META_OVERFLOW_ENTRIES, 0u64))?
     kept(put_session(mut tx, h, take s, false))
 }
 
@@ -1758,6 +1762,7 @@ pub fn adopt(mut tx: store.Tx, h: Handles, take p: Prefix) -> Result[(), Refused
         warm_left: 0u64,
         warm: None,
     )
+    kept(store.put(mut tx, h.meta, META_OVERFLOW_ENTRIES, 0u64))?
     for e in log {
         let _ = put_entry(mut tx, h, mut s, e)?
     }
