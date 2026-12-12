@@ -49,8 +49,8 @@ pkg_v1.Package(
         ("mcp", Published(
             package: "hirsel.ai/mcp",
             major: 1,
-            root: "sha256:bf1bd3025b613ded5fe28d6da5b2523f5fda530a3574c4535af0c93f1ba88d37",
-            locator: Registry("https://pkg.hirsel.ai"),
+            root: "sha256:268276679f2cf6b1b3ff3c2d1094991a7a1bc743d49bf6a0ab5051c7c6927843",
+            locator: Git(url: "https://github.com/hirsel-lang/mcp", rev: "18646e4a48f535b740370a869228f9e7cfd5f6a1", reference: None, dir: None),
             authority: [Dir, Net, Tasks, Clock, Random, Stdout, Stdin, Stderr, Args, Secret],
         )),
         ("search", Published(

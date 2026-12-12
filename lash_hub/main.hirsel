@@ -197,10 +197,15 @@ fn http(
         heartbeat_ms: 1000u64,
         lease: std.stream.DEFAULT_LEASE,
     )
-    let mut serving = runner.PlaceHttp(
+    let mut serving: runner.PlaceHttp[
+        Bytes,
+        Tables,
+        App,
+    ] = runner.PlaceHttp(
         raw: take raw,
         app: runner.HttpApp(seed: take seed, connect: connect, drive: Some(drive_stream)),
         managed: list.new(),
+        fallback: None,
         http: take limits,
         err: errors,
         relay: runner.RelayConfig(
