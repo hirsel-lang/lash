@@ -32,16 +32,51 @@ fn read_tool(
     mut client: runner.client.Client,
     within_ms: u64,
     take ask: lash.ToolRead,
-) -> Result[Option[lash.ToolReadValue], u16] waits {
-    let entry = runner.client.query_as_entry(code.describe(lash.tool_read), runner.slots())
-    let runner.client.Seen(
-        value: take value,
-        ..,
-    ) = read_cover(mut client, within_ms, entry, take ask)?
-    match take value {
+) -> Result[Option[lash.EntrySlice], u16] waits {
+    let image = read_cover(mut client, within_ms, window_entry(), ReadTool(take ask))?
+    let Some(value) = view image.value else {
+        return Error(403u16)
+    }
+    let mut raw: Bytes = list.new()
+    if !std.base64.decode(mut raw, string.as_bytes(value)) {
+        return Error(503u16)
+    }
+    let codec: std.codec.Codec[Result[Option[lash.EntrySlice], lash.Refused]] = std.codec.of()
+    match (std.codec.decode(codec, raw) ?=> |_| 503u16) {
         Ok(take value) => Ok(take value),
-        Error(NotAllowed) => Error(403u16),
         Error(_) => Error(503u16),
+    }
+}
+
+fn read_tool_bytes(
+    mut client: runner.client.Client,
+    within_ms: u64,
+    at: u64,
+    detail: bool,
+) -> Result[Option[Bytes], u16] waits {
+    let mut raw: Bytes = list.new()
+    loop {
+        let offset = list.len(raw)
+        let chunk = lash.EntryChunk(pos: at - 1u64, offset, limit: lash.TOOL_ENTRY_CHUNK_BYTES)
+        let ask: lash.ToolRead = if detail {
+            ToolDetail(chunk)
+        } else {
+            ToolRow(chunk)
+        }
+        let part = read_tool(mut client, within_ms, ask)?
+        let Some(take slice) = take part else {
+            if offset > 0u64 {
+                return Error(404u16)
+            }
+            return Ok(None)
+        }
+        list.append(mut raw, slice.bytes)
+        if list.len(raw) == slice.total {
+            return Ok(Some(take raw))
+        }
+        if list.len(raw) == offset || list.len(raw) > slice.total {
+            return Error(503u16)
+        }
     }
 }
 
@@ -54,26 +89,13 @@ pub fn tool_entry(
     if at == 0u64 {
         return Error(404u16)
     }
-    let mut raw: Bytes = list.new()
-    loop {
-        let offset = list.len(raw)
-        let part = read_tool(
-            mut client,
-            within_ms,
-            ToolEntry(lash.EntryChunk(pos: at - 1u64, offset, limit: lash.TOOL_ENTRY_CHUNK_BYTES)),
-        )?
-        let Some(Slice(take chunk)) = take part else {
-            return Error(404u16)
-        }
-        list.append(mut raw, chunk.bytes)
-        if list.len(raw) == chunk.total {
-            break
-        }
-        if list.len(raw) == offset || list.len(raw) > chunk.total {
-            return Error(503u16)
-        }
+    let Some(raw) = read_tool_bytes(mut client, within_ms, at, false)? else {
+        return Error(404u16)
     }
-    Ok(std.codec.decode(std.codec.of(), raw) ?=> |_| 503u16)
+    let codec: std.codec.Codec[lash.View] = std.codec.of()
+    let shown = std.codec.decode(codec, raw) ?=> |_| 503u16
+    let detail = read_tool_bytes(mut client, within_ms, at, true)?
+    Ok(lash.decode_tool_result(take shown, detail) ?=> |_| 503u16)
 }
 
 pub fn transcript_line(
@@ -82,17 +104,15 @@ pub fn transcript_line(
     at: u64,
     take line: lash.View,
 ) -> Result[lash.View, u16] waits {
-    match take line {
-        ToolEvent(take id, take name, "", error) if at > 0u64 => {
-            let value = read_tool(mut client, within_ms, ToolPreview(at - 1u64))?
-            let text = match take value {
-                Some(Preview(take summary)) => take summary,
-                _ => "Tool result unavailable",
-            }
-            Ok(ToolEvent(take id, take name, take text, error))
-        },
-        take other => Ok(lash.native_line(take other)),
+    if let ToolEvent(id, name, "", error) = view line {
+        let detail = read_tool_bytes(mut client, within_ms, at, true)?
+        let entry = lash.decode_tool_result(clone(line), detail) ?=> |_| 503u16
+        let ToolResult(_, _, shown) = view entry else {
+            return Error(503u16)
+        }
+        return Ok(ToolEvent(clone(id), clone(name), lash.tool_preview(shown.text), error))
     }
+    Ok(lash.native_line(take line))
 }
 
 fn history_page(

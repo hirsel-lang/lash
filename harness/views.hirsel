@@ -42,57 +42,74 @@ pub fn read_user_slice(
 // ACL and canonical entry reconstruction as native transcript reads.
 pub const TOOL_ENTRY_CHUNK_BYTES: u64 = 6144u64
 
-pub type ToolRead: codec + send = ToolPreview(u64) | ToolEntry(EntryChunk)
+pub type ToolRead: codec + send = ToolRow(EntryChunk) | ToolDetail(EntryChunk)
 
-pub type ToolReadValue: codec + send = Preview(String) | Slice(EntrySlice)
-
-pub fn tool_read(
-    tx: store.Tx,
-    h: Handles,
-    caller: store.Caller,
-    take ask: ToolRead,
-) -> Result[runner.Answer[Result[Option[ToolReadValue], Refused]], Capacity] {
-    Ok(runner.Answer(value: read_tool_value(tx, h, caller, ask), covers: runner.covers()))
+fn tool_slice(tx: store.Tx, h: Handles, ask: ToolRead) -> Result[Option[EntrySlice], Refused] {
+    let chunk = match ask {
+        ToolRow(c) | ToolDetail(c) => c,
+    }
+    if chunk.pos == 18446744073709551615u64 {
+        return Ok(None)
+    }
+    let Some(take shown) = kept(store.fetch(tx, h.views, chunk.pos + 1u64))? else {
+        return Ok(None)
+    }
+    if let ToolEvent(_, _, _, _) = view shown {
+        if let ToolRow(_) = ask {
+            return Ok(Some(encoded_slice(shown, chunk)?))
+        }
+        let current = detail_slice(tx, h.entry_details, chunk)?
+        if option.is_some(current) {
+            return Ok(take current)
+        }
+        return detail_slice(tx, h.history_details, chunk)
+    }
+    Ok(None)
 }
 
-fn read_tool_value(
+fn detail_slice(
     tx: store.Tx,
-    h: Handles,
-    caller: store.Caller,
-    ask: ToolRead,
-) -> Result[Option[ToolReadValue], Refused] {
-    if !(reader_allowed(tx, h, caller) ?=> |_| Storage) {
-        return Error(NotAllowed)
+    table: store.Table[u64, EntryDetail],
+    chunk: EntryChunk,
+) -> Result[Option[EntrySlice], Refused] {
+    match store.fetch_current(tx, table, chunk.pos) {
+        Ok(Absent) => Ok(None),
+        Ok(Current(raw)) => Ok(Some(entry_slice(raw, chunk))),
+        Ok(Older) => match kept(store.fetch(tx, table, chunk.pos))? {
+            Some(detail) => Ok(Some(encoded_slice(detail, chunk)?)),
+            None => Ok(None),
+        },
+        Error(_) => Error(Storage),
     }
-    let pos = match ask {
-        ToolPreview(pos) => pos,
-        ToolEntry(chunk) => chunk.pos,
+}
+
+fn encoded_slice[T: codec](value: T, chunk: EntryChunk) -> Result[EntrySlice, Refused] {
+    let Some(raw) = encoded(value) else {
+        return Error(Storage)
     }
-    if pos == 18446744073709551615u64 {
-        return Ok(None)
-    }
-    let Some(take entry) = kept(entry_in(tx, h, pos))? else {
-        return Ok(None)
-    }
-    let ToolResult(_, _, shown) = view entry else {
-        return Ok(None)
-    }
-    if let ToolPreview(_) = ask {
-        return Ok(Some(Preview(tool_preview(shown.text))))
-    }
-    let ToolEntry(chunk) = ask else {
-        return Error(Malformed("tool read"))
-    }
-    let codec: std.codec.Codec[Entry] = std.codec.of()
-    let total = std.codec.encoded_len(codec, entry) ?=> |_| Storage
-    let mut raw: Bytes = list.with_capacity(total)
-    std.codec.encode(codec, mut raw, entry) ?=> |_| Storage
+    Ok(entry_slice(raw, chunk))
+}
+
+fn entry_slice(raw: Bytes, chunk: EntryChunk) -> EntrySlice {
+    let total = list.len(raw)
     let start = order.min(chunk.offset, total)
     let end = start + order.min(total - start, order.min(chunk.limit, TOOL_ENTRY_CHUNK_BYTES))
-    Ok(Some(Slice(EntrySlice(total, bytes: clone(list.slice(raw, start, end))))))
+    EntrySlice(total, bytes: clone(list.slice(raw, start, end)))
 }
 
-fn tool_preview(text: String) -> String {
+pub fn decode_tool_result(take shown: View, detail: Option[Bytes]) -> Result[Entry, store.Error] {
+    if let Some(raw) = detail {
+        let codec: std.codec.Codec[EntryDetail] = std.codec.of()
+        let parsed = std.codec.decode(codec, raw) ?=> |_| Missing("tool detail")
+        return entry_from_view(take parsed, take shown)
+    }
+    match entry_from_view_only(take shown) {
+        Some(take entry) => Ok(take entry),
+        None => Error(Missing("tool view")),
+    }
+}
+
+pub fn tool_preview(text: String) -> String {
     let len = string.byte_len(text)
     if len == 0u64 {
         return "Empty tool result"
@@ -360,6 +377,7 @@ pub type Window: codec + send =
     | Page(u64, u64)
     | Transcript
     | PendingTurn
+    | ReadTool(ToolRead)
 
 pub fn page_from(before: u64, lines: u64) -> u64 {
     if before > lines + 1u64 {
@@ -455,6 +473,14 @@ fn visible_window(
                 Error(_) => fail("cannot read the pending turn"),
             }
             Ok(runner.Answer(value: take pending, covers: runner.covers()))
+        },
+        ReadTool(ask) => {
+            let Some(take raw) = encoded(tool_slice(tx, h, ask)) else {
+                fail("cannot encode tool detail")
+            }
+            let mut value = string.new()
+            std.base64.encode(mut value, raw)
+            Ok(runner.Answer(value: Some(take value), covers: runner.covers()))
         },
         Transcript => {
             let text = match session_status(tx, h) {

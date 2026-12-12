@@ -2192,7 +2192,6 @@ pub fn register_standard[G: send, H: shareable + inert + send](
     runner.transact_recovered(mut r, advance_entry, n, steps)?
     runner.granted(mut r, effect_entry, effect_n, steps)?
     register(mut r, select, n, steps)?
-    runner.query_as_with(mut r, code.describe(tool_read), runner.slots(), select, n, steps)?
     runner.register_attempt(
         mut r,
         settle_entry,

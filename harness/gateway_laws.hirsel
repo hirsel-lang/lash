@@ -196,9 +196,14 @@ fn bump(g: Grants, take args: Bytes) -> Result[Bytes, lash.Fault] waits {
 }
 
 fn large_tool_text() -> String {
-    let mut text = string.with_capacity(7004u64)
-    for i in 0u64 .. 7000u64 {
-        string.push(mut text, "x")
+    let alphabet = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789"
+    let mut text = string.with_capacity(12008u64)
+    string.push(mut text, "xxxx")
+    let mut state = 17u64
+    for i in 0u64 .. 12000u64 {
+        state = (state * 1664525u64 + 1013904223u64) % 4294967296u64
+        let at = (state / 65536u64) % 62u64
+        string.push(mut text, string.slice(alphabet, at, at + 1u64))
     }
     string.push(mut text, " end")
     take text
