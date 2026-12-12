@@ -189,7 +189,19 @@ fn bump(g: Grants, take args: Bytes) -> Result[Bytes, lash.Fault] waits {
     } else {
         ask_service(g.s.model)?
     }
+    if args == b"{\"op\":\"hold\"}" {
+        return Ok(string.into_bytes(large_tool_text()))
+    }
     Ok(string.into_bytes("1"))
+}
+
+fn large_tool_text() -> String {
+    let mut text = string.with_capacity(7004u64)
+    for i in 0u64 .. 7000u64 {
+        string.push(mut text, "x")
+    }
+    string.push(mut text, " end")
+    take text
 }
 
 // Answers when the test lets it; the test counts each run.

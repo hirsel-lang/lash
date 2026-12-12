@@ -144,20 +144,35 @@ fn call_attempt[F, A: codec, R: codec](
     f: StaticFn[F],
     a: A,
 ) -> Option[R] waits {
+    match (attempt_reply(ctx, f, a) : Result[Option[R], Capacity]) {
+        Ok(take reply) => take reply,
+        Error(_) => None,
+    }
+}
+
+fn attempt_reply[F, A: codec, R: codec](
+    ctx: runner.TriggerContext,
+    f: StaticFn[F],
+    a: A,
+) -> Result[Option[R], Capacity] waits {
     let ca: std.codec.Codec[A] = std.codec.of()
     let cr: std.codec.Codec[R] = std.codec.of()
     let Ok(take key) = runner.attempt_key(f, ca, cr) else {
-        return None
+        return Ok(None)
     }
     let Some(take arg) = encoded(a) else {
-        return None
+        return Ok(None)
     }
-    let Ok(Returned(raw)) = runner.trigger_call(ctx, take key, take arg) else {
-        return None
-    }
-    match std.codec.decode(cr, raw) {
-        Ok(take r) => Some(take r),
-        Error(_) => None
+    match runner.trigger_call(ctx, take key, take arg) {
+        Ok(Returned(raw)) => match std.codec.decode(cr, raw) {
+            Ok(take r) => Ok(Some(take r)),
+            Error(_) => Ok(None),
+        },
+        Ok(Failed(OutOfBytes(room))) | Ok(Refused(Budget(room))) => {
+            Error(Capacity(requested: room.requested, available: room.available))
+        },
+        Error(Capacity(cap)) => Error(cap),
+        _ => Ok(None),
     }
 }
 
@@ -395,12 +410,22 @@ pub fn effect[G: send, App: inert + send, F](
         let _ = take progress
         take outcome
     }
-    let done: Option[
-        Filed,
-    ] = call_attempt(ctx, settle_entry, Settle(key: key, receipt: Some(take receipt)))
+    let done: Result[
+        Option[Filed],
+        Capacity,
+    ] = attempt_reply(ctx, settle_entry, Settle(key: key, receipt: Some(take receipt)))
     match done {
-        Some(_) => Ok(Sent),
-        None => Ok(Lost)
+        Ok(Some(_)) => Ok(Sent),
+        Ok(None) => Ok(Lost),
+        Error(cap) => {
+            // The outside call already ran. Use its fence once more with
+            // an empty receipt to close in doubt without replaying the call.
+            if let Doubted = doubt(ctx, settle_entry, key) {
+                Ok(Doubted)
+            } else {
+                Error(cap)
+            }
+        },
     }
 }
 

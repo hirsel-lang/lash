@@ -174,6 +174,21 @@ fn effect_started(
     Ok(false)
 }
 
+const EFFECT_INTERRUPTED: String = "effect interrupted before settlement"
+
+// A live phase normally owns a pending Runner trigger. Runner may discard
+// the obligation receipt when the launch or body fails. Lash's phase and
+// the trigger disappear together only when settlement commits.
+fn effect_interrupted(tx: store.Tx, h: Handles, e: Effect) -> Result[bool, store.Error] {
+    if !effect_deadline_open(e.phase) {
+        return Ok(false)
+    }
+    let Some(id) = e.trigger else {
+        return Ok(false)
+    }
+    Ok(option.is_none(runner.triggers.fetch_pending(tx, h.triggers, id)?))
+}
+
 fn cancel_effect(
     mut tx: store.Tx,
     h: Handles,
@@ -1852,9 +1867,10 @@ fn inspect[G: send, App: inert + send](
     if now(mut tx) < e.deadline {
         return Ok(())
     }
+    let interrupted = kept(effect_interrupted(tx, h, e))?
     let dispatched = match e.phase {
         Dispatched(_) => true,
-        Sealed => effect_started(tx, h, e.trigger)?,
+        Sealed => interrupted || effect_started(tx, h, e.trigger)?,
         Parked(id) => {
             cancel_wake(mut tx, h, id)?;
             false
@@ -1885,7 +1901,7 @@ fn inspect[G: send, App: inert + send](
     let reserve = e.reserve
     kept(put_effect_full(mut tx, h, key, e))?
     if charged_model(key.kind) {
-        model_closed(mut tx, h, w, key, reserve, dispatched)?
+        model_closed(mut tx, h, w, key, reserve, dispatched, interrupted)?
     }
     Ok(())
 }
@@ -1898,6 +1914,7 @@ fn model_closed(
     key: EffectKey,
     reserve: u64,
     doubted: bool,
+    interrupted: bool,
 ) -> Result[(), Refused] {
     let Some(take found) = kept(fetch_run(tx, h, key.run))? else {
         return Ok(())
@@ -1908,7 +1925,9 @@ fn model_closed(
         run.spend.unresolved += reserve
     }
     let mut s = session_of(tx, h)?
-    let why = if doubted {
+    let why = if interrupted {
+        string.from(EFFECT_INTERRUPTED)
+    } else if doubted {
         "model call in doubt"
     } else {
         "model failed"
@@ -2173,6 +2192,7 @@ pub fn register_standard[G: send, H: shareable + inert + send](
     runner.transact_recovered(mut r, advance_entry, n, steps)?
     runner.granted(mut r, effect_entry, effect_n, steps)?
     register(mut r, select, n, steps)?
+    runner.query_as_with(mut r, code.describe(tool_read), runner.slots(), select, n, steps)?
     runner.register_attempt(
         mut r,
         settle_entry,

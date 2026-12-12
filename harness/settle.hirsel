@@ -106,7 +106,7 @@ fn settle_in[G: send, App: inert + send](
                 e.dispatches = dispatches
                 let reserve = e.reserve
                 kept(put_effect_full(mut tx, h, key, e))?
-                model_closed(mut tx, h, w, key, reserve, true)?
+                model_closed(mut tx, h, w, key, reserve, true, false)?
             } else {
                 e.phase = Settled(Tool(InDoubt))
                 e.dispatches = dispatches
@@ -349,5 +349,5 @@ fn settle_model_fault(
     disarm_deadline(mut tx, h, key, e.phase)?
     e.phase = Settled(ModelFailed(take fault))
     kept(put_effect_full(mut tx, h, key, e))?
-    model_closed(mut tx, h, w, key, reserve, dropped)
+    model_closed(mut tx, h, w, key, reserve, dropped, false)
 }

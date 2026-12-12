@@ -316,7 +316,12 @@ fn call_place[A: codec, R: codec](
 
 // ---- the stream ----
 pub fn busy(status: String) -> bool {
-    status == "thinking" || status == "summarizing" || status == "calling tools"
+    status == "thinking"
+        || status == "summarizing"
+        || status == "calling tools"
+        || string.starts_with(status, "thinking: ")
+        || string.starts_with(status, "summarizing: ")
+        || string.starts_with(status, "calling tools: ")
 }
 
 type Following {
@@ -494,6 +499,7 @@ fn send_status(
 fn send_rows(
     mut w: WriteHalf,
     f: Front,
+    mut client: runner.client.Client,
     image: runner.client.Seen[Option[String]],
     mut sent: Map[u64, Bytes],
 ) -> bool waits {
@@ -513,7 +519,10 @@ fn send_rows(
         let Ok(take v) = std.codec.decode(codec, raw) else {
             continue
         }
-        let Some(take event) = event_of(Shown(at: at, line: lash.native_line(take v)), None) else {
+        let Ok(take line) = transcript_line(mut client, f.within_ms, at, take v) else {
+            return false
+        }
+        let Some(take event) = event_of(Shown(at: at, line: take line), None) else {
             return false
         }
         if !send_out(mut w, f, take event) {
@@ -799,7 +808,7 @@ fn place_stream(
                     }
                 }
                 if !send_status(mut w, f, status, mut sent)
-                    || !send_rows(mut w, f, image, mut sent)
+                    || !send_rows(mut w, f, mut place.client, image, mut sent)
                     || !send_batch(mut w, f, next) {
                     return false
                 }
@@ -922,6 +931,21 @@ fn serve_one(
         return match lash.gateway.delete(d, id) {
             Ok(()) => reply(mut write, f, 204u16, list.new()),
             Error(why) => reply(mut write, f, turned(why), list.new())
+        }
+    }
+    if list.len(path) == 4u64 && path[2] == "entries" && method == b"GET" {
+        let Ok(at) = std.int.parse_uint(path[3], 10) else {
+            return reply(mut write, f, 404u16, list.new())
+        }
+        let mut client = match reach(d, f, id, identity, None, true) {
+            Ok(take opened) => option.unwrap(take opened),
+            Error(code) => return reply(mut write, f, code, list.new()),
+        }
+        let entry = tool_entry(mut client, f.within_ms, at)
+        runner.client.close(take client)
+        return match take entry {
+            Ok(take value) => json_reply(mut write, f, 200u16, value),
+            Error(code) => reply(mut write, f, code, list.new()),
         }
     }
     if list.len(path) != 3u64 {

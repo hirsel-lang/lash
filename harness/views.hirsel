@@ -38,6 +38,78 @@ pub fn read_user_slice(
     Ok(Some(EntrySlice(total, bytes: clone(list.slice(raw, start, end)))))
 }
 
+// Keep each reply within the Wire relay budget. These reads share the same
+// ACL and canonical entry reconstruction as native transcript reads.
+pub const TOOL_ENTRY_CHUNK_BYTES: u64 = 6144u64
+
+pub type ToolRead: codec + send = ToolPreview(u64) | ToolEntry(EntryChunk)
+
+pub type ToolReadValue: codec + send = Preview(String) | Slice(EntrySlice)
+
+pub fn tool_read(
+    tx: store.Tx,
+    h: Handles,
+    caller: store.Caller,
+    take ask: ToolRead,
+) -> Result[runner.Answer[Result[Option[ToolReadValue], Refused]], Capacity] {
+    Ok(runner.Answer(value: read_tool_value(tx, h, caller, ask), covers: runner.covers()))
+}
+
+fn read_tool_value(
+    tx: store.Tx,
+    h: Handles,
+    caller: store.Caller,
+    ask: ToolRead,
+) -> Result[Option[ToolReadValue], Refused] {
+    if !(reader_allowed(tx, h, caller) ?=> |_| Storage) {
+        return Error(NotAllowed)
+    }
+    let pos = match ask {
+        ToolPreview(pos) => pos,
+        ToolEntry(chunk) => chunk.pos,
+    }
+    if pos == 18446744073709551615u64 {
+        return Ok(None)
+    }
+    let Some(take entry) = kept(entry_in(tx, h, pos))? else {
+        return Ok(None)
+    }
+    let ToolResult(_, _, shown) = view entry else {
+        return Ok(None)
+    }
+    if let ToolPreview(_) = ask {
+        return Ok(Some(Preview(tool_preview(shown.text))))
+    }
+    let ToolEntry(chunk) = ask else {
+        return Error(Malformed("tool read"))
+    }
+    let codec: std.codec.Codec[Entry] = std.codec.of()
+    let total = std.codec.encoded_len(codec, entry) ?=> |_| Storage
+    let mut raw: Bytes = list.with_capacity(total)
+    std.codec.encode(codec, mut raw, entry) ?=> |_| Storage
+    let start = order.min(chunk.offset, total)
+    let end = start + order.min(total - start, order.min(chunk.limit, TOOL_ENTRY_CHUNK_BYTES))
+    Ok(Some(Slice(EntrySlice(total, bytes: clone(list.slice(raw, start, end))))))
+}
+
+fn tool_preview(text: String) -> String {
+    let len = string.byte_len(text)
+    if len == 0u64 {
+        return "Empty tool result"
+    }
+    if len <= 256u64 {
+        return clone(text)
+    }
+    let mut at = 0u64
+    while let Some((_, next)) = string.next_scalar(text, at) {
+        if next + 3u64 > 256u64 {
+            break
+        }
+        at = next
+    }
+    "\(string.slice(text, 0u64, at))…"
+}
+
 fn line(tx: store.Tx, h: Handles, at: u64, e: Entry) -> Result[Option[View], Refused] {
     Ok(
         match e {
@@ -184,8 +256,21 @@ fn session_status(tx: store.Tx, h: Handles) -> Result[String, store.Error] {
         return Ok("idle")
     }
     match run.phase {
-        Preparing | AwaitingModel(_) => Ok("thinking"),
-        Summarizing => Ok("summarizing"),
+        Preparing => Ok("thinking"),
+        AwaitingModel(
+            round,
+        ) => effect_status(
+            tx,
+            h,
+            EffectKey(run: id, round, kind: MODEL, ordinal: 0u64),
+            "thinking",
+        ),
+        Summarizing => effect_status(
+            tx,
+            h,
+            EffectKey(run: id, round: run.round, kind: SUMMARY, ordinal: 0u64),
+            "summarizing",
+        ),
         AnswerReady(_, _) => Ok("calling tools"),
         Finished(why) => Ok(finish_status(why)),
         AwaitingRound(round, n) => {
@@ -198,6 +283,9 @@ fn session_status(tx: store.Tx, h: Handles) -> Result[String, store.Error] {
             for i in 0u64 .. end {
                 let key = EffectKey(run: id, round: round, kind: TOOL, ordinal: i)
                 if let Some(e) = fetch_effect(tx, h, key)? {
+                    if effect_interrupted(tx, h, e)? {
+                        return Ok("calling tools: \(EFFECT_INTERRUPTED)")
+                    }
                     match e.phase {
                         Settled(_) | ModelAt(_) | SummaryAt(_, _, _) | ToolAt(_) | Doubted => (),
                         Held | Parked(_) => {
@@ -217,6 +305,20 @@ fn session_status(tx: store.Tx, h: Handles) -> Result[String, store.Error] {
             }
         },
     }
+}
+
+fn effect_status(
+    tx: store.Tx,
+    h: Handles,
+    key: EffectKey,
+    status: String,
+) -> Result[String, store.Error] {
+    if let Some(e) = fetch_effect(tx, h, key)? {
+        if effect_interrupted(tx, h, e)? {
+            return Ok("\(status): \(EFFECT_INTERRUPTED)")
+        }
+    }
+    Ok(string.from(status))
 }
 
 // ---- reads ----

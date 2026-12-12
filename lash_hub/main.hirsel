@@ -149,6 +149,13 @@ fn http(
         .unwrap(std.router.add(
         mut raw,
         "GET",
+        "/sessions/{session}/entries/{at}",
+        std.router.raw(native_route),
+    ))
+    result
+        .unwrap(std.router.add(
+        mut raw,
+        "GET",
         "/sessions/{session}/tree",
         std.router.raw(native_route),
     ))

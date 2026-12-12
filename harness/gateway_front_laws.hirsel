@@ -1224,11 +1224,45 @@ fn test_front_tool_transcript_and_waits_metadata(
         }
         truncated_status = terminal == "stopped: truncated"
     }
+    let (
+        page_status,
+        page_data,
+    ) = http(
+        net,
+        clock,
+        port,
+        "GET",
+        "/sessions/0/history?before=5&lines=1",
+        person(me),
+        list.new(),
+    )
+    let (
+        entry_status,
+        entry_data,
+    ) = http(net, clock, port, "GET", "/sessions/0/entries/4", person(me), list.new())
+    let (
+        denied,
+        _,
+    ) = http(
+        net,
+        clock,
+        port,
+        "GET",
+        "/sessions/0/entries/4",
+        person(lash.gateway.local_credential(random)),
+        list.new(),
+    )
     let _ = take stream
     lash.gateway_http.halt(take served)
     let _ = lash.gateway.stop(take g)
     let _ = task.join(take modelling)
     let _ = task.join(take tallying)
+    let dir = result.unwrap(std.dir.narrow(root, "s0"))
+    let mut db = result.unwrap(store.open(tasks, dir, clock, random, runner.triggers.law_options()))
+    let h = result.unwrap(store.bind_declaration(mut db, Open, lash.declare_tables))
+    let stored = result
+        .unwrap(store.get(result.unwrap(store.reader(db)), store.snapshot(db), h.views, 4u64))
+    result.unwrap(store.close(take db))
     result.unwrap(std.dir.remove_all(parent, name))
     if !waits_has_meta {
         return Error("/waits omitted tool name or args: \(waits_text)")
@@ -1252,7 +1286,11 @@ fn test_front_tool_transcript_and_waits_metadata(
                     }
                 },
                 ToolEvent(id, tool_name, summary, is_error) => {
-                    if id == "c1" && tool_name == "bump" && summary == "1" && !is_error {
+                    if id == "c1"
+                        && tool_name == "bump"
+                        && string.starts_with(summary, "xxxx")
+                        && string.byte_len(summary) <= 256u64
+                        && !is_error {
                         saw_tool_ok = true
                     }
                     if id == "c1"
@@ -1274,6 +1312,42 @@ fn test_front_tool_transcript_and_waits_metadata(
     }
     if !saw_tool_err {
         return Error("live transcript omitted failed ToolEvent metadata (error: true)")
+    }
+    if let Some(ToolEvent("c1", "bump", "", false)) = stored {
+        ()
+    } else {
+        return Error("large result changed the compact persisted view")
+    }
+    let page_format: std.json.Format[
+        lash.gateway_http.Page,
+    ] = result.unwrap(std.json.interop(IgnoreUnknown))
+    let Ok(page) = std.json.decode_typed(page_format, take page_data, 65536u64) else {
+        return Error("history did not return the tool result")
+    }
+    if page_status != 200u16 || list.len(page.rows) != 1u64 {
+        return Error("history did not return exactly one tool row")
+    }
+    let ToolEvent("c1", "bump", summary, false) = view page.rows[0u64].line else {
+        return Error("history lost tool metadata")
+    }
+    if !string.starts_with(summary, "xxxx") || string.byte_len(summary) > 256u64 {
+        return Error("history did not return the bounded preview")
+    }
+    let entry_format: std.json.Format[lash.Entry] = result.unwrap(std.json.interop(IgnoreUnknown))
+    let Ok(
+        ToolResult("c1", Returned(Inline(raw)), shown),
+    ) = std.json.decode_typed(entry_format, take entry_data, 262144u64) else {
+        return Error("entry endpoint did not return the full tool result")
+    }
+    let expected = large_tool_text()
+    if entry_status != 200u16
+        || raw != string.as_bytes(expected)
+        || shown.text != expected
+        || shown.error {
+        return Error("entry endpoint changed the tool result")
+    }
+    if denied != 403u16 {
+        return Error("entry endpoint returned status \(denied) to a non-reader")
     }
     if !truncated_status || !saw_truncated_event {
         return Error("truncated answer did not surface stopped: truncated status and stop=length")

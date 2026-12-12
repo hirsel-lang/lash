@@ -2553,3 +2553,73 @@ fn test_gate_limits_surface_typed_faults_without_stalling(
     )?
     run_gate_limit_case(parent, clock, random, tasks, net, telemetry, "default", 1u64, None, false)
 }
+
+@test
+fn test_refused_effect_is_visible_and_finishes_at_its_deadline(
+    parent: Dir,
+    clock: Clock,
+    random: Random,
+    tasks: Tasks,
+) -> Result[(), String] waits {
+    let mut name = string.with_capacity(32u64)
+    let dir = result.unwrap(host.mkdtemp(parent, mut name))
+    seed_session(dir, clock, random, tasks)
+    let mut db = result.unwrap(store.open(tasks, dir, clock, random, runner.triggers.law_options()))
+    let h = result.unwrap(store.bind_declaration(mut db, Open, lash.declare_tables))
+    let pending = option
+        .unwrap(result
+        .unwrap(runner.triggers.next_pending(
+        result.unwrap(store.reader(db)),
+        store.snapshot(db),
+        h.triggers,
+        fn(_id: runner.triggers.Id) -> bool {
+            false
+        },
+    )))
+    let attempt = store.run(
+        mut db,
+        None,
+        (store.copy_env(h), store.copy_env(pending)),
+        fn(mut tx, env) -> Result[(), runner.triggers.Error] {
+            let Body(a) = runner.triggers.start(mut tx, env.0.triggers, env.1, list.new())? else {
+                fail("expected model attempt")
+            }
+            runner.triggers.finish(mut tx, env.0.triggers, a, OutOfBytes(16777216u64, 8388608u64))
+        },
+    )
+    let Ok(Committed(done)) = take attempt else {
+        return Error("Runner did not record the refused launch")
+    }
+    result.unwrap(store.durable(mut db, done.ticket))
+    let observed = store.run(
+        mut db,
+        None,
+        store.copy_env(h),
+        fn(mut tx, h) -> Result[(String, lash.Phase, u64), lash.Refused] {
+            let who = store.Caller(issuer: 1u8, subject: list.new())
+            lash.set_reader(mut tx, h, who, true)?
+            let status = lash.window(tx, h, who, Status) ?=> |_| Storage
+            let key = lash.EffectKey(run: 0u64, round: 0u64, kind: lash.MODEL, ordinal: 0u64)
+            let mut effect = option.unwrap(lash.test_fetch_effect(tx, h, key) ?=> |_| Storage)
+            effect.deadline = 0u64
+            lash.test_put_effect(mut tx, h, key, take effect) ?=> |_| Storage
+            lash.advance(mut tx, h, crash_agent(), result.unwrap(wired()), EffectDue(key))?
+            let run = option.unwrap(store.fetch(tx, h.runs, 0u64) ?=> |_| Storage)
+            Ok((option.unwrap(clone(status.value)), clone(run.phase), run.spend.unresolved))
+        },
+    )
+    result.unwrap(store.close(take db))
+    result.unwrap(std.dir.remove_all(parent, name))
+    let Ok(
+        Committed(store.Done(value: (status, Finished(Stopped(why)), unresolved), ..)),
+    ) = take observed else {
+        return Error("the existing effect deadline did not finish the run")
+    }
+    if status != "thinking: effect interrupted before settlement" {
+        return Error("refused launch was still presented as \(status)")
+    }
+    if why != "effect interrupted before settlement" || unresolved != 4096u64 {
+        return Error("effect fault was lost or uncertain spend was released")
+    }
+    Ok(())
+}

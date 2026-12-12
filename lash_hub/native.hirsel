@@ -80,6 +80,18 @@ fn native_read(
     let Some(text) = lash.gateway_http.visible_status(status) else {
         return error(401u16)
     }
+    if path == "entries" {
+        let Some(raw) = std.http.capture(req, "at") else {
+            return error(404u16)
+        }
+        let Ok(at) = (int.parse(raw) : Result[u64, core.ParseError]) else {
+            return error(404u16)
+        }
+        return match lash.gateway_http.tool_entry(mut c, WITHIN_MS, at) {
+            Ok(take entry) => json(200u16, take entry),
+            Error(status) => error(status),
+        }
+    }
     if path == "status" {
         return json(200u16, NativeStatus(status: take text))
     }
@@ -114,7 +126,11 @@ fn native_read(
         let Ok(take entry) = std.codec.decode(codec, raw) else {
             return error(503u16)
         }
-        let shown = match lash.native_line(take entry) {
+        let line = match lash.gateway_http.transcript_line(mut c, WITHIN_MS, at, take entry) {
+            Ok(take line) => take line,
+            Error(status) => return error(status),
+        }
+        let shown = match take line {
             Line(
                 "user",
                 take text,

@@ -7,7 +7,7 @@ fn allowed(d: lash.gateway.Door, f: Front, id: u64, identity: Identity) -> Resul
 }
 
 fn checked_status(mut client: runner.client.Client, f: Front) -> Result[String, u16] waits {
-    let head = read_cover(mut client, f, window_entry(), Status)?
+    let head = read_cover(mut client, f.within_ms, window_entry(), Status)?
     match visible_status(head) {
         Some(take status) => Ok(take status),
         None => Error(403u16),
@@ -16,16 +16,83 @@ fn checked_status(mut client: runner.client.Client, f: Front) -> Result[String, 
 
 fn read_cover[A: codec, R: codec](
     mut client: runner.client.Client,
-    f: Front,
+    within_ms: u64,
     entry: runner.client.ViewEntry[A, R],
     take arg: A,
 ) -> Result[runner.client.Seen[R], u16] waits {
-    let Ok(sub) = runner.client.subscribe(mut client, entry, take arg, f.within_ms) else {
+    let Ok(sub) = runner.client.subscribe(mut client, entry, take arg, within_ms) else {
         return Error(503u16)
     }
-    let seen = runner.client.changed(mut client, sub, 0u64, f.within_ms)
+    let seen = runner.client.changed(mut client, sub, 0u64, within_ms)
     runner.client.unsubscribe(mut client, sub)
     Ok(seen ?=> |_| 503u16)
+}
+
+fn read_tool(
+    mut client: runner.client.Client,
+    within_ms: u64,
+    take ask: lash.ToolRead,
+) -> Result[Option[lash.ToolReadValue], u16] waits {
+    let entry = runner.client.query_as_entry(code.describe(lash.tool_read), runner.slots())
+    let runner.client.Seen(
+        value: take value,
+        ..,
+    ) = read_cover(mut client, within_ms, entry, take ask)?
+    match take value {
+        Ok(take value) => Ok(take value),
+        Error(NotAllowed) => Error(403u16),
+        Error(_) => Error(503u16),
+    }
+}
+
+// Shown.at is a one-based transcript row, while EntryChunk.pos is zero-based.
+pub fn tool_entry(
+    mut client: runner.client.Client,
+    within_ms: u64,
+    at: u64,
+) -> Result[lash.Entry, u16] waits {
+    if at == 0u64 {
+        return Error(404u16)
+    }
+    let mut raw: Bytes = list.new()
+    loop {
+        let offset = list.len(raw)
+        let part = read_tool(
+            mut client,
+            within_ms,
+            ToolEntry(lash.EntryChunk(pos: at - 1u64, offset, limit: lash.TOOL_ENTRY_CHUNK_BYTES)),
+        )?
+        let Some(Slice(take chunk)) = take part else {
+            return Error(404u16)
+        }
+        list.append(mut raw, chunk.bytes)
+        if list.len(raw) == chunk.total {
+            break
+        }
+        if list.len(raw) == offset || list.len(raw) > chunk.total {
+            return Error(503u16)
+        }
+    }
+    Ok(std.codec.decode(std.codec.of(), raw) ?=> |_| 503u16)
+}
+
+pub fn transcript_line(
+    mut client: runner.client.Client,
+    within_ms: u64,
+    at: u64,
+    take line: lash.View,
+) -> Result[lash.View, u16] waits {
+    match take line {
+        ToolEvent(take id, take name, "", error) if at > 0u64 => {
+            let value = read_tool(mut client, within_ms, ToolPreview(at - 1u64))?
+            let text = match take value {
+                Some(Preview(take summary)) => take summary,
+                _ => "Tool result unavailable",
+            }
+            Ok(ToolEvent(take id, take name, take text, error))
+        },
+        take other => Ok(lash.native_line(take other)),
+    }
 }
 
 fn history_page(
@@ -39,7 +106,7 @@ fn history_page(
         code.describe(lash.history_cuts),
         result.unwrap(lash.cut_slots()),
     )
-    let cut_image = read_cover(mut client, f, cuts, (from, before))?
+    let cut_image = read_cover(mut client, f.within_ms, cuts, (from, before))?
     for r in cut_image.rows {
         if let Some(raw) = view r.value {
             if let Ok(cut) = std.codec.decode(std.codec.of_u64(), raw) {
@@ -49,7 +116,7 @@ fn history_page(
             }
         }
     }
-    let image = read_cover(mut client, f, window_entry(), Page(before, before - from))?
+    let image = read_cover(mut client, f.within_ms, window_entry(), Page(before, before - from))?
     let _ = checked_status(mut client, f)?
     let codec: std.codec.Codec[lash.View] = std.codec.of()
     let mut rows: List[Shown] = list.new()
@@ -63,7 +130,8 @@ fn history_page(
         let Ok(take v) = std.codec.decode(codec, raw) else {
             continue
         }
-        list.push(mut rows, Shown(at: at, line: lash.native_line(take v)))
+        let line = transcript_line(mut client, f.within_ms, at, take v)?
+        list.push(mut rows, Shown(at: at, line: take line))
     }
     Ok(Page(from: from, rows: take rows))
 }
@@ -72,7 +140,7 @@ fn waits_page(
     mut client: runner.client.Client,
     f: Front,
 ) -> Result[List[lash.PendingWait], u16] waits {
-    let image = read_cover(mut client, f, waits_entry(), ())?
+    let image = read_cover(mut client, f.within_ms, waits_entry(), ())?
     let _ = checked_status(mut client, f)?
     decode_waits(image)
 }
@@ -116,7 +184,7 @@ fn releases_page(
         code.describe(release.dev_proposals),
         result.unwrap(release.proposal_slots()),
     )
-    let image = read_cover(mut client, f, entry, ())?
+    let image = read_cover(mut client, f.within_ms, entry, ())?
     let _ = checked_status(mut client, f)?
     let mut filed: List[release.FiledProposal] = list.new()
     for row in image.rows {
@@ -190,7 +258,7 @@ fn read_parent(
         code.describe(lash.parent_link),
         result.unwrap(lash.parent_slots()),
     )
-    let image = read_cover(mut client, f, entry, ())?
+    let image = read_cover(mut client, f.within_ms, entry, ())?
     let _ = checked_status(mut client, f)?
     let codec: std.codec.Codec[lash.ForkParent] = std.codec.of()
     for row in image.rows {

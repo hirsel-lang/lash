@@ -505,6 +505,11 @@ session's place can unload while its page stays open.
   `from <= at < B`. The page stops at the newest fork cut in the requested
   range. Passing `from` as the next `before` walks the fork's pinned prefix
   and any earlier cuts until `from` is 1. Appends never move a page's upper limit.
+- `GET /sessions/:id/entries/:at` returns the complete tool result entry as JSON.
+  Use the tool row's `Shown.at` from events or history. Inline results include
+  the original bytes and presentation. External results include the app's blob
+  reference. This read uses the session ACL. Events and history read their
+  bounded previews from the same entry when the persisted view omits them.
 - `GET /sessions/:id/waits` lists the active run caller's open approvals. Use the
   returned `run`, `round`, `ordinal` and `key` in a `Decision`. `expires` is the
   wall-clock deadline in milliseconds.
@@ -514,6 +519,8 @@ session's place can unload while its page stays open.
   proposals and `POST /sessions/:id/releases` to settle one. The POST takes
   `{id, decision}` with `"Publish"` or `{Reject: reason}`, and uses the same
   `Idempotency-Key` rules as a message. Both routes require the session's reader.
+
+When Runner closes an effect before Lash settles it, the status names the interruption. The existing effect deadline resolves the run or records its tool outcome as in doubt.
 
 A session ACL denial returns 403 before the front sends any event stream or
 history headers. Denied requests leave a cold place asleep.
