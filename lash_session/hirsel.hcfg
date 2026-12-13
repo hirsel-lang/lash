@@ -1,7 +1,7 @@
 pkg_v1.Package(
     name: "local/lash_session",
     version: "1.0.0",
-    min_hirsel: "0.5.2",
+    min_hirsel: "0.6.0",
     charge: ChargeV1,
     sources: [("main.hirsel", "main")],
     dependencies: [
@@ -12,5 +12,18 @@ pkg_v1.Package(
         ("runner", Toolchain(package: "runner", major: 1, authority: [])),
     ],
     build: Some(Build(root_limit: Some(536870912))),
+    program: Some(Program(grants: Some([
+        Dir("."),
+        Clock,
+        Random,
+        Tasks,
+        Telemetry,
+        Stdout,
+        Net(Listen(cidr: "127.0.0.0/8", first_port: 0, last_port: 65535)),
+        Net(Resolve("openrouter.ai")),
+        Net(Connect(cidr: "0.0.0.0/0", first_port: 443, last_port: 443, public_only: Some(true))),
+        Net(Tls("openrouter.ai 443-443 System")),
+        Secret(parameter: "api_key", source: Sealed("lash_api_key"), policy: "tls_send(openrouter.ai)"),
+    ]))),
     place: Some(Place(n_place: Some(1048576))),
 )
