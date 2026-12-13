@@ -36,11 +36,9 @@ fn proposals_name() -> String {
 }
 
 pub fn declare_tables(mut d: store.Declare) -> Result[Tables, store.Error] {
-    let c_text: std.codec.Codec[String] = std.codec.of()
-    let c_proposal: std.codec.Codec[Proposal] = std.codec.of()
-    let files = store.declare_table(mut d, files_name(), std.codec.key_string(), c_text)?
+    let files: store.TableDecl[String, String] = store.declare_table(mut d, files_name())?
     let files_table = store.finish(mut d, take files)?
-    let proposals = store.declare_table(mut d, proposals_name(), std.codec.key_bytes(), c_proposal)?
+    let proposals: store.TableDecl[Bytes, Proposal] = store.declare_table(mut d, proposals_name())?
     let proposals_table = store.finish(mut d, take proposals)?
     Ok(Tables(files: take files_table, proposals: take proposals_table))
 }

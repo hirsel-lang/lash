@@ -61,18 +61,8 @@ type Tables: shareable + send {
 }
 
 fn declare_chats(mut d: store.Declare) -> Result[Tables, store.Error] {
-    let chats = store.declare_table(
-        mut d,
-        "openai.chats",
-        std.codec.key_bytes(),
-        (std.codec.of() : std.codec.Codec[Chat]),
-    )?
-    let trees = store.declare_table(
-        mut d,
-        "openai.trees",
-        std.codec.key_bytes(),
-        (std.codec.of() : std.codec.Codec[Bytes]),
-    )?
+    let chats: store.TableDecl[Bytes, Chat] = store.declare_table(mut d, "openai.chats")?
+    let trees: store.TableDecl[Bytes, Bytes] = store.declare_table(mut d, "openai.trees")?
     let chats = store.finish(mut d, take chats)?
     Ok(Tables(chats: take chats, trees: store.finish(mut d, take trees)?))
 }
