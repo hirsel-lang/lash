@@ -514,11 +514,16 @@ type MatrixJob: send {
     net: Net,
     telemetry: Telemetry,
     scenario: MatrixScenario,
-    site: u64
+    site: u64,
+    cut: u64
 }
 
 // Room for one case: its lives run one at a time, beside the mounts and the oracle's Store.
 const MATRIX_CASE_BYTES: u64 = 134217728u64
+
+// Further image cuts tried at a site whose first life delivered the paid call and then
+// exited poisoned, until one cut drops the receipt commit.
+const MATRIX_RECEIPT_CUTS: u64 = 16u64
 
 // A port is charged to the limit current where it is made until that limit ends
 // (Hirsel docs/spec/provider-operations.md, Cell lifetime). Each case of the sweep runs
@@ -532,8 +537,43 @@ fn matrix_job(take job: MatrixJob) -> Cut waits {
         job.telemetry,
         job.scenario,
         job.site,
-        job.site + 1u64,
+        job.cut,
     )
+}
+
+fn run_matrix_case(
+    clock: Clock,
+    random: Random,
+    tasks: Tasks,
+    net: Net,
+    telemetry: Telemetry,
+    scenario: MatrixScenario,
+    site: u64,
+    cut: u64,
+) -> Cut waits {
+    let job = MatrixJob(
+        clock,
+        random,
+        tasks,
+        net,
+        telemetry,
+        scenario: scenario,
+        site: site,
+        cut: cut,
+    )
+    result.unwrap(task.join(task.spawn(tasks, bytes MATRIX_CASE_BYTES, take job, matrix_job)))
+}
+
+fn fail_site(scenario: MatrixScenario, site: u64) -> () {
+    let mut why = string.from(
+        match scenario {
+            ToolAndAnswer => "tool crash matrix: filesystem operation ",
+            ApprovalAndPark => "approval and park crash matrix: filesystem operation ",
+            DuplicateModel => "paid-call crash matrix: filesystem operation ",
+        },
+    )
+    string.push(mut why, "\(site)")
+    fail(take why)
 }
 
 fn check_matrix(
@@ -549,10 +589,7 @@ fn check_matrix(
     let mut lost_receipt = false
     let mut survived_receipt = false
     loop {
-        let job = MatrixJob(clock, random, tasks, net, telemetry, scenario, site)
-        let cut = result
-            .unwrap(task.join(task.spawn(tasks, bytes MATRIX_CASE_BYTES, take job, matrix_job)))
-        match cut {
+        match run_matrix_case(clock, random, tasks, net, telemetry, scenario, site, site + 1u64) {
             Beyond => break,
             Reached(true, saw_poison, delivery) => {
                 if saw_poison {
@@ -560,18 +597,34 @@ fn check_matrix(
                 }
                 lost_receipt = lost_receipt || delivery == ReceiptLost
                 survived_receipt = survived_receipt || delivery == ReceiptSurvived
+                // The first life delivered the paid call and exited poisoned, so the
+                // receipt commit may still be unsynced: the image cut decides which side
+                // of it the second life sees. One cut can land on either side.
+                let mut extra = 1u64
+                while saw_poison
+                    && delivery == ReceiptSurvived
+                    && !lost_receipt
+                    && extra <= MATRIX_RECEIPT_CUTS {
+                    let cut = site + 1u64 + extra * 65536u64
+                    match run_matrix_case(
+                        clock,
+                        random,
+                        tasks,
+                        net,
+                        telemetry,
+                        scenario,
+                        site,
+                        cut,
+                    ) {
+                        Reached(true, _, again) => {
+                            lost_receipt = again == ReceiptLost
+                        },
+                        _ => fail_site(scenario, site),
+                    }
+                    extra += 1u64
+                }
             },
-            Reached(false, _, _) => {
-                let mut why = string.from(
-                    match scenario {
-                        ToolAndAnswer => "tool crash matrix: filesystem operation ",
-                        ApprovalAndPark => "approval and park crash matrix: filesystem operation ",
-                        DuplicateModel => "paid-call crash matrix: filesystem operation ",
-                    },
-                )
-                string.push(mut why, "\(site)")
-                fail(take why)
-            },
+            Reached(false, _, _) => fail_site(scenario, site),
         }
         site += 1u64
     }
