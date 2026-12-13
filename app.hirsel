@@ -7,6 +7,7 @@ pub fn compose() -> app.App {
         [
             app.host(hub),
             app.limits(hub, 2147483648u64),
+            app.root_limit(hub, 1073741824u64),
             app.class(
                 hub,
                 "sessions",
