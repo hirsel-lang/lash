@@ -78,9 +78,9 @@ pkg_v1.Lock(
         )),
         ("hirsel.ai/mcp@1", LockRow(
             kind: Published(
-                version: "1.4.3",
-                root: "sha256:268276679f2cf6b1b3ff3c2d1094991a7a1bc743d49bf6a0ab5051c7c6927843",
-                source: Git(url: "https://github.com/hirsel-lang/mcp", rev: "18646e4a48f535b740370a869228f9e7cfd5f6a1"),
+                version: "1.4.4",
+                root: "sha256:d928f5ca17ba8318cb6c8b987477317f053b055837616190fd5fda7d9051d453",
+                source: Registry("https://pkg.hirsel.ai"),
             ),
             edges: ["hirsel.ai/bitpack@1", "hirsel.ai/json_value@1", "jwtbind@1", "runner@1", "std@1", "store@1"],
         )),
@@ -110,8 +110,8 @@ pkg_v1.Lock(
         )),
         ("hirsel.ai/search@1", LockRow(
             kind: Published(
-                version: "1.1.0",
-                root: "sha256:36532ec838babea29692045aafb080216768bce3631fb0b19081c8872cba319b",
+                version: "1.1.2",
+                root: "sha256:88ba96a47e95819f2bf2ce2f2ce2f8f7c800a07f1e3718ade49b04e3d9d6fa74",
                 source: Registry("https://pkg.hirsel.ai"),
             ),
             edges: ["hirsel.ai/bitpack@1", "std@1", "store@1"],

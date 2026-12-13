@@ -6,13 +6,13 @@ runs:
     - shell: bash
       env:
         HIRSEL_HOME: ${{ runner.temp }}/hirsel-home
-        RELEASE: 0.5.1-pre
-        LAUNCHER_SHA256: 36255e392446c99115121d2813b2c7b4b97f5f18b65cf11f276decb869d9a5fe
+        RELEASE: 0.5.2-pre
+        LAUNCHER_SHA256: 0d92001e555d69fda002e18529735cf2e9e59102ec5201f631b940cd69e97426
       run: |
         set -euo pipefail
         launcher="$RUNNER_TEMP/hirsel-launcher"
         curl -q --proto '=https' --proto-redir '=https' -fsSL \
-          https://github.com/hirsel-lang/hirsel/releases/download/v0.5.0-pre/hirsel-launcher-x86_64-unknown-linux-gnu -o "$launcher"
+          https://github.com/hirsel-lang/hirsel/releases/download/v0.5.2-pre/hirsel-launcher-x86_64-unknown-linux-gnu -o "$launcher"
         printf '%s  %s\n' "$LAUNCHER_SHA256" "$launcher" | sha256sum --check
         chmod 700 "$launcher"
         record=$("$launcher" toolchain setup resolve --json --version "$RELEASE" --checkout-root "$GITHUB_WORKSPACE" | jq -er '.result.record_sha256')

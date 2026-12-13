@@ -1,7 +1,7 @@
 pkg_v1.Package(
     name: "hirsel.ai/lash",
     version: "1.0.2",
-    min_hirsel: "0.5.1",
+    min_hirsel: "0.5.2",
     description: Some("Durable agent sessions, tools, approvals, and model execution."),
     topics: Some(["ai", "agents", "llm", "sessions", "harness"]),
     charge: ChargeV1,
@@ -49,14 +49,14 @@ pkg_v1.Package(
         ("mcp", Published(
             package: "hirsel.ai/mcp",
             major: 1,
-            root: "sha256:268276679f2cf6b1b3ff3c2d1094991a7a1bc743d49bf6a0ab5051c7c6927843",
-            locator: Git(url: "https://github.com/hirsel-lang/mcp", rev: "18646e4a48f535b740370a869228f9e7cfd5f6a1", reference: None, dir: None),
+            root: "sha256:d928f5ca17ba8318cb6c8b987477317f053b055837616190fd5fda7d9051d453",
+            locator: Registry("https://pkg.hirsel.ai"),
             authority: [Dir, Net, Tasks, Clock, Random, Stdout, Stdin, Stderr, Args, Secret],
         )),
         ("search", Published(
             package: "hirsel.ai/search",
             major: 1,
-            root: "sha256:36532ec838babea29692045aafb080216768bce3631fb0b19081c8872cba319b",
+            root: "sha256:88ba96a47e95819f2bf2ce2f2ce2f8f7c800a07f1e3718ade49b04e3d9d6fa74",
             locator: Registry("https://pkg.hirsel.ai"),
             authority: [Dir, Clock, Random, Tasks],
         )),
