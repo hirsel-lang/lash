@@ -1449,13 +1449,15 @@ fn law_warm_bounds(tasks: Tasks, random: Random, seed: Option[u64]) -> Result[()
     warm_tick(mut db, h, w, Kick)
     let timer = warm_wait(db, h, at + 4000u64)
     warm_submit(mut db, h, w, "three")
-    let receipt = runner.triggers.outcome(
+    // The warm timer is an obligation trigger, so the Runner records no
+    // outcome for it. Before its due time, the submit must have removed it.
+    let left = runner.triggers.pending_at(
         result.unwrap(store.reader(db)),
         store.snapshot(db),
         h.triggers,
         timer,
     )
-    if let Ok(Some(Cancelled)) = receipt {} else {
+    if let Ok(None) = left {} else {
         return Error(8u64)
     }
     clock.set_wall(mut hand, at + 4000u64)

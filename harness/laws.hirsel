@@ -2552,9 +2552,11 @@ fn stored_blob(
         string.push(mut why, "\(run.spend.unresolved)")
         fail(take why)
     }
-    let journal_bytes = store.accounts(db).journal
-    if journal_bytes == 0u64 || journal_bytes >= BLOB_SIZE {
-        fail("J1: journal byte count is outside the bound")
+    // A reopened Store may already have checkpointed its journal, so the
+    // bound is on every logical byte the Store holds, not the journal tail.
+    let held = store.accounts(db).logical
+    if held == 0u64 || held >= BLOB_SIZE {
+        fail("J1: Store logical byte count is outside the bound")
     }
     result.unwrap(store.close(take db))
     match take entry {
