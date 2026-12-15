@@ -495,6 +495,11 @@ def law_large_request_and_hold_approval(fleet):
     fleet.assignment(first.place)
 
 
+def law_matched_profile_trials(fleet):
+    from profile_trials import scripted_pair
+    scripted_pair(fleet)
+
+
 LAWS = {law.__name__: law for law in (
     law_openwebui_default_tools_accepted,
     law_multiturn_durable_session_and_restart,
@@ -504,6 +509,7 @@ LAWS = {law.__name__: law for law in (
     law_midstream_disconnect_cancels_lash_run,
     law_large_request_and_hold_approval,
     law_openai_finish_reason_and_provider_usage,
+    law_matched_profile_trials,
 )}
 
 
