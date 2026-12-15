@@ -242,9 +242,14 @@ def main():
         else:
             work = args.work_dir.resolve()
             work.mkdir(mode=0o700)
-        runtime = args.runtime_dir.resolve() if args.runtime_dir else work
-        if runtime != work:
-            runtime.mkdir(mode=0o700)
+        if args.runtime_dir:
+            runtime = args.runtime_dir.resolve()
+            if runtime != work:
+                runtime.mkdir(mode=0o700)
+        else:
+            # Operator login requires trusted ancestors, including the parent of the tempdir.
+            parent = os.environ.get("XDG_RUNTIME_DIR") or Path.home()
+            runtime = Path(stack.enter_context(tempfile.TemporaryDirectory(prefix="lash-", dir=parent)))
         local = LocalFleet(work, args, runtime)
         try:
             return local.run(args)
