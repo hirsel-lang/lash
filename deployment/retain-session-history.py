@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Place the Lash Hub or retain its session class history on a local Fleet."""
+"""Decide the signed history retention of the installed Lash Hub's sessions class."""
 
 import argparse
 import io
@@ -10,7 +10,9 @@ import secrets
 import socket
 import struct
 import subprocess
-from uuid import uuid4
+
+from cryptography.exceptions import InvalidSignature
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
 
 
 def get(hirsel, context, *command):
@@ -33,64 +35,27 @@ def exchange(path, body):
         with peer.makefile("rb") as response:
             length, = struct.unpack("<I", response.read(4))
             if length > 65536:
-                raise RuntimeError("placement reply exceeds 64 KiB")
+                raise RuntimeError("policy reply exceeds 64 KiB")
             reply = response.read(length)
             if len(reply) != length:
-                raise RuntimeError("incomplete placement reply")
+                raise RuntimeError("incomplete policy reply")
             return reply
 
 
-def pinned_hub(hirsel, context, operation):
+def retain_history(hirsel, context, operation, class_incarnation, days):
     opened = get(hirsel, context, "op", "get", operation)
     target = opened["target"]
     if opened["operation"]["id"] != operation or target["group"] != "lash-hub":
         raise RuntimeError("the pinned operation does not name this Lash Hub")
     if target["kind"] != "local":
         raise RuntimeError("the Lash Hub requires a pinned local operator context")
-
+    if opened["result"]["phase"] != "installed":
+        raise RuntimeError("the pinned Lash Hub is awaiting installation")
     host = get(hirsel, context, "host", "show")
-    authority = target["authority"]
     if any(host["target"].get(key) != target[key] for key in ("authority", "kind", "state")):
         raise RuntimeError("Fleet inventory and deploy operation pin different hosts")
     if host["result"]["node"] != "1" or not host["result"]["journal_ready"]:
         raise RuntimeError("the pinned host is not a ready single-box Fleet founder")
-    return opened, target, host
-
-
-def place_hub(hirsel, context, operation, place):
-    opened, target, host = pinned_hub(hirsel, context, operation)
-    authority = target["authority"]
-    if opened["outcome"].get("effect") != "awaiting_store":
-        raise RuntimeError("the pinned local Lash Hub has not reached Store acceptance")
-    for row in host["result"]["assignments"]:
-        if row["group"] == "lash-hub" or row["place"] == str(place):
-            raise RuntimeError("the Lash Hub or requested Place already has a Fleet assignment")
-
-    request = uuid4().bytes
-    # Operator Ask 32, pinned by Ask 11. The catalog supplies the approved room,
-    # affinity and scope. The one allowed node is the local founder, with no move.
-    placement = (struct.pack("<I", 32) + field(request) + field(b"lash-hub")
-                 + struct.pack("<QIIQ?II", place, 1, 1, 1, False, 1, 0) + field(b""))
-    pinned = struct.pack("<IQQ", 11, int(authority[:16], 16), int(authority[16:], 16)) + field(placement)
-    reply = exchange(Path(target["state"]) / "operator.sock", pinned)
-    prefix = struct.pack("<I", 23) + field(request)
-    if not reply.startswith(prefix):
-        raise RuntimeError("operator returned no verdict for the placement request")
-    verdict = reply[len(prefix):]
-    if verdict[:4] == struct.pack("<I", 1):
-        length, = struct.unpack_from("<I", verdict, 8)
-        raise RuntimeError(f"Fleet placement refused: {verdict[12:12 + length].decode()}")
-    kind, node, incarnation = struct.unpack("<IQQ", verdict)
-    if kind != 0 or node != 1:
-        raise RuntimeError("Fleet placement did not select the local founder")
-    return {"authority": authority, "operation": operation, "group": "lash-hub", "place": place,
-            "node": node, "incarnation": incarnation, "placement_request": request.hex()}
-
-
-def retain_history(hirsel, context, operation, class_incarnation, days):
-    opened, target, host = pinned_hub(hirsel, context, operation)
-    if opened["result"]["phase"] != "installed":
-        raise RuntimeError("the pinned Lash Hub is awaiting installation")
     status = get(hirsel, context, "status", "--group", f"lash-hub@{target['incarnation']}")
     if not any(row["param"] == "sessions" for row in status["result"]["class_rollouts"]):
         raise RuntimeError("the pinned Lash Hub has no sessions class")
@@ -102,6 +67,12 @@ def retain_history(hirsel, context, operation, class_incarnation, days):
     command = struct.pack("<I", 10) + field(scope) + struct.pack("<IIQ", 1, days, request)
     reply = io.BytesIO(exchange(Path(target["state"]) / "fleet.sock", command))
 
+    return check_policy(reply, host["result"]["fleet_key"], scope, days, target["authority"], operation, class_incarnation)
+
+
+def check_policy(reply, fleet, scope, days, authority, operation, class_incarnation):
+    verifier = Ed25519PublicKey.from_public_bytes(bytes.fromhex(fleet))
+
     def number(fmt):
         return struct.unpack(fmt, reply.read(struct.calcsize(fmt)))[0]
 
@@ -112,44 +83,45 @@ def retain_history(hirsel, context, operation, class_incarnation, days):
     if tag != 21:
         raise RuntimeError(f"Fleet controller refused the session history policy (reply tag {tag})")
     policies = []
-    for _ in range(number("<I")):
+    for index in range(number("<I")):
+        start = reply.tell()
         policy_request = number("<Q")
         fleet_key = take_field()
         returned_scope = take_field()
         revision, retained_days, committed_at = struct.unpack("<QIQ", reply.read(20))
+        body = reply.getvalue()[start:reply.tell()]
         signature = take_field()
-        if fleet_key.hex() != host["result"]["fleet_key"] or returned_scope != scope or len(signature) != 64:
+        if fleet_key.hex() != fleet or returned_scope != scope or len(signature) != 64:
             raise RuntimeError("returned policy does not bind the pinned Fleet and sessions class")
+        try:
+            verifier.verify(signature, b"hirsel fleet horizon policy v1\0" + body)
+        except InvalidSignature:
+            raise RuntimeError("invalid Fleet history signature") from None
+        if revision != index + 1:
+            raise RuntimeError("incomplete Fleet history policy chain")
         policies.append((policy_request, revision, retained_days, committed_at))
     if not policies or policies[-1][2] != days or reply.read():
         raise RuntimeError("Fleet controller returned no matching session history policy")
     policy_request, revision, _, committed_at = policies[-1]
-    return {"authority": target["authority"], "operation": operation, "group": "lash-hub", "class": "sessions",
+    return {"authority": authority, "operation": operation, "group": "lash-hub", "class": "sessions",
             "class_incarnation": class_incarnation, "days": days, "revision": revision,
             "policy_request": policy_request, "committed_at_ms": committed_at}
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("operation", help="pinned Lash Hub deploy operation")
+    parser.add_argument("operation", help="the Lash Hub's installed deploy operation")
     parser.add_argument("--context", required=True, help="authenticated local operator context")
-    action = parser.add_mutually_exclusive_group(required=True)
-    action.add_argument("--place", type=int, help="unassigned Fleet Place number at awaiting_store")
-    action.add_argument("--retain-days", type=int, help="signed history retention for the installed sessions class")
+    parser.add_argument("--days", type=int, required=True, help="days of session history to retain")
     parser.add_argument("--class-incarnation", type=int, default=1, help="sessions class incarnation (1 on first install)")
     parser.add_argument("--hirsel", default=os.environ.get("HIRSEL", "hirsel"))
     args = parser.parse_args()
-    if args.place is not None and not 0 < args.place < 2**64:
-        parser.error("--place must be a positive u64")
-    if args.retain_days is not None and not 0 < args.retain_days < 2**32:
-        parser.error("--retain-days must be a positive u32")
+    if not 0 < args.days < 2**32:
+        parser.error("--days must be a positive u32")
     if not 0 < args.class_incarnation < 2**64:
         parser.error("--class-incarnation must be a positive u64")
     try:
-        if args.place is not None:
-            receipt = place_hub(args.hirsel, args.context, args.operation, args.place)
-        else:
-            receipt = retain_history(args.hirsel, args.context, args.operation, args.class_incarnation, args.retain_days)
+        receipt = retain_history(args.hirsel, args.context, args.operation, args.class_incarnation, args.days)
     except (RuntimeError, OSError, ValueError, KeyError, struct.error, subprocess.SubprocessError) as error:
         parser.exit(1, f"{error}\n")
     print(json.dumps(receipt))

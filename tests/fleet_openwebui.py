@@ -167,7 +167,7 @@ class Fleet:
             return json.load(response) if status == 200 else None
 
     @contextmanager
-    def stream(self, jwt, chat, messages, *, tools=False, chunked=False, model="scripted"):
+    def stream(self, jwt, chat, messages, *, tools=False, chunked=False, model="scripted", message=None, task=None):
         payload = {"model": model, "stream": True, "messages": messages}
         if tools:
             payload.update({
@@ -184,8 +184,10 @@ class Fleet:
         headers.update({
             "Content-Type": "application/json",
             "X-OpenWebUI-Chat-Id": chat,
-            "X-OpenWebUI-Message-Id": uuid4().hex,
+            "X-OpenWebUI-Message-Id": message or uuid4().hex,
         })
+        if task is not None:
+            headers["X-OpenWebUI-Task"] = task
         with self.http("POST", "/v1/chat/completions", headers, body, chunked) as response:
             require(response.status == 200, f"streaming chat returned HTTP {response.status}, wanted 200")
             require(
@@ -215,9 +217,11 @@ class Fleet:
         records = [json.loads(line) for line in self.operator_output("logs", "--group", place).splitlines()]
         return [r["payload"] for r in records if r["kind"] == "event" and r["subject"]["group"] == place]
 
+    def current_assignments(self, place):
+        return [row for row in self.operator("host", "show")["assignments"] if row["group"] == place and row["current"]]
+
     def assignment(self, place):
-        assignments = self.operator("host", "show")["assignments"]
-        matches = [row for row in assignments if row["group"] == place and row["current"]]
+        matches = self.current_assignments(place)
         require(len(matches) == 1, f"expected one current Fleet assignment for Place {place}")
         require(place != self.args.hub, "completion named the Hub instead of a class child")
         return matches[0]
@@ -500,6 +504,38 @@ def law_matched_profile_trials(fleet):
     scripted_pair(fleet)
 
 
+def law_resent_message_replays_its_turn(fleet):
+    jwt = fleet.principal("replay")
+    message = uuid4().hex
+    first = fleet.complete(jwt, "replay", [user(READY)], message=message)
+    require(first.content == "READY", f"first answer was {first.content!r}")
+    history = fleet.history(jwt, first.place)
+    require(turns(history) == [("user", READY), ("assistant", "READY")], "first turn was not recorded once")
+    # OpenWebUI resends a message under its ID after a lost response; the Hub replays that turn.
+    again = fleet.complete(jwt, "replay", [user(READY)], message=message)
+    require(again.place == first.place and again.content == "READY", "resent message did not replay its turn")
+    require(fleet.history(jwt, first.place) == history, "resent message appended another turn")
+    require(fleet.get("/sessions", jwt) == [first.place], "resent message opened another session Place")
+    fleet.assignment(first.place)
+
+
+def law_auxiliary_task_retires_its_place(fleet):
+    jwt = fleet.principal("task")
+    seen = fleet.complete(jwt, "task", [user(READY)], task="title_generation")
+    require(seen.content == "READY", f"auxiliary task answered {seen.content!r}")
+    deadline = time.monotonic() + TIMEOUT
+    while time.monotonic() < deadline:
+        if seen.place not in fleet.get("/sessions", jwt) and not fleet.current_assignments(seen.place):
+            break
+        time.sleep(0.1)
+    else:
+        raise AssertionError("auxiliary task Place was not removed after its answer")
+    fleet.get(fleet.session_path(seen.place, "history?before=64&lines=64"), jwt, status=404)
+    chat = fleet.complete(jwt, "task", [user(READY)])
+    require(chat.place != seen.place and fleet.get("/sessions", jwt) == [chat.place],
+            "an auxiliary task shared the chat's session Place")
+
+
 LAWS = {law.__name__: law for law in (
     law_openwebui_default_tools_accepted,
     law_multiturn_durable_session_and_restart,
@@ -510,6 +546,8 @@ LAWS = {law.__name__: law for law in (
     law_large_request_and_hold_approval,
     law_openai_finish_reason_and_provider_usage,
     law_matched_profile_trials,
+    law_resent_message_replays_its_turn,
+    law_auxiliary_task_retires_its_place,
 )}
 
 

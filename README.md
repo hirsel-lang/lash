@@ -39,36 +39,44 @@ hirsel test harness --frozen --rerun
 
 The same commands take `notes`, `harness/serve`, `harness/ts-client/gateway`,
 `lash_hub`, and `lash_session`. To exercise both Places on a local Fleet with the
-scripted notes model, run the suite for each backend.
+scripted notes model, install Python’s `cryptography` package for Ed25519
+verification and run the suite for each backend.
 
 ```sh
 python3 tests/run_fleet_openwebui.py --backend cranelift
 python3 tests/run_fleet_openwebui.py --backend llvm
 ```
 
-`deployment/build-stack.sh OUT BACKEND` writes `OUT/stack.hcfg` and its immutable
-recipes under `OUT/code`. The Stack binds the Hub to a process-isolated class of
-up to 256 sessions and permits forks. Its sealed secret names are
-`lash_gateway_token` and `lash_jwt` for the Hub and `lash_api_key` for the
-session template. Set the Hub’s listen address when planning the deployment.
-
-For a single-box Fleet, generate a launcher helper from the selected Hirsel
-installation. It starts the installed `local_bucket` with a 16 MiB request handler
-to admit the Stack’s recipes. Set `HIRSEL_LOCAL_BUCKET_BIN` in the Fleet launcher’s
-environment to the absolute path of the generated executable.
+`deployment/stack.hcfg` deploys the Hub with a process-isolated class of up to
+256 session Places that may fork. Its recipes are unbound. Build both Places into
+one code store and bind their recipes.
 
 ```sh
-deployment/configure-local-bucket.sh OUT/local-bucket
+hub=$(hirsel build lash_hub --frozen --backend cranelift --emit recipe --code-store OUT/code)
+session=$(hirsel build lash_session --frozen --backend cranelift --emit recipe --code-store OUT/code)
+hirsel stack bind deployment/stack.hcfg --recipe lash-hub=$hub --recipe lash-session=$session \
+  -o OUT/stack.hcfg
+```
+
+A recipe takes its grants from its package's `hirsel.hcfg`. The Stack repeats
+them, so change both together. Deploy checks the Hub's grants against its recipe,
+and the session grants are the class ceiling. The sealed secret names are
+`lash_gateway_token` and `lash_jwt` for the Hub and `lash_api_key` for the
+session template.
+
+Initialize custody after creating the host seal and before starting the launcher.
+
+```sh
 hirsel store custody-init --state FLEET_STATE --deployment dep/lash-openwebui --tenant lash-hub
 ```
 
-Initialize custody after creating the host seal and before starting the launcher.
 Pass `--set host.idle_ms=10000` to the Lash Fleet launcher. The host setting
 takes precedence over the session package’s idle setting.
 Allow the `lash-hub` tenant to fork by allocating capture and reseal bytes, a
 per-job capture and reseal quota, and at least one fork worker. The scripted
 Fleet allocates 256 MiB for each physical allowance. Forks charge the recipe’s
-code objects and restore workspace as well as Store data.
+code objects and restore workspace as well as Store data. Set the Hub’s listen
+address when planning the deployment.
 
 ```sh
 hirsel deploy OUT/stack.hcfg --code-store OUT/code --plan \
@@ -77,15 +85,18 @@ hirsel deploy OUT/stack.hcfg --code-store OUT/code --plan \
 
 Approve the creation and admission plans through the pinned operator context.
 Submit the admission approval in the command’s default nonblocking mode. When
-`hirsel op get` reports `awaiting_store`, place the Hub on the founder.
-Use a free Fleet Place number, such as 1 on a fresh Fleet.
+`hirsel op get` reports `awaiting_store`, place the Hub on a free Fleet Place,
+such as 1 on a fresh Fleet. If the placement answer is lost, resend the command
+it prints, which carries the same `--request-id`.
 
 ```sh
-python3 deployment/place-hub.py --context local --place 1 DEPLOY_OPERATION
+hirsel fleet place --group lash-hub --place 1 --context local
 hirsel op get DEPLOY_OPERATION --context local --wait
-python3 deployment/place-hub.py --context local --retain-days 1 DEPLOY_OPERATION
+python3 deployment/retain-session-history.py --context local --days 1 DEPLOY_OPERATION
 ```
 
 Decide the class’s signed history retention after the Hub installs and before
-the first chat creates a source for forks. On a fresh class its incarnation is
-1. OpenWebUI connects to the Hub’s loopback listener at `/v1`.
+the first chat creates a source for forks. A fresh class has incarnation 1. Pass
+`--class-incarnation` for a later one. Hirsel has no command for this decision
+yet, so the script sends Fleet’s operator request itself. OpenWebUI connects to
+the Hub’s loopback listener at `/v1`.

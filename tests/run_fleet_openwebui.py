@@ -19,6 +19,7 @@ from fleet_openwebui import Fleet, LAWS, require, run_laws
 ROOT = Path(__file__).resolve().parents[1]
 ADMISSION_SECONDS = {"cranelift": 600, "llvm": 1800}
 FORK_JOB_BYTES = 256 << 20
+HUB_PLACE = 1
 
 
 def addresses():
@@ -34,6 +35,7 @@ class LocalFleet:
         self.work = work
         self.hirsel = args.hirsel
         self.backend = args.backend
+        self.package_store = args.package_store
         self.admission_seconds = ADMISSION_SECONDS[args.backend]
         self.control, self.http = addresses()
         runtime = work if runtime is None else runtime
@@ -70,8 +72,19 @@ class LocalFleet:
 
     def build(self):
         print(f"Building scripted Fleet recipes on {self.backend}", flush=True)
-        subprocess.run([ROOT / "deployment/build-stack.sh", self.work / "image", self.backend],
-                       env=self.env, cwd=ROOT, timeout=600, check=True)
+        image = self.work / "image"
+        store = ["--package-store", self.package_store] if self.package_store else []
+        recipes = {}
+        for member, package in (("lash-session", "lash_session"), ("lash-hub", "lash_hub")):
+            recipe = self.command("build", package, "--frozen", *store, "--backend", self.backend,
+                                  "--emit", "recipe", "--code-store", image / "code",
+                                  timeout=self.admission_seconds).decode().strip()
+            require(len(recipe) == 64 and all(c in "0123456789abcdef" for c in recipe),
+                    f"{package} build printed {recipe!r} instead of a recipe")
+            recipes[member] = recipe
+        self.command("stack", "bind", "deployment/stack.hcfg",
+                     *(arg for member, recipe in recipes.items() for arg in ("--recipe", f"{member}={recipe}")),
+                     "-o", image / "stack.hcfg")
 
     def seal(self):
         recipient = self.command("secret", "recovery-public", data=secrets.token_bytes(32)).decode().strip()
@@ -86,11 +99,6 @@ class LocalFleet:
                      "--deployment", "dep/lash-openwebui", "--tenant", "lash-hub")
 
     def start(self):
-        if not self.env.get("HIRSEL_LOCAL_BUCKET_BIN"):
-            helper = self.work / "local-bucket"
-            subprocess.run([ROOT / "deployment/configure-local-bucket.sh", helper],
-                           cwd=ROOT, env=self.env, timeout=30, check=True)
-            self.env["HIRSEL_LOCAL_BUCKET_BIN"] = str(helper)
         with (self.work / "launcher.log").open("ab") as log:
             self.process = subprocess.Popen([
                 self.hirsel, "dev", "launcher", "--control", str(self.state / "launcher.sock"),
@@ -162,17 +170,21 @@ class LocalFleet:
         else:
             raise RuntimeError("Hub admission did not reach Store acceptance")
 
-        with (self.work / "placement.json").open("w") as receipt:
-            subprocess.run([
-                ROOT / "deployment/place-hub.py", "--hirsel", self.hirsel,
-                "--context", "local", "--place", "1", operation,
-            ], cwd=ROOT, env=self.env, stdout=receipt, timeout=60, check=True)
+        request = secrets.token_hex(16)
+        place = ["fleet", "place", "--group", "lash-hub", "--place", HUB_PLACE, "--node", 1,
+                 "--request-id", request, "--context", "local"]
+        placed = self.receipt("placement", *place)["result"]
+        require(placed["request_id"] == request, "placement returned another request")
+        require((placed["group"], int(placed["place"]), int(placed["node"])) == ("lash-hub", HUB_PLACE, 1),
+                f"operator Placement assigned {placed}")
+        resent = self.receipt("placement-resend", *place)["result"]
+        require(resent == placed, f"resent Placement {request} answered {resent}, committed {placed}")
         approved = self.receipt("installation", "op", "get", operation, wait, codes=(0, 75))
         require(approved["result"]["phase"] == "installed", "scripted Hub approval lacked an installed receipt")
         with (self.work / "session-history.json").open("w") as receipt:
             subprocess.run([
-                ROOT / "deployment/place-hub.py", "--hirsel", self.hirsel,
-                "--context", "local", "--retain-days", "1", operation,
+                ROOT / "deployment/retain-session-history.py", "--hirsel", self.hirsel,
+                "--context", "local", "--days", "1", operation,
             ], cwd=ROOT, env=self.env, stdout=receipt, timeout=60, check=True)
 
     def ready(self, fleet):
@@ -216,6 +228,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--backend", required=True, choices=("cranelift", "llvm"))
     parser.add_argument("--hirsel", default=os.environ.get("HIRSEL", "hirsel"))
+    parser.add_argument("--package-store", type=Path, help="resolve locked dependencies from this package store")
     parser.add_argument("--work-dir", type=Path, help="retain logs and receipts in a new directory")
     parser.add_argument("--runtime-dir", type=Path, help="new host and operator state directory with trusted ancestors")
     parser.add_argument("--law", action="append", choices=tuple(LAWS), help="run a selected law (repeatable)")
