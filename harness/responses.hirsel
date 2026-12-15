@@ -423,6 +423,16 @@ fn null_or_absent(x: std.json.Json, p: String) -> bool {
     }
 }
 
+fn unambiguous_object(x: std.json.Json) -> Result[(), lash.ModelFault] {
+    let Obj(members) = view x else {
+        return Error(bad("expected a response object"))
+    }
+    if std.json.has_duplicates(std.json.index(members)) {
+        return Error(bad("response object repeats a member"))
+    }
+    Ok(())
+}
+
 fn optional_count(x: std.json.Json, p: String) -> Result[u64, lash.ModelFault] {
     match std.json.pointer(x, p) {
         None => Ok(0u64),
@@ -437,6 +447,15 @@ fn optional_count(x: std.json.Json, p: String) -> Result[u64, lash.ModelFault] {
 // Responses usage: input includes cached input, output includes reasoning,
 // and the total is their sum.
 fn job_usage(x: std.json.Json) -> Result[lash.Usage, lash.ModelFault] {
+    unambiguous_object(x)?
+    for path in ["/input_tokens_details", "/output_tokens_details"] {
+        if let Some(detail) = std.json.pointer(x, path) {
+            match detail {
+                Null => (),
+                _ => unambiguous_object(detail)?,
+            }
+        }
+    }
     let Some(input) = u64_at(x, "/input_tokens") else {
         return Error(bad("usage has no input tokens"))
     }
@@ -449,8 +468,11 @@ fn job_usage(x: std.json.Json) -> Result[lash.Usage, lash.ModelFault] {
     if cache_read > input || cache_write > input || reasoning > output {
         return Error(bad("usage counts are inconsistent"))
     }
+    let Some(sum) = int.checked_add(input, output) else {
+        return Error(bad("usage total exceeds its range"))
+    }
     if let Some(total) = std.json.pointer(x, "/total_tokens") {
-        if std.json.as_u64(total) != Some(int.saturating_add(input, output)) {
+        if std.json.as_u64(total) != Some(sum) {
             return Error(bad("usage total is not input plus output"))
         }
     }
@@ -496,12 +518,7 @@ fn decode_job(
         let Ok(x) = std.json.parse(r, text) else {
             return Error(bad("response body is not JSON"))
         }
-        let Obj(members) = view x else {
-            return Error(bad("response body is not an object"))
-        }
-        if std.json.has_duplicates(std.json.index(members)) {
-            return Error(bad("response body repeats a member"))
-        }
+        unambiguous_object(x)?
         if str_at(x, "/object") != Some("response") {
             return Error(bad("response body is not a response object"))
         }
@@ -582,6 +599,7 @@ fn completed_job(
         let Some(item) = indexed.get(items, i) else {
             continue
         }
+        unambiguous_object(item)?
         let Some(take kind) = str_at(item, "/type") else {
             return Error(bad("output item has no type"))
         }
@@ -597,6 +615,7 @@ fn completed_job(
                 let Some(part) = indexed.get(parts, j) else {
                     continue
                 }
+                unambiguous_object(part)?
                 let Some(take part_kind) = str_at(part, "/type") else {
                     return Error(bad("output content has no type"))
                 }
@@ -629,6 +648,17 @@ fn completed_job(
             }
             if string.byte_len(call_id) == 0u64 || string.byte_len(name) == 0u64 {
                 return Error(bad("function call has an empty call id or name"))
+            }
+            for existing in st.parts {
+                if existing.id == call_id {
+                    return Error(bad("duplicate function call id"))
+                }
+            }
+            region arg {
+                let Ok(obj) = std.json.parse(arg, args) else {
+                    return Error(bad("unreadable function arguments"))
+                }
+                unambiguous_object(obj)?
             }
             let at = open_part(mut st, i, take call_id, take name)?
             add_args(mut st, at, args)?

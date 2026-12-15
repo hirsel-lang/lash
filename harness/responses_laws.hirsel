@@ -495,6 +495,20 @@ fn test_unreadable_jobs_are_rejected() -> Result[(), u64] {
         mut cases,
         laws_bytes("{\"error\":{\"message\":\"bad\",\"type\":\"invalid_request_error\"}}"),
     )
+    for invalid in [
+        ",\"output\":[{\"type\":\"function_call\",\"call_id\":\"c\",\"name\":\"f\",\"arguments\":\"\"}]",
+        ",\"output\":[{\"type\":\"function_call\",\"call_id\":\"c\",\"name\":\"f\",\"name\":\"g\",\"arguments\":\"{}\"}]",
+        ",\"output\":[{\"type\":\"function_call\",\"call_id\":\"c\",\"name\":\"f\",\"arguments\":\"{}\"},{\"type\":\"function_call\",\"call_id\":\"c\",\"name\":\"g\",\"arguments\":\"{}\"}]",
+    ] {
+        list.push(mut cases, job_json("completed", with_usage(invalid)))
+    }
+    for usage in [
+        ",\"usage\":{\"input_tokens\":1,\"input_tokens\":2,\"output_tokens\":3}",
+        ",\"usage\":{\"input_tokens\":18446744073709551615,\"output_tokens\":1}",
+        ",\"usage\":{\"input_tokens\":2,\"output_tokens\":3,\"input_tokens_details\":{\"cached_tokens\":1,\"cached_tokens\":2}}",
+    ] {
+        list.push(mut cases, job_json("failed", usage))
+    }
     for i in 0u64 .. list.len(cases) {
         if !is_rejected(decode(clone(cases[i]))) {
             return Error(i)
