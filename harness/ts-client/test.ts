@@ -747,6 +747,27 @@ try {
   });
   assert.equal(privateRoot.status, 201);
   const privateId = await privateRoot.json();
+
+  // The private root fills the scripted gateway's fifth catalog slot.
+  const post = (path: string, body: string, who = me) => fetch(`${base}/sessions${path}`, {
+    method: "POST", body, headers: { Authorization: `Bearer ${who}` },
+  });
+  const newFork = JSON.stringify({ key: "extra-fork", cut: forkAt });
+  for (const response of [await post("", "extra"), await post("/0/forks", newFork)]) {
+    assert.equal(response.status, 409);
+    assert.equal(response.headers.get("content-type"), "application/json");
+    assert.equal(response.headers.get("retry-after"), null);
+    assert.deepEqual(await response.json(), { error: "catalog_full" });
+  }
+  const denied = await post("/0/forks", newFork, guest);
+  assert.equal(denied.status, 403);
+  assert.equal(await denied.text(), "");
+  const createReplay = await post("", "k0");
+  assert.equal(createReplay.status, 201);
+  assert.equal(await createReplay.json(), 0);
+  assert.equal(await fresh.fork(forkAt, "red"), red);
+  console.log("ok catalog limit preserves replay and fork access checks");
+
   assert.deepEqual((await fresh.tree()).sort((a, b) => a.child - b.child), edges);
   assert.equal((await fetch(`${base}/sessions/${privateId}/tree`, {
     headers: { Authorization: `Bearer ${me}` },

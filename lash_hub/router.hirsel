@@ -226,7 +226,7 @@ fn bind_store(
     if supplied != raw {
         return Error(Rejected)
     }
-    Ok(Named(runner.BoundCaller(caller: store_caller(), expires_at_ms: None)))
+    Ok(Named(runner.BoundCaller(origin: None, caller: store_caller(), expires_at_ms: None)))
 }
 
 fn serve_store(

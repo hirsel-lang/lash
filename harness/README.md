@@ -437,7 +437,9 @@ can exhaust that share sooner. To size the host, pass the result of
 `lash.gateway.settings(options, max_sessions, idle_ms, place_bytes, units)`
 to `platform.local.host_bytes` with the same store opening. Budget the caller
 and HTTP service separately. Reaching the catalog limit preserves all sessions
-and still allows a repeated key to return the same id.
+and still allows a repeated key to return the same id. The gateway returns
+`CatalogFull` for a new key at that limit, `QuotaFull` for a platform quota,
+and `Full` for local resource exhaustion (`platform.local.LocalCapacity`).
 
 - `create(door, key, Fresh(model, narrow) | Adopt(source, prefix))` seeds a new
   session's store, then adds its group and its catalog row; a repeated key
@@ -523,7 +525,12 @@ session's place can unload while its page stays open.
   returned `run`, `round`, `ordinal` and `key` in a `Decision`. `expires` is the
   wall-clock deadline in milliseconds.
 - `POST /sessions/:id/forks` takes `{key, cut}` and returns the new session ID.
-  It shares entries before the cut. Repeating the key returns the same ID.
+  It shares entries before the cut. Forks require read access at the snapshot.
+- Both creation routes return 201 with the original ID for a repeated key,
+  even at the retained limit. At that limit a new key returns 409 with
+  `{"error":"catalog_full"}` and no `Retry-After`. An idle unload frees
+  resident capacity but keeps the key. Local capacity and platform quota
+  refusals return 503 with `Retry-After: 1`.
 - A development front enables `GET /sessions/:id/releases` to list filed
   proposals and `POST /sessions/:id/releases` to settle one. The POST takes
   `{id, decision}` with `"Publish"` or `{Reject: reason}`, and uses the same

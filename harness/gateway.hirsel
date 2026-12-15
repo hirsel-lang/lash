@@ -17,7 +17,15 @@ const PLACE_SESSIONS: u64 = 4u64
 // How a new session's store starts: an empty session, or a fork's exported prefix.
 pub type Seeding: send = Fresh(String, lash.Narrow) | Adopt(u64, lash.Prefix)
 
-pub type Refused: send = Unknown | Full | Asleep | Denied | Place(platform.local.Refused) | Stopping
+pub type Refused: send =
+    Unknown
+    | CatalogFull
+    | QuotaFull
+    | Full
+    | Asleep
+    | Denied
+    | Place(platform.local.Refused)
+    | Stopping
 
 // max_sessions counts retained keys, including cold sessions and forks.
 pub type GatewayConfig[T: cross]: send {
@@ -58,7 +66,9 @@ pub opaque type Doorway: send {
 fn refused(take r: platform.local.Refused) -> Refused {
     match take r {
         Unknown => Unknown,
-        Full => Full,
+        CatalogFull => CatalogFull,
+        QuotaFull => QuotaFull,
+        LocalCapacity => Full,
         Busy => Asleep,
         Denied => Denied,
         Stopping => Stopping,
@@ -489,7 +499,7 @@ pub fn local_caller(
         return Error(Rejected)
     }
     let caller = local_identity(raw)?
-    Ok(Named(runner.BoundCaller(caller: take caller, expires_at_ms: None)))
+    Ok(Named(runner.BoundCaller(origin: None, caller: take caller, expires_at_ms: None)))
 }
 
 // The Caller a loopback credential names, as `local_caller` binds it.

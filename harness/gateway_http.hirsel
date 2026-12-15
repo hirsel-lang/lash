@@ -155,10 +155,19 @@ fn turned(why: lash.gateway.Refused) -> u16 {
         Unknown => 404u16,
         Denied => 403u16,
         Asleep => 503u16,
-        Full => 503u16,
+        CatalogFull => 409u16,
+        QuotaFull | Full => 503u16,
         Stopping => 503u16,
         _ => 500u16
     }
+}
+
+fn creation_refused(mut w: WriteHalf, f: Front, why: lash.gateway.Refused) -> () waits {
+    let body = match why {
+        CatalogFull => b"{\"error\":\"catalog_full\"}",
+        _ => list.new(),
+    }
+    reply(mut w, f, turned(why), take body)
 }
 
 // Checks a cold ACL before waking a place. If the place is already running,
@@ -927,7 +936,7 @@ fn serve_one(
                 clone(identity.caller),
             ) {
                 Ok(n) => json_reply(mut write, f, 201u16, n),
-                Error(why) => reply(mut write, f, turned(why), list.new()),
+                Error(why) => creation_refused(mut write, f, why),
             }
         }
         return reply(mut write, f, 405u16, list.new())
@@ -1019,7 +1028,7 @@ fn serve_one(
         ) {
             Ok(n) => json_reply(mut write, f, 201u16, n),
             Error(Place(Failed(_))) => reply(mut write, f, 422u16, list.new()),
-            Error(why) => reply(mut write, f, turned(why), list.new()),
+            Error(why) => creation_refused(mut write, f, why),
         }
     }
     if path[2] == "releases" {

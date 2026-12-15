@@ -914,12 +914,36 @@ fn catalog_requests(
     }
     let caller = result.unwrap(lash.gateway.local_identity(me))
     let Error(
-        Full,
+        CatalogFull,
     ) = lash.gateway.create_visible(door, b"extra", Fresh("scripted", All), clone(caller)) else {
-        return Error("expected Full for a new key at the catalog limit")
+        return Error("expected CatalogFull for a new key at the catalog limit")
     }
-    let Error(Full) = lash.gateway.fork(door, 0u64, 0u64, b"extra-fork", clone(caller)) else {
-        return Error("expected Full for a new fork at the catalog limit")
+    let Error(
+        CatalogFull,
+    ) = lash.gateway.fork(door, 0u64, 0u64, b"extra-fork", clone(caller)) else {
+        return Error("expected CatalogFull for a new fork at the catalog limit")
+    }
+    let (created, reason) = http(n, c, port, "POST", "/sessions", person(me), b"extra")
+    let (
+        branched,
+        refusal,
+    ) = http(
+        n,
+        c,
+        port,
+        "POST",
+        "/sessions/0/forks",
+        person(me),
+        json(lash.gateway_http.ForkAsk(key: "extra-fork", cut: 0u64)),
+    )
+    let expected = b"{\"error\":\"catalog_full\"}"
+    if created != 409u16 || reason != expected || branched != 409u16 || refusal != expected {
+        return Error("expected catalog_full on create (\(created)) and fork (\(branched))")
+    }
+    let stranger = lash.gateway.local_credential(f.random)
+    let other = result.unwrap(lash.gateway.local_identity(stranger))
+    let Error(Denied) = lash.gateway.fork(door, 0u64, 0u64, b"extra-fork", take other) else {
+        return Error("fork must check the snapshot ACL before reporting capacity")
     }
     let Ok(Some(link)) = lash.gateway.cold_fork_parent(door, 17u64, caller) else {
         return Error("missing retained fork")
@@ -929,9 +953,13 @@ fn catalog_requests(
     }
     if restart {
         let held = result.unwrap(lash.gateway_http.connect_reader(door, f, 0u64, clone(me)))
-        let (busy, _) = http(n, c, port, "GET", "/sessions/17/waits", person(me), list.new())
+        let capacity = lash.gateway.route(door, 17u64)
+        let (busy, body) = http(n, c, port, "GET", "/sessions/17/waits", person(me), list.new())
         runner.client.close(take held)
-        if busy != 503u16 || option.is_none(down_within(door, 0u64, c)) {
+        let Error(Full) = capacity else {
+            return Error("expected local capacity exhaustion while the reader is open")
+        }
+        if busy != 503u16 || list.len(body) != 0u64 || option.is_none(down_within(door, 0u64, c)) {
             return Error("expected temporary saturation and unload, got \(busy)")
         }
         let (ready, _) = http(n, c, port, "GET", "/sessions/17/waits", person(me), list.new())
