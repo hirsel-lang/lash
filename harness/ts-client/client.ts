@@ -8,8 +8,10 @@
 // numbers its POSTs from 0 on it. Positions are sequential per stream across connections,
 // so the client sends one POST at a time, resends an unanswered one with the same bytes at
 // the same position, and moves on only when the reply carries `Idempotent-Outcome: committed`.
-// Keep `stream` and `position` with the credential (for example in localStorage) to continue
-// after a reload.
+// Once any attempt at a position may have committed, the position stays bound to those bytes
+// until a committed reply, whatever later attempts answer. Keep `stream` and `position` with
+// the credential (for example in localStorage) to continue after a reload. They do not hold a
+// POST still unresolved at the reload: keep its path and body too, and send it first.
 
 export type CallEvent = { name: string; args: string };
 export type Usage = {
@@ -67,6 +69,10 @@ function isCommitted(headers: Headers): boolean {
   return headers.get("idempotent-outcome")?.trim().toLowerCase() === "committed";
 }
 
+// Unmarked answers that refuse one attempt before admission. Only when no earlier attempt at
+// the position was in doubt do they free the position for a corrected request.
+const refusals = new Set([400, 401, 403, 404, 413, 414, 431, 500]);
+
 function parseBody(text: string): unknown {
   if (!text) return null;
   try { return JSON.parse(text); } catch { return text; }
@@ -90,7 +96,7 @@ export class Client {
   private following: AbortController | null = null;
   private eventError?: EventRefusal;
   private queue: Promise<unknown> = Promise.resolve();
-  private pending: { key: string; path: string; body: string } | null = null;
+  private pending: { key: string; path: string; body: string; uncertain: boolean } | null = null;
   private stopped = false;
 
   constructor(o: Options) { this.o = o; this.stream = o.stream ?? mint(); this.position = o.position ?? 0; }
@@ -160,16 +166,19 @@ export class Client {
     return r.json();
   }
 
-  private post(path: string, body: string): Promise<{ status: number; body: unknown; committed: boolean }> {
+  private post(
+    path: string, body: string,
+  ): Promise<{ status: number; body: unknown; committed: boolean; unresolved: boolean }> {
     const run = async () => {
       const key = `"${this.stream}.${this.position}"`;
-      if (this.pending && (this.pending.key !== key || this.pending.path !== path || this.pending.body !== body)) {
-        throw new Error(`pending position ${this.pending.key} is bound to an unresolved request`);
+      const held = this.pending;
+      if (held && (held.key !== key || held.path !== path || held.body !== body)) {
+        throw new Error(`pending position ${held.key} is bound to an unresolved request`);
       }
+      const pending = (this.pending = held ?? { key, path, body, uncertain: false });
       const url = this.url(path);
       const headers = { ...this.headers(), "Idempotency-Key": key, "Content-Type": "application/json" };
       for (let wait = 50; ; wait = Math.min(wait * 2, 2000)) {
-        this.pending = { key, path, body };
         let answer: { status: number; text: string; committed: boolean } | undefined;
         try {
           const r = await fetch(url, { method: "POST", body, headers });
@@ -182,11 +191,14 @@ export class Client {
           if (committed) {
             this.position += 1;
             this.pending = null;
-          } else if (status !== 408 && status !== 504) {
+          } else if (pending.uncertain || !refusals.has(status)) {
+            pending.uncertain = true;
+          } else {
             this.pending = null;
           }
-          return { status, body: parseBody(text), committed };
+          return { status, body: parseBody(text), committed, unresolved: this.pending !== null };
         }
+        pending.uncertain = true;
         if (this.stopped) throw new Error("client stopped");
         await new Promise((ok) => setTimeout(ok, wait));
       }

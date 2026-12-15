@@ -209,6 +209,7 @@ fn committed_json_reply[V: codec](mut w: WriteHalf, f: Front, status: u16, v: V)
     json_reply_with(mut w, f, status, v, true)
 }
 
+// A value the JSON writer refuses still answers 500 with the attempt's commitment.
 fn json_reply_with[V: codec](
     mut w: WriteHalf,
     f: Front,
@@ -216,16 +217,25 @@ fn json_reply_with[V: codec](
     v: V,
     committed: bool,
 ) -> () waits {
+    match json_text(v) {
+        Some(
+            take text,
+        ) => reply_wire(mut w, f, status, string.into_bytes(take text), false, committed),
+        None => reply_wire(mut w, f, 500u16, list.new(), false, committed),
+    }
+}
+
+fn json_text[V: codec](v: V) -> Option[String] {
     let Ok(
         format,
     ) = (std.json.interop(IgnoreUnknown) : Result[std.json.Format[V], std.json.TypedError]) else {
-        return reply(mut w, f, 500u16, list.new())
+        return None
     }
     let mut text = string.new()
     let mut scratch: Bytes = list.new()
     match std.json.push_typed(mut text, format, v, mut scratch) {
-        Ok(()) => reply_wire(mut w, f, status, string.into_bytes(take text), false, committed),
-        Error(_) => reply(mut w, f, 500u16, list.new()),
+        Ok(()) => Some(take text),
+        Error(_) => None,
     }
 }
 

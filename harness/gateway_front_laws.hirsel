@@ -1488,6 +1488,10 @@ fn raw_exchange(
     if list.len(raw) == 0u64 {
         return (recv_err, false, take raw)
     }
+    raw_receipt(take raw)
+}
+
+fn raw_receipt(take raw: Bytes) -> (u16, bool, Bytes) {
     let raw_text = match string.from_utf8(clone(raw)) {
         Ok(take t) => take t,
         Error(_) => return (0u16, false, take raw),
@@ -1507,6 +1511,43 @@ fn raw_exchange(
         .is_some(string.find(head_part, 0u64, "\r\nIdempotent-Outcome: committed"))
     let body = clone(list.slice(raw, head_end + 4u64, list.len(raw)))
     (status, committed, take body)
+}
+
+// Status and commitment of the reply helpers' 500 for a value the JSON writer refuses.
+fn fallback_receipt(
+    n: Net,
+    clock: Clock,
+    f: lash.gateway_http.Front,
+    committed: bool,
+) -> (u16, bool) waits {
+    let until = At(clock, std.clock.deadline_after_ms(host.mono_ns(clock), WITHIN_MS))
+    let Ok((take listener, at)) = host.listen(n, std.net.localhost(0u16), 1u16) else {
+        return (1u16, false)
+    }
+    let mut l = take listener
+    let Ok(take client) = host.connect(n, std.net.localhost(at.port), until) else {
+        return (2u16, false)
+    }
+    let Ok((take served, _)) = host.accept(mut l, until) else {
+        return (3u16, false)
+    }
+    lash.gateway_http.reply_unencodable(take served, lash.gateway_http.copy_front(f), committed)
+    let (r0, _) = net.split(take client)
+    let mut r = take r0
+    let mut raw: Bytes = list.with_capacity(4096u64)
+    loop {
+        if list.len(raw) == list.capacity(raw) {
+            list.reserve(mut raw, 4096u64)
+        }
+        let room = list.capacity(raw) - list.len(raw)
+        match host.recv_bounded(mut r, mut raw, room, until) {
+            Ok(0u64) => break,
+            Ok(_) => (),
+            Error(_) => return (4u16, false),
+        }
+    }
+    let (status, marked, _) = raw_receipt(take raw)
+    (status, marked)
 }
 
 fn bearer_line(credential: Bytes) -> String {
@@ -2138,6 +2179,7 @@ fn test_front_stream_commit_receipts(
         head_max: 8192u64,
         body_max: 65536u64,
     )
+    let probe = lash.gateway_http.copy_front(front)
     let served = lash.gateway_http.serve(door, take front, take listener)
 
     let owner = lash.gateway.local_credential(random)
@@ -2509,6 +2551,17 @@ fn test_front_stream_commit_receipts(
         result.unwrap(std.dir.remove_all(parent, bad_name))
     } else {
         let _ = take seed
+    }
+
+    // 6. A reply value the JSON writer refuses answers 500 with the attempt's commitment.
+    if option.is_none(err) {
+        let (st_marked, cm_marked) = fallback_receipt(n, clock, probe, true)
+        let (st_plain, cm_plain) = fallback_receipt(n, clock, probe, false)
+        if st_marked != 500u16 || !cm_marked || st_plain != 500u16 || cm_plain {
+            err = Some(
+                "encode fallback: committed=\(st_marked)/\(cm_marked) plain=\(st_plain)/\(cm_plain)",
+            )
+        }
     }
     let _ = task.join(take modelling)
     let _ = task.join(take tallying)

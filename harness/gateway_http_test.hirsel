@@ -1,0 +1,15 @@
+// Test-only: a reply value the JSON writer refuses, sent through the routes' reply helpers.
+pub type Unencodable: codec {
+    at: f64
+}
+
+pub fn reply_unencodable(take socket: Socket, f: Front, committed: bool) -> () waits {
+    let (_, w) = net.split(take socket)
+    let mut write = take w
+    let v = Unencodable(at: float.NAN)
+    if committed {
+        committed_json_reply(mut write, f, 200u16, v)
+    } else {
+        json_reply(mut write, f, 200u16, v)
+    }
+}
