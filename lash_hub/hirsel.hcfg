@@ -1,7 +1,7 @@
 pkg_v1.Package(
     name: "local/lash_hub",
     version: "1.0.0",
-    min_hirsel: "0.5.2",
+    min_hirsel: "0.6.0",
     charge: ChargeV1,
     sources: [("main.hirsel", "main"), ("router.hirsel", "main"), ("chat.hirsel", "main"), ("native.hirsel", "main")],
     dependencies: [
@@ -13,5 +13,16 @@ pkg_v1.Package(
         ("runner", Toolchain(package: "runner", major: 1, authority: [])),
     ],
     build: Some(Build(root_limit: Some(1073741824))),
+    program: Some(Program(grants: Some([
+        Dir("."),
+        Clock,
+        Random,
+        Tasks,
+        Stderr,
+        Places(parameter: "sessions", class: "sessions"),
+        Net(Connect(cidr: "127.0.0.0/8", first_port: 1, last_port: 65535)),
+        Secret(parameter: "gateway_token", source: Sealed("lash_gateway_token"), policy: "mac"),
+        Secret(parameter: "jwt_secret", source: Sealed("lash_jwt"), policy: "verify"),
+    ]))),
     place: Some(Place(n_place: Some(1048576))),
 )

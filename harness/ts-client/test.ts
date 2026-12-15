@@ -152,11 +152,194 @@ function calibrateNotes() {
   assert.equal(gradeNotes(before, [...correct, [6, noteText]], "SAVED").saved, false);
 }
 
+async function postCommitReceipts() {
+  const originalFetch = globalThis.fetch;
+  try {
+    const seen: { url: string; key: string | null; body: string }[] = [];
+    const queue: ((url: string, init: RequestInit) => Response | Promise<Response>)[] = [];
+    globalThis.fetch = async (input, init) => {
+      const url = String(input);
+      const headers = new Headers(init?.headers);
+      seen.push({ url, key: headers.get("idempotency-key"), body: String(init?.body ?? "") });
+      const next = queue.shift();
+      if (!next) throw new Error(`unexpected fetch to ${url}`);
+      return next(url, init!);
+    };
+
+    const client = new Client({
+      base: "http://gateway", session: 0, credential: "test", stream: "0123456789abcdef0123456789abcdef",
+      onChange() {},
+    });
+    const decision = { run: 0, round: 0, ordinal: 0, key: "k", allow: true };
+
+    // 1. A first attempt refused before admission leaves position unadvanced and free, so each
+    //    refusal here is followed by a corrected request at the same position.
+    for (const [status, body] of [
+      [400, ""],
+      [401, ""],
+      [403, ""],
+      [404, ""],
+      [413, ""],
+      [431, ""],
+      [500, "<html>upstream gateway error</html>"],
+    ] as const) {
+      queue.push(() => new Response(body, { status }));
+      const r = status === 403 ? await client.decide(decision) : await client.send(`draft ${status}`, `k${status}`);
+      assert.equal(r.status, status);
+      assert.equal(r.committed, false);
+      assert.equal(r.unresolved, false);
+      assert.equal(client.position, 0, `uncommitted HTTP ${status} must not advance position`);
+      if (status === 500) assert.equal(r.body, "<html>upstream gateway error</html>");
+    }
+    assert.ok(seen.every((attempt) => attempt.key === `"${client.stream}.0"`));
+
+    // 2. Committed Failed (500 + Idempotent-Outcome: committed) DOES advance position.
+    queue.push(() => new Response('{"fault":"raised"}', {
+      status: 500, headers: { "Idempotent-Outcome": "committed" },
+    }));
+    const committedFail = await client.send("fault", "kf");
+    assert.equal(committedFail.status, 500);
+    assert.equal(committedFail.committed, true);
+    assert.equal(client.position, 1);
+
+    // 3. Committed 403 (Returned(Error(NotAllowed))) DOES advance position (for decisions too).
+    queue.push(() => new Response("", { status: 403, headers: { "Idempotent-Outcome": "committed" } }));
+    const committed403 = await client.decide(decision);
+    assert.equal(committed403.status, 403);
+    assert.equal(committed403.committed, true);
+    assert.equal(client.position, 2);
+
+    // 4. Ambiguous retry (network drop + uncommitted 502 + uncommitted 503) stays bound to
+    //    identical key + payload and replay advances position ONCE.
+    const retryStart = seen.length;
+    queue.push(() => { throw new TypeError("socket severed"); });
+    queue.push(() => new Response('{"outcome":"in_doubt"}', { status: 502 }));
+    queue.push(() => new Response("", { status: 503 }));
+    queue.push(() => new Response('{"Placed":1}', {
+      status: 202, headers: { "Idempotent-Outcome": "committed" },
+    }));
+    const replayed = await client.send("ambiguous", "ka");
+    assert.equal(replayed.status, 202);
+    assert.equal(replayed.committed, true);
+    assert.equal(client.position, 3, "replay must advance position exactly once");
+    const attempts = seen.slice(retryStart);
+    assert.equal(attempts.length, 4);
+    for (const attempt of attempts) {
+      assert.equal(attempt.key, `"${client.stream}.2"`);
+      assert.equal(attempt.url, "http://gateway/sessions/0/messages");
+      assert.equal(attempt.body, JSON.stringify({ client_key: "ka", text: "ambiguous" }));
+    }
+
+    // 5. Ambiguous 408 keeps position bound to identical key+payload: a different payload is
+    //    refused, while retrying the identical request succeeds and advances position once.
+    queue.push(() => new Response("", { status: 408 }));
+    const timed = await client.send("stay-bound", "kb");
+    assert.equal(timed.status, 408);
+    assert.equal(timed.committed, false);
+    assert.equal(client.position, 3);
+    await assert.rejects(
+      () => client.send("different-payload", "kb2"),
+      /bound to an unresolved request/,
+    );
+    queue.push(() => new Response('{"Placed":2}', {
+      status: 202, headers: { "Idempotent-Outcome": "committed" },
+    }));
+    const resolved = await client.send("stay-bound", "kb");
+    assert.equal(resolved.status, 202);
+    assert.equal(resolved.committed, true);
+    assert.equal(client.position, 4);
+    assert.equal(seen.at(-1)!.key, `"${client.stream}.3"`);
+    assert.equal(seen.at(-1)!.body, JSON.stringify({ client_key: "kb", text: "stay-bound" }));
+
+    // 6. Committed 503 is authoritative (does not retry) and advances position.
+    queue.push(() => new Response('{"err":"app503"}', {
+      status: 503, headers: { "Idempotent-Outcome": "committed" },
+    }));
+    const c503 = await client.decide(decision);
+    assert.equal(c503.status, 503);
+    assert.equal(c503.committed, true);
+    assert.equal(client.position, 5);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+}
+
+// Once an attempt may have committed, no later unmarked answer frees its position: a refusal
+// describes one attempt. Every doubtful lead-in, then a pre-admission refusal of the retry.
+async function postUncertainty() {
+  const originalFetch = globalThis.fetch;
+  try {
+    const cut = () => new Response(new ReadableStream({
+      start(c) { c.enqueue(new TextEncoder().encode('{"Pla')); c.error(new TypeError("cut")); },
+    }), { status: 202 });
+    const leads: [string, () => Response, boolean][] = [
+      ["network error", () => { throw new TypeError("socket severed"); }, false],
+      ["truncated body", cut, false],
+      ["502", () => new Response('{"outcome":"in_doubt"}', { status: 502 }), false],
+      ["503", () => new Response("", { status: 503 }), false],
+      ["408", () => new Response("", { status: 408 }), true],
+      ["504", () => new Response("<html>gateway timeout</html>", { status: 504 }), true],
+      ["409 abandoned", () => new Response("", { status: 409 }), true],
+      ["unmarked 202", () => new Response('{"Placed":0}', { status: 202 }), true],
+      ["proxy 200", () => new Response("<html>ok</html>", { status: 200 }), true],
+    ];
+    for (const [lead, first, answered] of leads) {
+      for (const refusal of [401, 404, 500]) {
+        const what = `${lead} then ${refusal}`;
+        const seen: { key: string | null; body: string }[] = [];
+        const queue: (() => Response)[] = [first, () => new Response("", { status: refusal })];
+        globalThis.fetch = async (_input, init) => {
+          seen.push({ key: new Headers(init?.headers).get("idempotency-key"), body: String(init?.body ?? "") });
+          const next = queue.shift();
+          if (!next) throw new Error(`${what}: unexpected fetch`);
+          return next();
+        };
+        const client = new Client({
+          base: "http://gateway", session: 0, credential: "test", stream: "0123456789abcdef0123456789abcdef",
+          onChange() {},
+        });
+        if (answered) {
+          const r = await client.send("intent", "k");
+          assert.equal(r.unresolved, true, what);
+        }
+        const refused = await client.send("intent", "k");
+        assert.equal(refused.status, refusal, what);
+        assert.equal(refused.committed, false, what);
+        assert.equal(refused.unresolved, true, `${what}: the refusal must not free the position`);
+        assert.equal(client.position, 0, what);
+        await assert.rejects(() => client.send("other", "k2"), /bound to an unresolved request/, what);
+        await assert.rejects(() => client.decide({ run: 0, round: 0, ordinal: 0, key: "k", allow: true }),
+          /bound to an unresolved request/, what);
+        queue.push(() => new Response("", { status: 401 }));
+        assert.equal((await client.send("intent", "k")).unresolved, true, `${what}: a caller retry stays bound`);
+        queue.push(() => new Response('{"Placed":0}', { status: 202, headers: { "Idempotent-Outcome": "committed" } }));
+        const replay = await client.send("intent", "k");
+        assert.equal(replay.committed, true, what);
+        assert.equal(replay.unresolved, false, what);
+        assert.equal(client.position, 1, what);
+        for (const attempt of seen) {
+          assert.equal(attempt.key, `"${client.stream}.0"`, what);
+          assert.equal(attempt.body, JSON.stringify({ client_key: "k", text: "intent" }), what);
+        }
+        queue.push(() => new Response('{"Placed":1}', { status: 202, headers: { "Idempotent-Outcome": "committed" } }));
+        assert.equal((await client.send("next", "k3")).committed, true, what);
+        assert.equal(seen.at(-1)!.key, `"${client.stream}.1"`, what);
+      }
+    }
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+}
+
 async function offlineChecks() {
   await followLifecycle();
   console.log("ok follow lifecycle");
   await followRefusals();
   console.log("ok terminal event refusals and transient recovery");
+  await postCommitReceipts();
+  console.log("ok post commit receipts and ambiguous retry binding");
+  await postUncertainty();
+  console.log("ok post uncertainty survives later refusals");
   calibrateNotes();
   console.log("ok notes grade calibration");
 }
@@ -201,6 +384,8 @@ const upstream = await new Promise<number>((ok, fail) => {
 
 // ---- the same-origin server, with faults the checks switch on ----
 let dropAnswer: "headers" | "body" | null = null;
+let injectUncommitted500 = false;
+let refuseAfterDrop = false;
 let severBody: (() => void) | null = null;
 type Post = { path: string; key?: string; credential?: string; body: string };
 const posts: Post[] = [];
@@ -255,6 +440,12 @@ const server = http.createServer((req, res) => {
     res.writeHead(503).end();
     return;
   }
+  if (injectUncommitted500 && req.method === "POST" && req.url?.endsWith("/messages")) {
+    injectUncommitted500 = false;
+    req.resume();
+    res.writeHead(500, { "Content-Type": "text/plain" }).end("wake failed");
+    return;
+  }
   const drop = req.method === "POST" && dropAnswer;
   if (drop) dropAnswer = null;
   if (req.method === "POST") {
@@ -271,7 +462,10 @@ const server = http.createServer((req, res) => {
       dropped += 1;
       if (drop === "headers") {
         answer.resume();
-        answer.on("end", () => res.destroy());
+        answer.on("end", () => {
+          if (refuseAfterDrop) { refuseAfterDrop = false; injectUncommitted500 = true; }
+          res.destroy();
+        });
       } else {
         const { "transfer-encoding": _, ...headers } = answer.headers;
         res.writeHead(answer.statusCode ?? 502, headers);
@@ -364,10 +558,26 @@ try {
   client.start();
   await until("the first image", () => state?.live === true);
 
-  // A send whose answer is lost is resent at the same position and runs once.
+  // A first attempt refused before admission leaves position 0 free for a corrected request.
+  injectUncommitted500 = true;
+  const failedWake = await client.send("A draft the gateway refused.", "k0");
+  check("uncommitted 500 does not advance position",
+    failedWake.status === 500 && failedWake.committed === false && failedWake.unresolved === false &&
+      failedWake.body === "wake failed" && client.position === 0);
+
+  // A committed send whose answer is lost, retried into a pre-admission 500, stays bound: a
+  // different request is refused locally, and the identical one gets the committed receipt.
   dropAnswer = "headers";
+  refuseAfterDrop = true;
+  const lost = await client.send("The team meeting moved to Thursday.", "k1");
+  check("a refusal after a lost commit keeps the position bound",
+    dropped === 1 && lost.status === 500 && lost.committed === false && lost.unresolved === true && client.position === 0);
+  await assert.rejects(() => client.send("A different message.", "k-other"), /bound to an unresolved request/);
   const sent = await client.send("The team meeting moved to Thursday.", "k1");
-  check("a lost answer is resent and answered", dropped === 1 && sent.status === 202 && client.position === 1);
+  check("a lost answer is resent and answered", sent.status === 202 && sent.committed === true && client.position === 1);
+  check("the lost send and its replay used position 0",
+    posts.filter((p) => p.path.endsWith("/messages") && p.key === `"${client.stream}.0"` && p.body.includes("Thursday")).length === 2 &&
+      !posts.some((p) => p.body.includes("A different message.")));
   await until("the approval hold", () => state?.status === "waiting");
 
   const waits = await client.pendingWaits();
@@ -398,7 +608,7 @@ try {
   try {
     const ruled = await client.decide(decision);
     check("a lost approval body returns the committed receipt",
-      dropped === 2 && ruled.status === 200 && ruled.body === "Approved" && client.position === 2);
+      dropped === 2 && ruled.status === 200 && ruled.committed === true && ruled.body === "Approved" && client.position === 2);
   } finally {
     globalThis.fetch = originalFetch;
   }
@@ -537,6 +747,27 @@ try {
   });
   assert.equal(privateRoot.status, 201);
   const privateId = await privateRoot.json();
+
+  // The private root fills the scripted gateway's fifth catalog slot.
+  const post = (path: string, body: string, who = me) => fetch(`${base}/sessions${path}`, {
+    method: "POST", body, headers: { Authorization: `Bearer ${who}` },
+  });
+  const newFork = JSON.stringify({ key: "extra-fork", cut: forkAt });
+  for (const response of [await post("", "extra"), await post("/0/forks", newFork)]) {
+    assert.equal(response.status, 409);
+    assert.equal(response.headers.get("content-type"), "application/json");
+    assert.equal(response.headers.get("retry-after"), null);
+    assert.deepEqual(await response.json(), { error: "catalog_full" });
+  }
+  const denied = await post("/0/forks", newFork, guest);
+  assert.equal(denied.status, 403);
+  assert.equal(await denied.text(), "");
+  const createReplay = await post("", "k0");
+  assert.equal(createReplay.status, 201);
+  assert.equal(await createReplay.json(), 0);
+  assert.equal(await fresh.fork(forkAt, "red"), red);
+  console.log("ok catalog limit preserves replay and fork access checks");
+
   assert.deepEqual((await fresh.tree()).sort((a, b) => a.child - b.child), edges);
   assert.equal((await fetch(`${base}/sessions/${privateId}/tree`, {
     headers: { Authorization: `Bearer ${me}` },

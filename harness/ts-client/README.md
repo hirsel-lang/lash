@@ -12,9 +12,20 @@ What the client does:
   `Idempotency-Key: "<stream>.<position>"`. The client mints its stream (16 hex of
   the minting wall-clock milliseconds, then 16 random hex) and numbers its POSTs
   from 0. Positions are sequential per stream, so the client sends one POST at a
-  time. It resends a POST that got no answer, or a 503, with the same bytes at the
-  same position, and advances only once answered. Keep `stream` and `position`
-  beside the credential to continue after a reload.
+  time. It resends an ambiguous POST (network failure, cut-off reply, 502, or
+  uncommitted 503) with the same bytes at the same position, and advances only
+  when the response carries `Idempotent-Outcome: committed`. A refusal describes
+  one attempt, so once an attempt may have committed (any of those, or an
+  unmarked 408, 409, 504, success or other answer) the position stays bound to the
+  same bytes until a committed reply, and a different request there throws. The
+  result's `unresolved` says so. Only a first attempt refused before admission
+  (400, 401, 403, 404, 413, 414, 431 or 500 without the marker) frees the position
+  for a corrected request.
+- **Reload.** Keep `stream` and `position` beside the credential to continue after
+  a reload. They record only resolved POSTs: a POST still unresolved at the reload
+  may have committed, and stream and position cannot restore it. Keep its path and
+  body too and send it first; the reloaded client no longer knows the position was
+  in doubt, so treat any reply without the marker as unresolved.
 - **Image.** Rows are buffered until the `batch` event and then applied together. On
   each connection the first batch is the complete image and replaces everything held.
 - **Reset.** A dropped stream, a silent one (`staleMs`) or a preview delta that does

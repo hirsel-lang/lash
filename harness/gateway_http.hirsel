@@ -9,8 +9,7 @@
 // The front accepts its own connections, and each connection's task holds a gateway
 // door. std.http cannot serve this: its handlers and stream producers hold only
 // shareable state and a Clock and Dir (HTTP-10, HTTP-11), and a door is a channel. Each
-// connection carries one request and closes (`Connection: close`); a request body has a
-// Content-Length or none.
+// connection carries one request framed by std.http.RequestReader and closes.
 //
 // Routes: GET /sessions lists ids; POST /sessions creates a session keyed by the body;
 // DELETE /sessions/{id}; POST /sessions/{id}/messages takes a JSON `lash.Submit`;
@@ -156,10 +155,19 @@ fn turned(why: lash.gateway.Refused) -> u16 {
         Unknown => 404u16,
         Denied => 403u16,
         Asleep => 503u16,
-        Full => 503u16,
+        CatalogFull => 409u16,
+        QuotaFull | Full => 503u16,
         Stopping => 503u16,
         _ => 500u16
     }
+}
+
+fn creation_refused(mut w: WriteHalf, f: Front, why: lash.gateway.Refused) -> () waits {
+    let body = match why {
+        CatalogFull => b"{\"error\":\"catalog_full\"}",
+        _ => list.new(),
+    }
+    reply(mut w, f, turned(why), take body)
 }
 
 // Checks a cold ACL before waking a place. If the place is already running,
@@ -291,6 +299,8 @@ fn bind_identity(f: Front, take credential: Bytes) -> Result[Identity, runner.Bi
     Ok(Identity(credential: take credential, caller: take caller))
 }
 
+type PlaceCall[R] = CommittedOk(R) | CommittedError(u16) | Uncommitted(u16)
+
 fn call_place[A: codec, R: codec](
     d: lash.gateway.Door,
     f: Front,
@@ -299,18 +309,28 @@ fn call_place[A: codec, R: codec](
     at: runner.wire_client.Resume,
     e: runner.client.Callee[A, Result[R, lash.Refused]],
     take a: A,
-) -> Result[R, u16] waits {
-    let mut client = option.unwrap(reach(d, f, id, identity, Some(clone(at)), true)?)
+) -> PlaceCall[R] waits {
+    let mut client = match reach(d, f, id, identity, Some(clone(at)), true) {
+        Ok(take opened) => option.unwrap(take opened),
+        Error(code) => return Uncommitted(code),
+    }
     let replied = runner.client.call(mut client, e, take a, int.truncate(f.within_ms))
     runner.client.close(take client)
     match take replied {
-        Ok(runner.client.Replied(answer: Returned(Ok(take r)), ..)) => Ok(take r),
-        Ok(runner.client.Replied(answer: Returned(Error(NotAllowed)), ..)) => Error(403u16),
-        Ok(runner.client.Replied(answer: Returned(Error(_)), ..)) => Error(422u16),
-        Ok(runner.client.Replied(answer: Refused(NotAllowed), ..)) => Error(403u16),
-        Ok(runner.client.Replied(answer: Refused(RequestMismatch), ..)) => Error(409u16),
-        Ok(runner.client.Replied(answer: Refused(HistoryUnavailable), ..)) => Error(409u16),
-        _ => Error(503u16),
+        Ok(runner.client.Replied(answer: Returned(Ok(take r)), ..)) => CommittedOk(take r),
+        Ok(
+            runner.client.Replied(answer: Returned(Error(NotAllowed)), ..),
+        ) => CommittedError(403u16),
+        Ok(runner.client.Replied(answer: Returned(Error(_)), ..)) => CommittedError(422u16),
+        Ok(runner.client.Replied(answer: Failed(_), ..)) => CommittedError(500u16),
+        Ok(runner.client.Replied(answer: Refused(NotAllowed), ..)) => Uncommitted(403u16),
+        Ok(runner.client.Replied(answer: Refused(NoEntry), ..)) => Uncommitted(404u16),
+        Ok(runner.client.Replied(answer: Refused(Malformed(_)), ..)) => Uncommitted(400u16),
+        Ok(runner.client.Replied(answer: Refused(StreamFuture(_)), ..)) => Uncommitted(400u16),
+        Ok(runner.client.Replied(answer: Refused(RequestMismatch), ..)) => Uncommitted(409u16),
+        Ok(runner.client.Replied(answer: Refused(HistoryUnavailable), ..)) => Uncommitted(409u16),
+        Ok(runner.client.Replied(answer: Abandoned, ..)) => Uncommitted(409u16),
+        _ => Uncommitted(503u16),
     }
 }
 
@@ -891,8 +911,8 @@ fn serve_one(
         Ok(take q) => take q,
         Error(code) => return reply(mut write, f, code, list.new())
     }
-    let method = part(req, req.head.method)
-    let path = segments(part(req, req.head.target))
+    let method = head_method(req)
+    let path = segments(head_target(req))
     if list.len(path) == 0u64 || path[0] != "sessions" {
         return reply(mut write, f, 404u16, list.new())
     }
@@ -916,7 +936,7 @@ fn serve_one(
                 clone(identity.caller),
             ) {
                 Ok(n) => json_reply(mut write, f, 201u16, n),
-                Error(why) => reply(mut write, f, turned(why), list.new()),
+                Error(why) => creation_refused(mut write, f, why),
             }
         }
         return reply(mut write, f, 405u16, list.new())
@@ -960,11 +980,12 @@ fn serve_one(
             return reply(mut write, f, 400u16, list.new())
         }
         return match call_place(d, f, id, identity, p, f.submit, take m) {
-            Ok(take placed) => {
+            CommittedOk(take placed) => {
                 lash.gateway.nudge(d, id);
-                json_reply(mut write, f, 202u16, placed)
+                committed_json_reply(mut write, f, 202u16, placed)
             },
-            Error(code) => reply(mut write, f, code, list.new()),
+            CommittedError(code) => committed_reply(mut write, f, code, list.new()),
+            Uncommitted(code) => reply(mut write, f, code, list.new()),
         }
     }
     if path[2] == "decisions" && method == b"POST" {
@@ -976,11 +997,12 @@ fn serve_one(
             return reply(mut write, f, 400u16, list.new())
         }
         return match call_place(d, f, id, identity, p, f.decide, take decision) {
-            Ok(take ruling) => {
+            CommittedOk(take ruling) => {
                 lash.gateway.nudge(d, id);
-                json_reply(mut write, f, 200u16, ruling)
+                committed_json_reply(mut write, f, 200u16, ruling)
             },
-            Error(code) => reply(mut write, f, code, list.new()),
+            CommittedError(code) => committed_reply(mut write, f, code, list.new()),
+            Uncommitted(code) => reply(mut write, f, code, list.new()),
         }
     }
     if path[2] == "tree" && method == b"GET" {
@@ -1006,14 +1028,14 @@ fn serve_one(
         ) {
             Ok(n) => json_reply(mut write, f, 201u16, n),
             Error(Place(Failed(_))) => reply(mut write, f, 422u16, list.new()),
-            Error(why) => reply(mut write, f, turned(why), list.new()),
+            Error(why) => creation_refused(mut write, f, why),
         }
     }
     if path[2] == "releases" {
         return release_route(d, f, id, identity, method, req, mut write)
     }
     if path[2] == "history" && method == b"GET" {
-        let target = part(req, req.head.target)
+        let target = head_target(req)
         let Some(before) = query_uint(target, "before") else {
             return reply(mut write, f, 400u16, list.new())
         }
@@ -1041,7 +1063,7 @@ fn serve_one(
         }
     }
     if path[2] == "events" && method == b"GET" {
-        let tail = match query_uint(part(req, req.head.target), "tail") {
+        let tail = match query_uint(head_target(req), "tail") {
             Some(n) => n,
             None => f.tail_lines
         }

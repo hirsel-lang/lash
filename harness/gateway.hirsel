@@ -17,10 +17,17 @@ const PLACE_SESSIONS: u64 = 4u64
 // How a new session's store starts: an empty session, or a fork's exported prefix.
 pub type Seeding: send = Fresh(String, lash.Narrow) | Adopt(u64, lash.Prefix)
 
-pub type Refused: send = Unknown | Full | Asleep | Denied | Place(platform.local.Refused) | Stopping
+pub type Refused: send =
+    Unknown
+    | CatalogFull
+    | QuotaFull
+    | Full
+    | Asleep
+    | Denied
+    | Place(platform.local.Refused)
+    | Stopping
 
-// `place_bytes` is the budget every live session's place shares, and `idle_ms` the idle
-// time each place stops after (the host's Config, §14.2, §14.4).
+// max_sessions counts retained keys, including cold sessions and forks.
 pub type GatewayConfig[T: cross]: send {
     root: Dir,
     options: store.Opening,
@@ -59,7 +66,9 @@ pub opaque type Doorway: send {
 fn refused(take r: platform.local.Refused) -> Refused {
     match take r {
         Unknown => Unknown,
-        Full => Full,
+        CatalogFull => CatalogFull,
+        QuotaFull => QuotaFull,
+        LocalCapacity => Full,
         Busy => Asleep,
         Denied => Denied,
         Stopping => Stopping,
@@ -136,6 +145,56 @@ pub fn copy_door(d: Door) -> Door {
     Door(host: platform.local.copy_door(d.host), schema: d.schema)
 }
 
+/// Pass these settings to platform.local.host_bytes with the same store opening as gateway.
+pub fn settings(
+    options: store.Opening,
+    max_sessions: u64,
+    idle_ms: u64,
+    place_bytes: u64,
+    units: u64,
+) -> Result[platform.local.Settings, Refused] {
+    if units == 0u64 {
+        return Error(Place(Failed(string.from("gateway.units must be > 0"))))
+    }
+    if max_sessions == 0u64 {
+        return Error(Place(Failed(string.from("gateway.max_sessions must be > 0"))))
+    }
+    if place_bytes == 0u64 {
+        return Error(Place(Failed(string.from("gateway.place_bytes must be > 0"))))
+    }
+    let wire = runner.wire_defaults(65536u64, std.http_origin.native_origin())
+    let front = runner.front_grant_bytes(PLACE_SESSIONS, 0u64, wire.socket.max_frame) ?=> |_| Full
+    let store_need = store.place_need(Directory, options.settings)
+        ?=> |_| Place(Failed(string.from("gateway.options store settings exceed capacity")))
+    let per_unit = place_bytes / units
+    let Some(min_unit) = int.checked_add(store_need, runner.PLACE_KEEP) else {
+        return Error(Full)
+    }
+    if per_unit < min_unit {
+        return Error(Place(Failed(
+            "gateway.place_bytes (\(place_bytes)) / gateway.units (\(units)) = \(per_unit) bytes per unit is below minimum \(min_unit) bytes",
+        )))
+    }
+    // Budget whole Fronts per shard using the same minimum as Place admission.
+    let per_shard = order.min(per_unit / min_unit, 1u64 + (max_sessions - 1u64) / units)
+    let Some(fronts) = int.checked_mul(per_shard, units) else {
+        return Error(Full)
+    }
+    let Some(front_bytes) = int.checked_mul(front, fronts) else {
+        return Error(Full)
+    }
+    Ok(platform.local.Settings(
+        shards: None,
+        backing: Some(DiskBacking),
+        place_bytes: Some(place_bytes),
+        front_bytes: Some(front_bytes),
+        units: Some(units),
+        sessions: Some(PLACE_SESSIONS),
+        journal: Some(Standalone),
+        host: platform.settings(Some(max_sessions), Some(idle_ms)),
+    ))
+}
+
 pub fn gateway[T: cross](
     take way: Doorway,
     take config: GatewayConfig[T],
@@ -155,39 +214,7 @@ pub fn gateway[T: cross](
         telemetry: telemetry,
         seed: take seed,
     ) = take config
-    if units == 0u64 {
-        return Error(Place(Failed(string.from("gateway.units must be > 0"))))
-    }
-    if max_sessions == 0u64 {
-        return Error(Place(Failed(string.from("gateway.max_sessions must be > 0"))))
-    }
-    if place_bytes == 0u64 {
-        return Error(Place(Failed(string.from("gateway.place_bytes must be > 0"))))
-    }
-    let wire = runner.wire_defaults(65536u64, std.http_origin.native_origin())
-    let front = runner.front_grant_bytes(PLACE_SESSIONS, 0u64, wire.socket.max_frame) ?=> |_| Full
-    let store_need = store.place_need(Directory, options.settings)
-        ?=> |_| Place(Failed(string.from("gateway.options store settings exceed capacity")))
-    let per_unit = place_bytes / units
-    let min_unit = int.saturating_add(store_need, runner.PLACE_KEEP)
-    if per_unit < min_unit {
-        return Error(Place(Failed(
-            "gateway.place_bytes (\(place_bytes)) / gateway.units (\(units)) = \(per_unit) bytes per unit is below minimum \(min_unit) bytes",
-        )))
-    }
-    let Some(front_bytes) = int.checked_mul(front, order.max(max_sessions, units)) else {
-        return Error(Full)
-    }
-    let settings = platform.local.Settings(
-        shards: None,
-        backing: Some(DiskBacking),
-        place_bytes: Some(place_bytes),
-        front_bytes: Some(front_bytes),
-        units: Some(units),
-        sessions: Some(PLACE_SESSIONS),
-        journal: Some(Standalone),
-        host: platform.settings(Some(max_sessions), Some(idle_ms)),
-    )
+    let input = settings(options, max_sessions, idle_ms, place_bytes, units)?
     let lconfig = platform.local.Config(
         root: root,
         options: take options,
@@ -200,7 +227,7 @@ pub fn gateway[T: cross](
         telemetry: telemetry,
     )
     let Doorway(way: take w, schema: schema) = take way
-    match platform.local.local(take w, take settings, take lconfig) {
+    match platform.local.local(take w, take input, take lconfig) {
         Ok(take host) => Ok(Gateway(host: take host, schema: schema)),
         Error(take why) => Error(refused(take why))
     }
@@ -276,14 +303,21 @@ pub fn cold_fork_parent(
     Ok(take link)
 }
 
-// Exports a cold session's prefix up to the cut `arg` encodes.
+// Exports a cold session's prefix up to the cut `arg` encodes, when the caller it
+// encodes reads the session in the same snapshot.
 fn export_cold(reader: store.ReadOnly, arg: Bytes) -> Result[Bytes, String] waits {
-    let read_handle = store.read_only_reader(reader, store.VALUE_LIMIT)
-        ?=> |_| string.from("fork read")
-    let c_cut: std.codec.Codec[u64] = std.codec.of()
-    let Ok(upto) = std.codec.decode(c_cut, arg) else {
+    let c_ask: std.codec.Codec[(store.Caller, u64)] = std.codec.of()
+    let Ok((caller, upto)) = std.codec.decode(c_ask, arg) else {
         return Error(string.from("fork cut"))
     }
+    let c_prefix: std.codec.Codec[Option[lash.Prefix]] = std.codec.of()
+    let mut out: Bytes = list.new()
+    if !(lash.cold_reader_allowed(reader, caller) ?=> |_| string.from("reader ACL")) {
+        std.codec.encode(c_prefix, mut out, None) ?=> |_| string.from("fork prefix")
+        return Ok(take out)
+    }
+    let read_handle = store.read_only_reader(reader, store.VALUE_LIMIT)
+        ?=> |_| string.from("fork read")
     let snap = store.read_only_snapshot(reader)
     let mut declaration = store.declare_read_only(reader)
     let Ok(h) = lash.declare_tables(mut declaration) else {
@@ -292,11 +326,7 @@ fn export_cold(reader: store.ReadOnly, arg: Bytes) -> Result[Bytes, String] wait
     let Ok(prefix) = lash.export(read_handle, snap, h, upto) else {
         return Error(string.from("fork cut"))
     }
-    let c_prefix: std.codec.Codec[lash.Prefix] = std.codec.of()
-    let mut out: Bytes = list.new()
-    if let Error(_) = std.codec.encode(c_prefix, mut out, prefix) {
-        return Error(string.from("fork prefix"))
-    }
+    std.codec.encode(c_prefix, mut out, Some(prefix)) ?=> |_| string.from("fork prefix")
     Ok(take out)
 }
 
@@ -309,9 +339,9 @@ pub fn fork(
     key: Bytes,
     take caller: store.Caller,
 ) -> Result[u64, Refused] waits {
-    let c_cut: std.codec.Codec[u64] = std.codec.of()
+    let c_ask: std.codec.Codec[(store.Caller, u64)] = std.codec.of()
     let mut arg: Bytes = list.new()
-    if let Error(_) = std.codec.encode(c_cut, mut arg, cut) {
+    if let Error(_) = std.codec.encode(c_ask, mut arg, (clone(caller), cut)) {
         return Error(Place(Failed(string.from("fork cut"))))
     }
     let raw = mapped(platform.local.read_cold(
@@ -319,9 +349,12 @@ pub fn fork(
         source,
         platform.local.ColdRead(arg: take arg, read: code.describe(export_cold)),
     ))?
-    let c_prefix: std.codec.Codec[lash.Prefix] = std.codec.of()
-    let Ok(prefix) = std.codec.decode(c_prefix, raw) else {
+    let c_prefix: std.codec.Codec[Option[lash.Prefix]] = std.codec.of()
+    let Ok(read) = std.codec.decode(c_prefix, raw) else {
         return Error(Place(Failed(string.from("fork prefix"))))
+    }
+    let Some(prefix) = read else {
+        return Error(Denied)
     }
     create_visible(d, key, Adopt(source, take prefix), take caller)
 }
@@ -466,7 +499,7 @@ pub fn local_caller(
         return Error(Rejected)
     }
     let caller = local_identity(raw)?
-    Ok(Named(runner.BoundCaller(caller: take caller, expires_at_ms: None)))
+    Ok(Named(runner.BoundCaller(origin: None, caller: take caller, expires_at_ms: None)))
 }
 
 // The Caller a loopback credential names, as `local_caller` binds it.

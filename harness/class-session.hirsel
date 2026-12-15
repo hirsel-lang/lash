@@ -224,7 +224,7 @@ pub fn bind_class_session(
         return Ok(Named(take bound))
     }
     let caller = opening_caller(child.identity, child.enrollment) ?=> |_| Rejected
-    Ok(Named(runner.BoundCaller(caller: take caller, expires_at_ms: None)))
+    Ok(Named(runner.BoundCaller(origin: None, caller: take caller, expires_at_ms: None)))
 }
 
 pub fn initialize_class_session(
