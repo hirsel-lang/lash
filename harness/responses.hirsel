@@ -96,6 +96,28 @@ pub fn cancel_response(
 }
 
 // ---- request body ----
+fn member_string(
+    w: std.json.Writer,
+    mut out: String,
+    mut items: std.json.Items,
+    key: String,
+    value: String,
+) {
+    std.json.write_member(w, mut out, mut items, key)
+    std.json.write_string_value(w, mut out, value)
+}
+
+fn member_raw(
+    w: std.json.Writer,
+    mut out: String,
+    mut items: std.json.Items,
+    key: String,
+    raw: String,
+) {
+    std.json.write_member(w, mut out, mut items, key)
+    let _ = std.json.write_raw(w, mut out, raw)
+}
+
 fn create_body(m: Model, req: lash.Request) -> Result[String, String] {
     if m.dialect != OpenAi {
         return Error("background responses need an OpenAI route")
@@ -106,11 +128,18 @@ fn create_body(m: Model, req: lash.Request) -> Result[String, String] {
     if m.max_tokens == 0u64 {
         return Error("a background response needs a positive output limit")
     }
-    checked(req)?
+    check_tools(req.tools)?
+    for e in req.messages {
+        if let Assistant(a) = e {
+            for c in a.calls {
+                check_args(c.args)?
+            }
+        }
+    }
     if !has_input(req.messages) {
         return Error("a background response needs input")
     }
-    let mut out = string.with_capacity(estimated_body_bytes(m, req))
+    let mut out = string.new()
     std.json.write(
         mut out,
         false,
@@ -205,9 +234,10 @@ fn responses_body(
                             input_message(iw, mut input_out, mut inputs, "assistant", a.text)
                         }
                         for c in a.calls {
-                            let Ok(args) = args_text(c.args) else {
-                                continue
+                            let Inline(raw) = view c.args else {
+                                fail("validated arguments must be inline")
                             }
+                            let args = option.unwrap(string.view_utf8(raw))
                             std.json.element(iw, mut input_out, mut inputs)
                             std.json.object(
                                 iw,

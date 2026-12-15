@@ -38,673 +38,484 @@ pub fn bounds() -> Bounds {
 }
 
 // ---- request bodies ----
-fn args_text(p: lash.Payload) -> Result[String, String] {
-    let Inline(b) = view p else {
-        return Error("stored-object arguments cannot be sent yet")
-    }
-    let Ok(take s) = string.from_utf8(clone(b)) else {
-        return Error("tool arguments are not UTF-8")
-    }
-    if let Error(_) = std.json.size(s) {
-        return Error("tool arguments are not JSON")
-    }
-    Ok(take s)
+// The compact JSON request body is encoded in history order, one entry at a
+// time, into owned fragments of about PART_BYTES. Nothing is written to the
+// network until the whole body is valid: finish refuses with the same first
+// error a full check of the request gives, and only then sums the length.
+const PART_BYTES: u64 = 65536u64
+
+pub opaque type Encoder: send {
+    model: Model,
+    stream: bool,
+    warm: bool,
+    cache: bool,
+    parts: List[String],
+    out: String,
+    first: bool,
+    // The content array of the last message is still open.
+    open: bool,
+    // The open message is an Anthropic tool-result turn that the next result joins.
+    results: bool,
+    // The closing brace of the last content block waits for its successor, so
+    // the last block of the body can carry the cache breakpoint.
+    block: bool,
+    // The first tool-argument refusal in history order. Later entries are skipped.
+    refusal: Option[String],
 }
 
-// Every raw JSON fragment the body embeds, checked before writing.
-fn checked(req: lash.Request) -> Result[(), String] {
-    for t in req.tools {
+// A validated request body, ready to send with a fixed length.
+pub opaque type Prepared: send {
+    model: Model,
+    stream: bool,
+    head: String,
+    parts: List[String],
+    len: u64,
+}
+
+pub fn encoder(take m: Model, stream: bool, warm: bool) -> Encoder {
+    let cache = m.dialect == Anthropic && m.cache_control == Ephemeral
+    Encoder(
+        model: take m,
+        stream: stream,
+        warm: warm,
+        cache: cache,
+        parts: list.new(),
+        out: string.new(),
+        first: true,
+        open: false,
+        results: false,
+        block: false,
+        refusal: None,
+    )
+}
+
+// Appends one history entry. System and Note entries send nothing; between
+// Anthropic tool results they end the turn the results share.
+pub fn push(mut enc: Encoder, e: lash.Entry) {
+    if let Some(_) = enc.refusal {
+        return ()
+    }
+    let pushed = match enc.model.dialect {
+        Anthropic => anthropic_push(mut enc, e),
+        OpenAi => openai_push(mut enc, e),
+    }
+    if let Error(take why) = take pushed {
+        enc.refusal = Some(take why)
+    }
+}
+
+fn check_tools(tools: List[lash.ToolDef]) -> Result[(), String] {
+    for t in tools {
         if let Error(_) = std.json.size(t.input) {
             return Error("the input schema is not JSON for tool \(t.name)")
-        }
-    }
-    for e in req.messages {
-        if let Assistant(a) = e {
-            for c in a.calls {
-                let _ = args_text(c.args)?
-            }
         }
     }
     Ok(())
 }
 
-fn estimated_body_bytes(m: Model, req: lash.Request) -> u64 {
-    let cache = m.cache_control == Ephemeral
-    let openai = m.dialect == OpenAi
-    let mut total = 256u64 + string.byte_len(m.name)
-    if list.len(req.system) > 0u64 {
-        total += 64u64
-        for s in req.system {
-            let n = string.byte_len(s)
-            total += 16u64 + n + n / 16u64
-        }
+// Refusals keep the order of a full check: an invalid tool schema, then the
+// first invalid tool arguments in history order, then keep-warm settings.
+pub fn finish(
+    take encoder: Encoder,
+    system: List[String],
+    tools: List[lash.ToolDef],
+) -> Result[Prepared, String] {
+    check_tools(tools)?
+    let mut enc = take encoder
+    if let Some(take why) = replace(mut enc.refusal, None) {
+        return Error(take why)
     }
-    for t in req.tools {
-        total += 128u64
-            + string.byte_len(t.name)
-            + string.byte_len(t.about)
-            + string.byte_len(t.input)
+    if enc.warm && (enc.stream || enc.model.cache_control != Ephemeral) {
+        return Error("keep-warm requires nonstreaming ephemeral cache control")
     }
-    let user_overhead = if cache && !openai {
-        112u64
+    if enc.block {
+        push_cache_mark(mut enc.out)
+    }
+    end_message(mut enc)
+    string.push(mut enc.out, "]}")
+    let mut head = string.new()
+    match enc.model.dialect {
+        Anthropic => anthropic_head(mut head, enc.model, enc.warm, enc.stream, system, tools),
+        OpenAi => openai_head(mut head, enc.model, enc.warm, enc.stream, system, tools, !enc.first),
+    }
+    let tail = replace(mut enc.out, string.new())
+    if list.is_empty(enc.parts) && string.byte_len(tail) <= PART_BYTES {
+        string.push(mut head, tail)
     } else {
-        64u64
+        list.push(mut enc.parts, take tail)
     }
-    for e in req.messages {
-        match e {
-            User(text) | Inform(text) => {
-                let n = string.byte_len(text)
-                total += user_overhead + n + n / 16u64
-            },
-            Assistant(a) => {
-                let tn = string.byte_len(a.text)
-                total += 80u64 + tn + tn / 16u64
-                for c in a.calls {
-                    let args_len = match c.args {
-                        Inline(b) => list.len(b),
-                        Blob(_) => 0u64,
-                    }
-                    let extra = if openai {
-                        args_len / 4u64
-                    } else {
-                        0u64
-                    }
-                    total += 96u64
-                        + string.byte_len(c.id)
-                        + string.byte_len(c.name)
-                        + args_len
-                        + extra
-                }
-            },
-            ToolResult(id, _, shown) => {
-                let n = string.byte_len(shown.text)
-                total += 128u64 + string.byte_len(id) + n + n / 16u64
-            },
-            _ => (),
+    let mut len = string.byte_len(head)
+    for part in enc.parts {
+        let Some(sum) = int.checked_add(len, string.byte_len(part)) else {
+            return Error("the request body is too large")
         }
+        len = sum
     }
-    total
+    let Encoder(
+        model: take model,
+        stream: stream,
+        warm: _,
+        cache: _,
+        parts: take parts,
+        out: _,
+        first: _,
+        open: _,
+        results: _,
+        block: _,
+        refusal: _,
+    ) = take enc
+    Ok(Prepared(model: take model, stream: stream, head: take head, parts: take parts, len: len))
+}
+
+pub fn prepare(m: Model, req: lash.Request) -> Result[Prepared, String] {
+    let mut enc = encoder(clone(m), req.stream, req.warm)
+    for e in req.messages {
+        push(mut enc, e)
+    }
+    finish(take enc, req.system, req.tools)
 }
 
 // The JSON request body for a model. A resend of the same request is the
 // same bytes.
 pub fn body(m: Model, req: lash.Request) -> Result[String, String] {
-    checked(req)?
-    if req.warm && (req.stream || m.cache_control != Ephemeral) {
-        return Error("keep-warm requires nonstreaming ephemeral cache control")
+    let ready = prepare(m, req)?
+    let mut out = string.with_capacity(ready.len)
+    string.push(mut out, ready.head)
+    for part in ready.parts {
+        string.push(mut out, part)
     }
-    let mut out = string.with_capacity(estimated_body_bytes(m, req))
-    std.json.write(
-        mut out,
-        false,
-        fn(doc, mut document_out) {
-            std.json.object(
-                doc,
-                mut document_out,
-                0u64,
-                fn(w, mut object_out, mut items) {
-                    match m.dialect {
-                        Anthropic => anthropic_body(w, mut object_out, mut items, m, req),
-                        OpenAi => openai_body(w, mut object_out, mut items, m, req),
-                    }
-                },
-            )
-        },
-    )
     Ok(take out)
 }
 
-fn member_string(
-    w: std.json.Writer,
-    mut out: String,
-    mut items: std.json.Items,
-    key: String,
-    value: String,
-) {
-    std.json.write_member(w, mut out, mut items, key)
-    std.json.write_string_value(w, mut out, value)
+fn same_model(a: Model, b: Model) -> bool {
+    a.dialect == b.dialect
+        && a.name == b.name
+        && a.max_tokens == b.max_tokens
+        && a.cache_control == b.cache_control
 }
 
-fn member_raw(
-    w: std.json.Writer,
-    mut out: String,
-    mut items: std.json.Items,
-    key: String,
-    raw: String,
-) {
-    std.json.write_member(w, mut out, mut items, key)
-    let _ = std.json.write_raw(w, mut out, raw)
-}
-
-fn cache_breakpoint(w: std.json.Writer, mut out: String, mut items: std.json.Items) {
-    std.json.write_member(w, mut out, mut items, "cache_control")
-    std.json.object(
-        w,
-        mut out,
-        items.depth,
-        fn(cw, mut content_out, mut c) {
-            member_string(cw, mut content_out, mut c, "type", "ephemeral")
-        },
-    )
-}
-
-fn text_block(
-    w: std.json.Writer,
-    mut out: String,
-    mut blocks: std.json.Items,
-    text: String,
-    cache: bool,
-) {
-    std.json.element(w, mut out, mut blocks)
-    std.json.object(
-        w,
-        mut out,
-        blocks.depth,
-        fn(bw, mut block_out, mut b) {
-            member_string(bw, mut block_out, mut b, "type", "text")
-            member_string(bw, mut block_out, mut b, "text", text)
-            if cache {
-                cache_breakpoint(bw, mut block_out, mut b)
-            }
-        },
-    )
-}
-
-fn last_message(messages: List[lash.Entry]) -> Option[u64] {
-    let mut end = list.len(messages)
-    while end > 0u64 {
-        end -= 1u64
-        match messages[end] {
-            System(_) => (),
-            Note(_, _) => (),
-            _ => return Some(end),
-        }
-    }
-    None
-}
-
-fn anthropic_body(
-    w: std.json.Writer,
-    mut out: String,
-    mut items: std.json.Items,
-    m: Model,
-    req: lash.Request,
-) {
-    member_string(w, mut out, mut items, "model", m.name)
-    std.json.write_member(w, mut out, mut items, "max_tokens")
-    let _ = std.json.write_u64(
-        w,
-        mut out,
-        if req.warm {
-            1u64
-        } else {
-            m.max_tokens
-        },
-    )
-    std.json.write_member(w, mut out, mut items, "stream")
-    std.json.write_bool(w, mut out, req.stream)
-    let cache = m.cache_control == Ephemeral
-    if list.len(req.system) > 0u64 {
-        let mut prompt = string.new()
-        string.join(mut prompt, req.system, "\n\n")
-        if cache {
-            std.json.write_member(w, mut out, mut items, "system")
-            std.json.array(
-                w,
-                mut out,
-                items.depth,
-                fn(sw, mut system_out, mut blocks) {
-                    text_block(sw, mut system_out, mut blocks, prompt, true)
-                },
-            )
-        } else {
-            member_string(w, mut out, mut items, "system", prompt)
-        }
-    }
-    let count = list.len(req.tools)
-    if count > 0u64 {
-        std.json.write_member(w, mut out, mut items, "tools")
-        std.json.array(
-            w,
-            mut out,
-            items.depth,
-            fn(tw, mut tools_out, mut tools) {
-                for j in 0u64 .. count {
-                    let t = view req.tools[j]
-                    std.json.element(tw, mut tools_out, mut tools)
-                    std.json.object(
-                        tw,
-                        mut tools_out,
-                        tools.depth,
-                        fn(ow, mut object_out, mut o) {
-                            member_string(ow, mut object_out, mut o, "name", t.name)
-                            member_string(ow, mut object_out, mut o, "description", t.about)
-                            member_raw(ow, mut object_out, mut o, "input_schema", t.input)
-                            if cache && j + 1u64 == count {
-                                cache_breakpoint(ow, mut object_out, mut o)
-                            }
-                        },
-                    )
-                }
-            },
-        )
-    }
-    let last = if cache {
-        last_message(req.messages)
+fn push_bool(mut out: String, b: bool) {
+    if b {
+        string.push(mut out, "true")
     } else {
-        None
+        string.push(mut out, "false")
     }
-    std.json.write_member(w, mut out, mut items, "messages")
-    std.json.array(
-        w,
-        mut out,
-        items.depth,
-        fn(mw, mut messages_out, mut msgs) {
-            let n = list.len(req.messages)
-            let mut i = 0u64
-            while i < n {
-                match req.messages[i] {
-                    ToolResult(_, _, _) => {
-                        // Every result for one assistant turn goes in one user message.
-                        std.json.element(mw, mut messages_out, mut msgs)
-                        std.json.object(
-                            mw,
-                            mut messages_out,
-                            msgs.depth,
-                            fn(ow, mut object_out, mut o) {
-                                member_string(ow, mut object_out, mut o, "role", "user")
-                                std.json.write_member(ow, mut object_out, mut o, "content")
-                                std.json.array(
-                                    ow,
-                                    mut object_out,
-                                    o.depth,
-                                    fn(cw, mut content_out, mut cs) {
-                                        while i < n {
-                                            let ToolResult(
-                                                id,
-                                                _,
-                                                shown,
-                                            ) = view req.messages[i] else {
-                                                break
-                                            }
-                                            let text = view shown.text
-                                            let is_error = shown.error
-                                            std.json.element(cw, mut content_out, mut cs)
-                                            std.json.object(
-                                                cw,
-                                                mut content_out,
-                                                cs.depth,
-                                                fn(rw, mut result_out, mut r) {
-                                                    member_string(
-                                                        rw,
-                                                        mut result_out,
-                                                        mut r,
-                                                        "type",
-                                                        "tool_result",
-                                                    )
-                                                    member_string(
-                                                        rw,
-                                                        mut result_out,
-                                                        mut r,
-                                                        "tool_use_id",
-                                                        id,
-                                                    )
-                                                    member_string(
-                                                        rw,
-                                                        mut result_out,
-                                                        mut r,
-                                                        "content",
-                                                        text,
-                                                    )
-                                                    std.json.write_member(
-                                                        rw,
-                                                        mut result_out,
-                                                        mut r,
-                                                        "is_error",
-                                                    )
-                                                    std.json.write_bool(
-                                                        rw,
-                                                        mut result_out,
-                                                        is_error,
-                                                    )
-                                                    if last == Some(i) {
-                                                        cache_breakpoint(rw, mut result_out, mut r)
-                                                    }
-                                                },
-                                            )
-                                            i += 1u64
-                                        }
-                                    },
-                                )
-                            },
-                        )
-                        continue
-                    },
-                    Assistant(a) => {
-                        std.json.element(mw, mut messages_out, mut msgs)
-                        std.json.object(
-                            mw,
-                            mut messages_out,
-                            msgs.depth,
-                            fn(ow, mut object_out, mut o) {
-                                member_string(ow, mut object_out, mut o, "role", "assistant")
-                                std.json.write_member(ow, mut object_out, mut o, "content")
-                                std.json.array(
-                                    ow,
-                                    mut object_out,
-                                    o.depth,
-                                    fn(cw, mut content_out, mut cs) {
-                                        let calls = list.len(a.calls)
-                                        if string.byte_len(a.text) > 0u64 || calls == 0u64 {
-                                            text_block(
-                                                cw,
-                                                mut content_out,
-                                                mut cs,
-                                                a.text,
-                                                last == Some(i) && calls == 0u64,
-                                            )
-                                        }
-                                        for j in 0u64 .. calls {
-                                            let c = view a.calls[j]
-                                            let Ok(args) = args_text(c.args) else {
-                                                continue
-                                            }
-                                            std.json.element(cw, mut content_out, mut cs)
-                                            std.json.object(
-                                                cw,
-                                                mut content_out,
-                                                cs.depth,
-                                                fn(bw, mut block_out, mut b) {
-                                                    member_string(
-                                                        bw,
-                                                        mut block_out,
-                                                        mut b,
-                                                        "type",
-                                                        "tool_use",
-                                                    )
-                                                    member_string(
-                                                        bw,
-                                                        mut block_out,
-                                                        mut b,
-                                                        "id",
-                                                        c.id,
-                                                    )
-                                                    member_string(
-                                                        bw,
-                                                        mut block_out,
-                                                        mut b,
-                                                        "name",
-                                                        c.name,
-                                                    )
-                                                    member_raw(
-                                                        bw,
-                                                        mut block_out,
-                                                        mut b,
-                                                        "input",
-                                                        args,
-                                                    )
-                                                    if last == Some(i) && j + 1u64 == calls {
-                                                        cache_breakpoint(bw, mut block_out, mut b)
-                                                    }
-                                                },
-                                            )
-                                        }
-                                    },
-                                )
-                            },
-                        )
-                    },
-                    User(
-                        text,
-                    ) => user_message(mw, mut messages_out, mut msgs, text, cache, last == Some(i)),
-                    Inform(
-                        text,
-                    ) => user_message(mw, mut messages_out, mut msgs, text, cache, last == Some(i)),
-                    _ => (),
-                }
-                i += 1u64
-            }
-        },
-    )
 }
 
-fn user_message(
-    w: std.json.Writer,
-    mut out: String,
-    mut msgs: std.json.Items,
-    text: String,
-    array_content: bool,
-    cache: bool,
-) {
-    if !array_content {
-        role_message(w, mut out, mut msgs, "user", text);
-        return ()
-    }
-    std.json.element(w, mut out, mut msgs)
-    std.json.object(
-        w,
-        mut out,
-        msgs.depth,
-        fn(ow, mut object_out, mut o) {
-            member_string(ow, mut object_out, mut o, "role", "user")
-            std.json.write_member(ow, mut object_out, mut o, "content")
-            std.json.array(
-                ow,
-                mut object_out,
-                o.depth,
-                fn(cw, mut content_out, mut blocks) {
-                    text_block(cw, mut content_out, mut blocks, text, cache)
-                },
-            )
-        },
-    )
+fn push_cache_mark(mut out: String) {
+    string.push(mut out, ",\"cache_control\":{\"type\":\"ephemeral\"}")
 }
 
-fn openai_body(
-    w: std.json.Writer,
-    mut out: String,
-    mut items: std.json.Items,
-    m: Model,
-    req: lash.Request,
-) {
-    member_string(w, mut out, mut items, "model", m.name)
-    std.json.write_member(w, mut out, mut items, "max_completion_tokens")
-    let _ = std.json.write_u64(
-        w,
-        mut out,
-        if req.warm {
-            1u64
+// Tool arguments are sent raw (Anthropic) or as a JSON string (OpenAI), and
+// only when they are inline UTF-8 JSON.
+fn check_args(p: lash.Payload) -> Result[(), String] {
+    let Inline(b) = view p else {
+        return Error("stored-object arguments cannot be sent yet")
+    }
+    let Some(s) = string.view_utf8(b) else {
+        return Error("tool arguments are not UTF-8")
+    }
+    if let Error(_) = std.json.size(s) {
+        return Error("tool arguments are not JSON")
+    }
+    Ok(())
+}
+
+fn push_args(mut out: String, p: lash.Payload, quoted: bool) -> Result[(), String] {
+    check_args(p)?
+    let Inline(b) = view p else {
+        fail("validated arguments must be inline")
+    }
+    let Some(s) = string.view_utf8(b) else {
+        fail("validated arguments must be UTF-8")
+    }
+    if quoted {
+        std.json.push_quoted(mut out, s)
+    } else {
+        string.push(mut out, s)
+    }
+    Ok(())
+}
+
+fn role_message(mut out: String, role: String, text: String) {
+    string.push(mut out, "{\"role\":\"")
+    string.push(mut out, role)
+    string.push(mut out, "\",\"content\":")
+    std.json.push_quoted(mut out, text)
+    string.push_char(mut out, '}')
+}
+
+fn flush(mut enc: Encoder) {
+    if string.byte_len(enc.out) >= PART_BYTES {
+        let part = replace(mut enc.out, string.new())
+        list.push(mut enc.parts, take part)
+    }
+}
+
+fn end_block(mut enc: Encoder) {
+    if enc.block {
+        string.push_char(mut enc.out, '}')
+        enc.block = false
+    }
+}
+
+fn seal_block(mut enc: Encoder) {
+    if enc.cache {
+        enc.block = true
+    } else {
+        string.push_char(mut enc.out, '}')
+    }
+}
+
+fn next_block(mut enc: Encoder) {
+    end_block(mut enc)
+    string.push_char(mut enc.out, ',')
+}
+
+fn end_message(mut enc: Encoder) {
+    end_block(mut enc)
+    if enc.open {
+        string.push(mut enc.out, "]}")
+        enc.open = false
+    }
+    enc.results = false
+}
+
+fn begin_message(mut enc: Encoder) {
+    end_message(mut enc)
+    flush(mut enc)
+    if enc.first {
+        enc.first = false
+    } else {
+        string.push_char(mut enc.out, ',')
+    }
+}
+
+fn open_content(mut enc: Encoder, role: String) {
+    begin_message(mut enc)
+    string.push(mut enc.out, "{\"role\":\"")
+    string.push(mut enc.out, role)
+    string.push(mut enc.out, "\",\"content\":[")
+    enc.open = true
+}
+
+fn text_block(mut enc: Encoder, text: String) {
+    string.push(mut enc.out, "{\"type\":\"text\",\"text\":")
+    std.json.push_quoted(mut enc.out, text)
+    seal_block(mut enc)
+}
+
+fn anthropic_push(mut enc: Encoder, e: lash.Entry) -> Result[(), String] {
+    match e {
+        User(text) | Inform(text) => if enc.cache {
+            open_content(mut enc, "user")
+            text_block(mut enc, text)
         } else {
-            m.max_tokens
+            begin_message(mut enc)
+            role_message(mut enc.out, "user", text)
         },
-    )
-    std.json.write_member(w, mut out, mut items, "stream")
-    std.json.write_bool(w, mut out, req.stream)
-    if req.stream {
-        std.json.write_member(w, mut out, mut items, "stream_options")
-        std.json.object(
-            w,
-            mut out,
-            items.depth,
-            fn(ow, mut object_out, mut o) {
-                std.json.write_member(ow, mut object_out, mut o, "include_usage")
-                std.json.write_bool(ow, mut object_out, true)
-            },
-        )
-    }
-    if list.len(req.tools) > 0u64 {
-        std.json.write_member(w, mut out, mut items, "tools")
-        std.json.array(
-            w,
-            mut out,
-            items.depth,
-            fn(tw, mut tools_out, mut tools) {
-                for t in req.tools {
-                    std.json.element(tw, mut tools_out, mut tools)
-                    std.json.object(
-                        tw,
-                        mut tools_out,
-                        tools.depth,
-                        fn(ow, mut object_out, mut o) {
-                            member_string(ow, mut object_out, mut o, "type", "function")
-                            std.json.write_member(ow, mut object_out, mut o, "function")
-                            std.json.object(
-                                ow,
-                                mut object_out,
-                                o.depth,
-                                fn(fw, mut function_out, mut f) {
-                                    member_string(fw, mut function_out, mut f, "name", t.name)
-                                    member_string(
-                                        fw,
-                                        mut function_out,
-                                        mut f,
-                                        "description",
-                                        t.about,
-                                    )
-                                    member_raw(fw, mut function_out, mut f, "parameters", t.input)
-                                },
-                            )
-                        },
-                    )
-                }
-            },
-        )
-    }
-    std.json.write_member(w, mut out, mut items, "messages")
-    std.json.array(
-        w,
-        mut out,
-        items.depth,
-        fn(mw, mut messages_out, mut msgs) {
-            if list.len(req.system) > 0u64 {
-                let mut prompt = string.new()
-                string.join(mut prompt, req.system, "\n\n")
-                role_message(mw, mut messages_out, mut msgs, "system", take prompt)
+        Assistant(a) => {
+            open_content(mut enc, "assistant")
+            let mut first = true
+            if string.byte_len(a.text) > 0u64 || list.is_empty(a.calls) {
+                text_block(mut enc, a.text)
+                first = false
             }
-            for e in req.messages {
-                match e {
-                    User(text) => role_message(mw, mut messages_out, mut msgs, "user", text),
-                    Inform(text) => role_message(mw, mut messages_out, mut msgs, "user", text),
-                    Assistant(a) => {
-                        std.json.element(mw, mut messages_out, mut msgs)
-                        std.json.object(
-                            mw,
-                            mut messages_out,
-                            msgs.depth,
-                            fn(ow, mut object_out, mut o) {
-                                member_string(ow, mut object_out, mut o, "role", "assistant")
-                                std.json.write_member(ow, mut object_out, mut o, "content")
-                                if string.byte_len(a.text) > 0u64 {
-                                    std.json.write_string_value(ow, mut object_out, a.text)
-                                } else {
-                                    std.json.write_null(ow, mut object_out)
-                                }
-                                if list.len(a.calls) > 0u64 {
-                                    std.json.write_member(ow, mut object_out, mut o, "tool_calls")
-                                    std.json.array(
-                                        ow,
-                                        mut object_out,
-                                        o.depth,
-                                        fn(cw, mut content_out, mut cs) {
-                                            for c in a.calls {
-                                                let Ok(args) = args_text(c.args) else {
-                                                    continue
-                                                }
-                                                std.json.element(cw, mut content_out, mut cs)
-                                                std.json.object(
-                                                    cw,
-                                                    mut content_out,
-                                                    cs.depth,
-                                                    fn(bw, mut block_out, mut b) {
-                                                        member_string(
-                                                            bw,
-                                                            mut block_out,
-                                                            mut b,
-                                                            "id",
-                                                            c.id,
-                                                        )
-                                                        member_string(
-                                                            bw,
-                                                            mut block_out,
-                                                            mut b,
-                                                            "type",
-                                                            "function",
-                                                        )
-                                                        std.json.write_member(
-                                                            bw,
-                                                            mut block_out,
-                                                            mut b,
-                                                            "function",
-                                                        )
-                                                        std.json.object(
-                                                            bw,
-                                                            mut block_out,
-                                                            b.depth,
-                                                            fn(fw, mut function_out, mut f) {
-                                                                member_string(
-                                                                    fw,
-                                                                    mut function_out,
-                                                                    mut f,
-                                                                    "name",
-                                                                    c.name,
-                                                                )
-                                                                // OpenAI sends arguments as a JSON string.
-                                                                member_string(
-                                                                    fw,
-                                                                    mut function_out,
-                                                                    mut f,
-                                                                    "arguments",
-                                                                    args,
-                                                                )
-                                                            },
-                                                        )
-                                                    },
-                                                )
-                                            }
-                                        },
-                                    )
-                                }
-                            },
-                        )
-                    },
-                    ToolResult(id, _, shown) => {
-                        let text = view shown.text
-                        std.json.element(mw, mut messages_out, mut msgs)
-                        std.json.object(
-                            mw,
-                            mut messages_out,
-                            msgs.depth,
-                            fn(ow, mut object_out, mut o) {
-                                member_string(ow, mut object_out, mut o, "role", "tool")
-                                member_string(ow, mut object_out, mut o, "tool_call_id", id)
-                                member_string(ow, mut object_out, mut o, "content", text)
-                            },
-                        )
-                    },
-                    _ => (),
+            for c in a.calls {
+                if first {
+                    first = false
+                } else {
+                    next_block(mut enc)
                 }
+                string.push(mut enc.out, "{\"type\":\"tool_use\",\"id\":")
+                std.json.push_quoted(mut enc.out, c.id)
+                string.push(mut enc.out, ",\"name\":")
+                std.json.push_quoted(mut enc.out, c.name)
+                string.push(mut enc.out, ",\"input\":")
+                push_args(mut enc.out, c.args, false)?
+                seal_block(mut enc)
             }
         },
-    )
+        ToolResult(id, _, shown) => {
+            // Every result for one assistant turn goes in one user message.
+            if enc.results {
+                next_block(mut enc)
+                flush(mut enc)
+            } else {
+                open_content(mut enc, "user")
+                enc.results = true
+            }
+            string.push(mut enc.out, "{\"type\":\"tool_result\",\"tool_use_id\":")
+            std.json.push_quoted(mut enc.out, id)
+            string.push(mut enc.out, ",\"content\":")
+            std.json.push_quoted(mut enc.out, shown.text)
+            string.push(mut enc.out, ",\"is_error\":")
+            push_bool(mut enc.out, shown.error)
+            seal_block(mut enc)
+        },
+        System(_) | Note(_, _) => {
+            enc.results = false
+        },
+    }
+    Ok(())
 }
 
-fn role_message(
-    w: std.json.Writer,
-    mut out: String,
-    mut msgs: std.json.Items,
-    role: String,
-    text: String,
-) {
-    std.json.element(w, mut out, mut msgs)
-    std.json.object(
-        w,
-        mut out,
-        msgs.depth,
-        fn(ow, mut object_out, mut o) {
-            member_string(ow, mut object_out, mut o, "role", role)
-            member_string(ow, mut object_out, mut o, "content", text)
+fn openai_push(mut enc: Encoder, e: lash.Entry) -> Result[(), String] {
+    match e {
+        User(text) | Inform(text) => {
+            begin_message(mut enc)
+            role_message(mut enc.out, "user", text)
         },
-    )
+        Assistant(a) => {
+            begin_message(mut enc)
+            string.push(mut enc.out, "{\"role\":\"assistant\",\"content\":")
+            if string.byte_len(a.text) > 0u64 {
+                std.json.push_quoted(mut enc.out, a.text)
+            } else {
+                string.push(mut enc.out, "null")
+            }
+            if !list.is_empty(a.calls) {
+                string.push(mut enc.out, ",\"tool_calls\":[")
+                let mut first = true
+                for c in a.calls {
+                    if first {
+                        first = false
+                    } else {
+                        string.push_char(mut enc.out, ',')
+                    }
+                    string.push(mut enc.out, "{\"id\":")
+                    std.json.push_quoted(mut enc.out, c.id)
+                    string.push(mut enc.out, ",\"type\":\"function\",\"function\":{\"name\":")
+                    std.json.push_quoted(mut enc.out, c.name)
+                    // OpenAI sends arguments as a JSON string.
+                    string.push(mut enc.out, ",\"arguments\":")
+                    push_args(mut enc.out, c.args, true)?
+                    string.push(mut enc.out, "}}")
+                }
+                string.push_char(mut enc.out, ']')
+            }
+            string.push_char(mut enc.out, '}')
+        },
+        ToolResult(id, _, shown) => {
+            begin_message(mut enc)
+            string.push(mut enc.out, "{\"role\":\"tool\",\"tool_call_id\":")
+            std.json.push_quoted(mut enc.out, id)
+            string.push(mut enc.out, ",\"content\":")
+            std.json.push_quoted(mut enc.out, shown.text)
+            string.push_char(mut enc.out, '}')
+        },
+        System(_) | Note(_, _) => (),
+    }
+    Ok(())
+}
+
+fn max_tokens(m: Model, warm: bool) -> u64 {
+    if warm {
+        1u64
+    } else {
+        m.max_tokens
+    }
+}
+
+fn joined(system: List[String]) -> String {
+    let mut prompt = string.new()
+    string.join(mut prompt, system, "\n\n")
+    take prompt
+}
+
+// Every member before the messages, which the history scan has already encoded.
+fn anthropic_head(
+    mut out: String,
+    m: Model,
+    warm: bool,
+    stream: bool,
+    system: List[String],
+    tools: List[lash.ToolDef],
+) {
+    let cache = m.cache_control == Ephemeral
+    string.push(mut out, "{\"model\":")
+    std.json.push_quoted(mut out, m.name)
+    let limit = max_tokens(m, warm)
+    string.push(mut out, ",\"max_tokens\":\(limit),\"stream\":")
+    push_bool(mut out, stream)
+    if !list.is_empty(system) {
+        if cache {
+            string.push(mut out, ",\"system\":[{\"type\":\"text\",\"text\":")
+            std.json.push_quoted(mut out, joined(system))
+            push_cache_mark(mut out)
+            string.push(mut out, "}]")
+        } else {
+            string.push(mut out, ",\"system\":")
+            std.json.push_quoted(mut out, joined(system))
+        }
+    }
+    let count = list.len(tools)
+    if count > 0u64 {
+        string.push(mut out, ",\"tools\":[")
+        for j in 0u64 .. count {
+            let t = view tools[j]
+            if j > 0u64 {
+                string.push_char(mut out, ',')
+            }
+            string.push(mut out, "{\"name\":")
+            std.json.push_quoted(mut out, t.name)
+            string.push(mut out, ",\"description\":")
+            std.json.push_quoted(mut out, t.about)
+            string.push(mut out, ",\"input_schema\":")
+            string.push(mut out, t.input)
+            if cache && j + 1u64 == count {
+                push_cache_mark(mut out)
+            }
+            string.push_char(mut out, '}')
+        }
+        string.push_char(mut out, ']')
+    }
+    string.push(mut out, ",\"messages\":[")
+}
+
+fn openai_head(
+    mut out: String,
+    m: Model,
+    warm: bool,
+    stream: bool,
+    system: List[String],
+    tools: List[lash.ToolDef],
+    messages: bool,
+) {
+    string.push(mut out, "{\"model\":")
+    std.json.push_quoted(mut out, m.name)
+    let limit = max_tokens(m, warm)
+    string.push(mut out, ",\"max_completion_tokens\":\(limit),\"stream\":")
+    push_bool(mut out, stream)
+    if stream {
+        string.push(mut out, ",\"stream_options\":{\"include_usage\":true}")
+    }
+    let mut first = true
+    for t in tools {
+        if first {
+            string.push(mut out, ",\"tools\":[")
+            first = false
+        } else {
+            string.push_char(mut out, ',')
+        }
+        string.push(mut out, "{\"type\":\"function\",\"function\":{\"name\":")
+        std.json.push_quoted(mut out, t.name)
+        string.push(mut out, ",\"description\":")
+        std.json.push_quoted(mut out, t.about)
+        string.push(mut out, ",\"parameters\":")
+        string.push(mut out, t.input)
+        string.push(mut out, "}}")
+    }
+    if !first {
+        string.push_char(mut out, ']')
+    }
+    string.push(mut out, ",\"messages\":[")
+    if !list.is_empty(system) {
+        role_message(mut out, "system", joined(system))
+        if messages {
+            string.push_char(mut out, ',')
+        }
+    }
 }
 
 // ---- streamed answers ----
@@ -1156,16 +967,33 @@ pub fn ask_with_preview(
     take req: lash.Request,
     mut sink: Option[preview.Source],
 ) -> Result[lash.Answer, lash.ModelFault] waits {
-    let text = match body(p.model, req) {
-        Ok(take text) => take text,
+    let ready = match prepare(p.model, req) {
+        Ok(take ready) => take ready,
         Error(take why) => return Error(Rejected(take why))
     }
+    let _ = take req
+    send(n, clock, p, take ready, mut sink)
+}
+
+// Sends a prepared body. The body is released once its bytes are written,
+// before the response is awaited.
+pub fn send(
+    n: Net,
+    clock: Clock,
+    p: Provider,
+    take body: Prepared,
+    mut sink: Option[preview.Source],
+) -> Result[lash.Answer, lash.ModelFault] waits {
+    if !same_model(p.model, body.model) {
+        return Error(Rejected("the request body was prepared for another model"))
+    }
+    let streaming = body.stream
     let deadline = std.clock.deadline_after_ms(host.mono_ns(clock), p.deadline_ms)
-    let mut response = open_response(n, clock, p, text, req.stream, deadline, None)?
+    let mut response = open_response(n, clock, p, take body, deadline, None)?
     if response.status != 200u16 {
         return Error(http_fault(mut response.connection, response.status, response.delay))
     }
-    if !req.stream {
+    if !streaming {
         let raw = read_body(mut response.connection, p.bounds.body_bytes)?
         return complete(p.model.dialect, p.bounds, response.delay, take raw)
     }
@@ -1221,8 +1049,7 @@ fn open_response(
     n: Net,
     clock: Clock,
     p: Provider,
-    text: String,
-    streaming: bool,
+    take body: Prepared,
     deadline: u64,
     history: Option[Sender[HistoryMessage]],
 ) -> Result[Response, lash.ModelFault] waits {
@@ -1230,15 +1057,21 @@ fn open_response(
     let request = std.http_client.Request(
         method: "POST",
         target: path(p),
-        headers: headers(p, streaming),
-        body: Fixed(string.byte_len(text)),
+        headers: headers(p, body.stream),
+        body: Fixed(body.len),
     )
     if let Error(_) = std.http_client.start(mut c, request, deadline) {
         return Error(send_failure(c, "could not start the request"))
     }
-    if let Error(_) = std.http_client.write(mut c, string.as_bytes(text)) {
+    if let Error(_) = std.http_client.write(mut c, string.as_bytes(body.head)) {
         return Error(send_failure(c, "could not send the request"))
     }
+    for part in body.parts {
+        if let Error(_) = std.http_client.write(mut c, string.as_bytes(part)) {
+            return Error(send_failure(c, "could not send the request"))
+        }
+    }
+    let _ = take body
     if let Some(to) = history {
         let _ = channel.send(to, Sent)
     }

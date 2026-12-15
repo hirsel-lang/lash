@@ -650,8 +650,10 @@ fn run_trial(
         ) => return Error("fixture refused: \(refusal(why))"),
         _ => return Error("fixture load did not answer"),
     }
-    if record.fixture.digest != "" && (record.fixture.digest != hex(loaded.digest)
-        || record.fixture.version != loaded.version) {
+    if record.fixture.digest != ""
+        && (
+            record.fixture.digest != hex(loaded.digest) || record.fixture.version != loaded.version
+        ) {
         return Error("fixture commit changed")
     }
     record.fixture.digest = hex(loaded.digest)
@@ -751,7 +753,8 @@ fn run_trial(
             close_arms(take arms)
             return Error("arm \(i): bound profile or digest differs from the request")
         }
-        if record.arms[i].submitted_ms == 0u64 && !same_fixture(read.notes, job.request.fixture.notes) {
+        if record.arms[i].submitted_ms == 0u64
+            && !same_fixture(read.notes, job.request.fixture.notes) {
             close_arms(take arms)
             return Error("arm \(i): fork does not hold the fixture")
         }
@@ -815,7 +818,8 @@ fn run_trial(
             }
             let start = record.arms[i].submitted_ms
             let observed = host.wall_ms(clock)
-            let late = host.mono_ns(clock) >= end || observed < start
+            let late = host.mono_ns(clock) >= end
+                || observed < start
                 || observed - start >= TRIAL_ARM_MS
             let turn = clone(arms[i].turn)
             if late {

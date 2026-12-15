@@ -981,7 +981,12 @@ fn job_phase(db: store.Db, h: lash.Handles) -> lash.EffectPhase waits {
     clone(e.phase)
 }
 
-type Race: key + send = RestartAfterFence | CancelBeforeId | CancelWhilePolling | ChangedRoute | LateCompletion
+type Race: key + send =
+    RestartAfterFence
+    | CancelBeforeId
+    | CancelWhilePolling
+    | ChangedRoute
+    | LateCompletion
 
 fn job_race(
     parent: Dir,
@@ -992,7 +997,11 @@ fn job_race(
 ) -> Result[(), String] waits {
     let mut name = string.with_capacity(32u64)
     let dir = result.unwrap(host.mkdtemp(parent, mut name))
-    let agent = if race == LateCompletion { late_agent() } else { bg_agent() }
+    let agent = if race == LateCompletion {
+        late_agent()
+    } else {
+        bg_agent()
+    }
     seed_with(dir, clock, random, tasks, take agent, result.unwrap(bg_wired()))
     let mut db = result.unwrap(store.open(tasks, dir, clock, random, runner.triggers.law_options()))
     let h = result.unwrap(store.bind_declaration(mut db, Open, lash.declare_tables))
@@ -1012,7 +1021,9 @@ fn job_race(
             let s = stepped(db, h)
             if !go || !bound || !sent || !recorded || again {
                 Error("late completion did not settle exactly once")
-            } else if s.next_pos != 2u64 || !ended(s.finish, "model failed") || !holds(s, 15u64, 0u64) {
+            } else if s.next_pos != 2u64
+                || !ended(s.finish, "model failed")
+                || !holds(s, 15u64, 0u64) {
                 Error("a late answer was published or its usage was lost")
             } else {
                 Ok(())

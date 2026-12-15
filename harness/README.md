@@ -418,6 +418,15 @@ each response chunk to `provider.feed` and asks `provider.answer` at the end.
   non-streaming request. The key is a `Secret` sent as a protected header
   over verified TLS.
 
+For a standard provider, set `Agent.standard` to a model selector and a send
+callback. The [notes agent](../notes/profile.hirsel) uses this path for
+OpenRouter. Lash reads the sealed frame from one snapshot, folds system and
+tool changes and encodes visible messages in order. The callback receives a
+validated `provider.Prepared` body. Call `provider.send` with the same model.
+The sender checks the model and fixed length before sending the fragments.
+Custom model callbacks, custom summaries and hedge races can still consume
+a structured request. No encoded history is persisted or shared across Places.
+
 Use `provider.wire_diff` to compare two Chat Completions or Anthropic
 requests offline. It returns the common prefix length, total byte lengths and
 first differing provider field and array index on either side. Indexes reflect

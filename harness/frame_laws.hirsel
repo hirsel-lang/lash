@@ -1322,7 +1322,7 @@ fn test_result_detail_zstd_round_trip(
     }
     for (pos, want) in expected {
         if bytes_of(req.messages[pos]) != bytes_of(want) {
-            return Error("read_entries_range mismatch at \(pos)")
+            return Error("scan_entries mismatch at \(pos)")
         }
     }
 
@@ -1486,10 +1486,10 @@ fn test_overflow_entries_fast_skip_and_read_through(
         dummy_model_effect(0u64),
     ))
     let Some(Inform(got_range)) = list.get(req_over.messages, 0u64) else {
-        return Error("read_entries_range lost overflow entry")
+        return Error("scan_entries lost overflow entry")
     }
     if got_range != huge {
-        return Error("read_entries_range returned truncated overflow entry")
+        return Error("scan_entries returned truncated overflow entry")
     }
     result.unwrap(store.close(take db_b))
     result.unwrap(std.dir.remove_all(parent, name_b))

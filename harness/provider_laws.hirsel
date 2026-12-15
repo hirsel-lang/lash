@@ -436,7 +436,7 @@ fn scripted(take s: Script) -> () waits {
     let (take input, take output) = net.split(take socket)
     let mut r = take input
     let mut w = take output
-    let mut got: Bytes = list.with_capacity(65536u64)
+    let mut got: Bytes = list.with_capacity(expect + 65536u64)
     while list.len(got) < expect {
         let Ok(k) = host.recv_bounded(mut r, mut got, 65536u64, later(clock)) else {
             break
@@ -533,6 +533,23 @@ fn exchange_preview(
     take req: lash.Request,
     mut sink: Option[lash.preview.Source],
 ) -> (Result[lash.Answer, lash.ModelFault], String) waits {
+    exchange_job(tasks, seed, d, take reply, caps, Ask(take req), mut sink)
+}
+
+// What the law hands the provider: a structured request, or a body already
+// prepared by the standard path for a model, with the byte count the peer
+// waits for.
+type Job: send = Ask(lash.Request) | Ready(provider.Prepared, provider.Model, u64)
+
+fn exchange_job(
+    tasks: Tasks,
+    seed: u64,
+    d: provider.Dialect,
+    take reply: Option[Bytes],
+    caps: provider.Bounds,
+    take job: Job,
+    mut sink: Option[lash.preview.Source],
+) -> (Result[lash.Answer, lash.ModelFault], String) waits {
     let (initial, clock) = std.sim.world.new(seed, 0u64, 0u64)
     let mut world = take initial
     let plan = std.sim.world.detach(mut world)
@@ -547,17 +564,26 @@ fn exchange_preview(
     let (listener, at) = result.unwrap(host.listen(n, std.net.localhost(0u16), 1u16))
     let mut p = route(d, at)
     p.bounds = caps
+    if let Ready(_, m, _) = job {
+        p.model = clone(m)
+    }
     let mut said = string.new()
     let got = match take reply {
         None => {
             let _ = take listener
-            provider.ask(n, clock, take p, take req)
+            match take job {
+                Ask(take req) => provider.ask(n, clock, take p, take req),
+                Ready(take body, _, _) => provider.send(n, clock, take p, take body, mut sink),
+            }
         },
         Some(take bytes_out) => {
             let (heard, hears): (Sender[Bytes], Receiver[Bytes]) = channel.new(1u64)
-            let expect = match provider.body(p.model, req) {
-                Ok(b) => string.byte_len(b),
-                Error(_) => 0u64
+            let expect = match job {
+                Ask(req) => match provider.body(p.model, req) {
+                    Ok(b) => string.byte_len(b),
+                    Error(_) => 0u64
+                },
+                Ready(_, _, len) => len,
             }
             let server = task.spawn(
                 tasks,
@@ -571,7 +597,10 @@ fn exchange_preview(
                 ),
                 scripted,
             )
-            let answered = provider.ask_with_preview(n, clock, take p, take req, mut sink)
+            let answered = match take job {
+                Ask(take req) => provider.ask_with_preview(n, clock, take p, take req, mut sink),
+                Ready(take body, _, _) => provider.send(n, clock, take p, take body, mut sink),
+            }
             if let Ok(take b) = channel.receive(hears) {
                 if let Ok(take s) = string.from_utf8(take b) {
                     said = take s
@@ -995,6 +1024,47 @@ fn file_fault(
     }
 }
 
+// Law W7: the standard path encodes a stored model effect, in one scan, to
+// the bytes the reference writer gives the same history collected as a
+// request, and those bytes reach the wire whole.
+fn standard_matches(
+    tasks: Tasks,
+    seed: u64,
+    db: store.Db,
+    h: lash.Handles,
+    key: lash.EffectKey,
+    m: provider.Model,
+    take reply: Bytes,
+) -> bool waits {
+    let reader = result.unwrap(store.reader(db))
+    let snap = store.snapshot(db)
+    let e = retry_effect(db, h, key)
+    let req = result.unwrap(lash.request(reader, snap, h, key, e))
+    let Ok(want) = ref_body(m, req) else {
+        return false
+    }
+    let Ok(Ok(take ready)) = lash.standard_body(reader, snap, h, key, e, clone(m)) else {
+        return false
+    }
+    let mut sink: Option[lash.preview.Source] = None
+    let (
+        got,
+        heard,
+    ) = exchange_job(
+        tasks,
+        seed,
+        m.dialect,
+        Some(take reply),
+        provider.bounds(),
+        Ready(take ready, clone(m), string.byte_len(want)),
+        mut sink,
+    )
+    match got {
+        Ok(_) => heard == want,
+        Error(_) => false,
+    }
+}
+
 fn law_typed_retry(tasks: Tasks, random: Random, seed: u64) -> bool waits {
     let throttled = bytes_of(
         "HTTP/1.1 429 Too Many Requests\r\nRetry-After: 7\r\nConnection: close\r\n\r\n{\"error\":{\"message\":\"slow down\"}}",
@@ -1131,6 +1201,20 @@ fn law_typed_retry(tasks: Tasks, random: Random, seed: u64) -> bool waits {
     if answer.text != "complete"
         || !has(heard, "\"stream\":false")
         || has(heard, "stream_options") {
+        return false
+    }
+    let fallback_m = provider.Model(
+        dialect: OpenAi,
+        name: "m",
+        max_tokens: 64u64,
+        cache_control: Off,
+    )
+    let again = reply_with(
+        "200 OK",
+        "application/json",
+        "{\"choices\":[{\"message\":{\"content\":\"complete\"},\"finish_reason\":\"stop\"}],\"usage\":{\"prompt_tokens\":5,\"completion_tokens\":2}}",
+    )
+    if !standard_matches(tasks, seed, db, h, key, fallback_m, take again) {
         return false
     }
     let _ = file_fault(mut db, h, a, w, key, next, StreamDropped("fallback cut too"))
@@ -1428,6 +1512,14 @@ fn law_warm_bounds(tasks: Tasks, random: Random, seed: Option[u64]) -> Result[()
             || refresh.cutoff.tail_pos != retry_effect(db, h, model).cutoff.tail_pos {
             return Error(5u64)
         }
+        let warmed = reply_with(
+            "200 OK",
+            "application/json",
+            "{\"content\":[{\"type\":\"text\",\"text\":\"ok\"}],\"stop_reason\":\"end_turn\",\"usage\":{\"input_tokens\":1,\"output_tokens\":1}}",
+        )
+        if !standard_matches(tasks, option.unwrap_or(seed, 0u64), db, h, key, p, take warmed) {
+            return Error(11u64)
+        }
         let at = warm_answer(mut db, h, w, key)
         due = at + 4000u64
         if ordinal == 2u64 {
@@ -1687,8 +1779,19 @@ fn test_wire_arguments_admitted_uniformly(
     Ok(())
 }
 
-@test
-fn test_large_request_body_presized() -> Result[(), String] {
+fn plain_usage() -> lash.Usage {
+    lash.Usage(
+        input: 0u64,
+        output: 0u64,
+        cache_read: 0u64,
+        cache_write: 0u64,
+        reasoning: 0u64,
+        input_excludes_cache: false,
+    )
+}
+
+// Sixty read-and-summarize turns: a body of several encoder fragments.
+fn large_request() -> lash.Request {
     let mut payload = string.with_capacity(1200u64)
     while string.byte_len(payload) < 1200u64 {
         string.push(mut payload, "settlement-notes-v1 ")
@@ -1709,14 +1812,7 @@ fn test_large_request_body_presized() -> Result[(), String] {
                     ),
                 ],
                 stop: "tool_use",
-                usage: lash.Usage(
-                    input: 0u64,
-                    output: 0u64,
-                    cache_read: 0u64,
-                    cache_write: 0u64,
-                    reasoning: 0u64,
-                    input_excludes_cache: false,
-                ),
+                usage: plain_usage(),
             )),
         )
         list.push(
@@ -1733,19 +1829,12 @@ fn test_large_request_body_presized() -> Result[(), String] {
                 text: "Summary for turn \(t).",
                 calls: list.new(),
                 stop: "end_turn",
-                usage: lash.Usage(
-                    input: 0u64,
-                    output: 0u64,
-                    cache_read: 0u64,
-                    cache_write: 0u64,
-                    reasoning: 0u64,
-                    input_excludes_cache: false,
-                ),
+                usage: plain_usage(),
             )),
         )
     }
-    let req = lash.Request(
-        route: "claude-sonnet-4-6",
+    lash.Request(
+        route: "m",
         system: ["You are a settlement assistant."],
         tools: [
             lash.ToolDef(
@@ -1761,43 +1850,312 @@ fn test_large_request_body_presized() -> Result[(), String] {
         stream: true,
         warm: false,
     )
+}
+
+// Law W6: a body the encoder holds in several fragments reaches the wire as
+// exactly the bytes of provider.body under its fixed length, and the answer
+// still reads, for both dialects. Answers the failing dialect and check.
+@test
+fn test_fragmented_body_reaches_wire_whole(
+    tasks: Tasks,
+    seed_grant: Env,
+) -> Result[(), String] waits {
+    let seed = match std.sim.world.test_seed(seed_grant) {
+        Some(n) => n,
+        None => 0u64
+    }
+    let dialects: List[provider.Dialect] = [Anthropic, OpenAi]
+    for d in dialects {
+        let m = provider.Model(dialect: d, name: "m", max_tokens: 64u64, cache_control: Off)
+        let want = match provider.body(m, large_request()) {
+            Ok(take b) => take b,
+            Error(why) => return Error("provider.body refused: \(why)"),
+        }
+        if string.byte_len(want) <= 65536u64 {
+            return Error("the request spans \(string.byte_len(want)) bytes, one fragment")
+        }
+        let stream = match d {
+            Anthropic => anthropic_docs(),
+            OpenAi => openai_tools(),
+        }
+        let mut sink: Option[lash.preview.Source] = None
+        let (
+            got,
+            heard,
+        ) = exchange_preview(
+            tasks,
+            seed,
+            d,
+            Some(reply_with("200 OK", "text/event-stream", stream)),
+            provider.bounds(),
+            large_request(),
+            mut sink,
+        )
+        if heard != want {
+            return Error(
+                "the peer heard \(string.byte_len(heard)) bytes, not the \(string.byte_len(want))-byte body",
+            )
+        }
+        let answered = match got {
+            Ok(a) => match d {
+                Anthropic => anthropic_ok(a),
+                OpenAi => openai_ok(a),
+            },
+            Error(_) => false,
+        }
+        if !answered {
+            return Error("the fragmented request did not read its documented answer")
+        }
+    }
+    Ok(())
+}
+
+// splitmix64, so a failing case replays from its seed.
+fn roll(mut s: u64, n: u64) -> u64 {
+    s = int.wrapping_add(s, 0x9E3779B97F4A7C15u64)
+    let mut z = s
+    z = int.wrapping_mul(z ^ (z >> 30), 0xBF58476D1CE4E5B9u64)
+    z = int.wrapping_mul(z ^ (z >> 27), 0x94D049BB133111EBu64)
+    (z ^ (z >> 31)) % n
+}
+
+fn utf8_of(take b: Bytes) -> String {
+    match string.from_utf8(take b) {
+        Ok(take s) => take s,
+        Error(_) => string.new()
+    }
+}
+
+// Text that each escaping rule of RFC 8259 sees, and, rarely, one longer
+// than an encoder fragment.
+fn odd_text(mut s: u64) -> String {
+    let k = roll(mut s, 64u64)
+    if k == 0u64 {
+        let mut long = string.with_capacity(70000u64)
+        while string.byte_len(long) < 70000u64 {
+            string.push(mut long, "settlement \"notes\" \\ line\n")
+        }
+        return take long
+    }
+    let pick = k % 8u64
+    if pick == 0u64 {
+        string.new()
+    } else if pick == 1u64 {
+        string.from("plain words")
+    } else if pick == 2u64 {
+        string.from("quote \" and backslash \\ and slash /")
+    } else if pick == 3u64 {
+        string.from("line\nbreak\ttab\rreturn")
+    } else if pick == 4u64 {
+        utf8_of([1u8, 8u8, 12u8, 31u8, 127u8, 34u8, 92u8])
+    } else if pick == 5u64 {
+        utf8_of([
+            195u8,
+            169u8,
+            32u8,
+            230u8,
+            188u8,
+            162u8,
+            32u8,
+            240u8,
+            157u8,
+            132u8,
+            158u8,
+            32u8,
+            226u8,
+            128u8,
+            168u8,
+        ])
+    } else if pick == 6u64 {
+        string.from("</script> & <b>")
+    } else {
+        string.from("Turn 7: read the notes")
+    }
+}
+
+// Mostly valid JSON; sometimes not JSON, not UTF-8, or a stored object.
+fn odd_args(mut s: u64) -> lash.Payload {
+    let k = roll(mut s, 48u64)
+    if k == 45u64 {
+        return Inline(bytes_of("{\"a\":"))
+    }
+    if k == 46u64 {
+        return Inline([255u8, 123u8, 125u8])
+    }
+    if k == 47u64 {
+        return Blob(lash.BlobRef(
+            digest: list.new(),
+            len: 2u64,
+            mime: "application/json",
+            excerpt: None,
+        ))
+    }
+    let pick = k % 4u64
+    if pick == 0u64 {
+        Inline(bytes_of("{\"a\":1}"))
+    } else if pick == 1u64 {
+        Inline(bytes_of("[1,\"x\",{\"b\":null}]"))
+    } else if pick == 2u64 {
+        Inline(bytes_of("{\"s\":\"q\\\"u\\\\\"}"))
+    } else {
+        Inline(bytes_of(" { \"k\" : true } "))
+    }
+}
+
+fn odd_schema(mut s: u64) -> String {
+    let k = roll(mut s, 24u64)
+    if k == 0u64 {
+        string.from("{\"type\":")
+    } else if k % 2u64 == 0u64 {
+        string.from("{\"type\":\"object\"}")
+    } else {
+        string.from("{\"type\":\"object\",\"properties\":{\"q\":{\"type\":\"string\"}}}")
+    }
+}
+
+fn odd_entry(mut s: u64, at: u64) -> lash.Entry {
+    let k = roll(mut s, 10u64)
+    if k < 2u64 {
+        User(odd_text(mut s))
+    } else if k == 2u64 {
+        Inform(odd_text(mut s))
+    } else if k < 5u64 {
+        let mut calls: List[lash.Call] = list.new()
+        for c in 0u64 .. roll(mut s, 4u64) {
+            list.push(
+                mut calls,
+                lash.Call(id: "call_\(at)_\(c)", name: odd_text(mut s), args: odd_args(mut s)),
+            )
+        }
+        Assistant(lash.Answer(
+            text: odd_text(mut s),
+            calls: take calls,
+            stop: "end_turn",
+            usage: plain_usage(),
+        ))
+    } else if k < 8u64 {
+        ToolResult(
+            "call_\(at)",
+            Returned(Inline(bytes_of("x"))),
+            lash.Presented(text: odd_text(mut s), error: roll(mut s, 2u64) == 0u64),
+        )
+    } else if k == 8u64 {
+        System(lash.Patch(baseline: false, changes: list.new(), tools: None))
+    } else {
+        Note("note", bytes_of("n"))
+    }
+}
+
+fn odd_request(mut s: u64) -> lash.Request {
+    let mut system: List[String] = list.new()
+    for _ in 0u64 .. roll(mut s, 3u64) {
+        list.push(mut system, odd_text(mut s))
+    }
+    let mut tools: List[lash.ToolDef] = list.new()
+    for t in 0u64 .. roll(mut s, 4u64) {
+        list.push(
+            mut tools,
+            lash.ToolDef(
+                name: "tool_\(t)",
+                about: odd_text(mut s),
+                input: odd_schema(mut s),
+                rev: 1u64,
+                catalog: None,
+            ),
+        )
+    }
+    let mut messages: List[lash.Entry] = list.new()
+    for at in 0u64 .. roll(mut s, 14u64) {
+        list.push(mut messages, odd_entry(mut s, at))
+    }
+    lash.Request(
+        route: "m",
+        system: take system,
+        tools: take tools,
+        messages: take messages,
+        key: bytes_of("k"),
+        stream: roll(mut s, 2u64) == 0u64,
+        warm: roll(mut s, 4u64) == 0u64,
+    )
+}
+
+fn same_body(got: Result[String, String], want: Result[String, String]) -> bool {
+    match got {
+        Ok(g) => match want {
+            Ok(w) => g == w,
+            Error(_) => false,
+        },
+        Error(g) => match want {
+            Ok(_) => false,
+            Error(w) => g == w,
+        },
+    }
+}
+
+// Law W5: the incremental encoder is a refactor of the reviewed std.json
+// writer in provider_reference. Over a generated corpus of histories
+// (escapes, empty text, tool-result runs broken by System and Note entries,
+// calls, keep-warm and stream flags, invalid schemas and arguments together),
+// every dialect and cache mode gives the same bytes or the same first refusal.
+// The corpus must reach every outcome, including bodies past one fragment.
+@test
+fn test_encoder_matches_reference_writer(seed_grant: Env) -> Result[(), String] {
+    let base = match std.sim.world.test_seed(seed_grant) {
+        Some(n) => n,
+        None => 0x5EEDu64
+    }
     let models: List[
         provider.Model,
     ] = [
         provider.Model(
             dialect: Anthropic,
-            name: "claude-sonnet-4-6",
-            max_tokens: 4096u64,
+            name: "claude-x",
+            max_tokens: 1024u64,
             cache_control: Off,
         ),
         provider.Model(
             dialect: Anthropic,
-            name: "claude-sonnet-4-6",
-            max_tokens: 4096u64,
+            name: "claude-\"q\"",
+            max_tokens: 2048u64,
             cache_control: Ephemeral,
         ),
-        provider.Model(dialect: OpenAi, name: "gpt-5", max_tokens: 4096u64, cache_control: Off),
+        provider.Model(dialect: OpenAi, name: "gpt-x", max_tokens: 512u64, cache_control: Off),
+        provider.Model(
+            dialect: OpenAi,
+            name: "gpt-y",
+            max_tokens: 512u64,
+            cache_control: Ephemeral,
+        ),
     ]
-    for m in models {
-        let body = match provider.body(m, req) {
-            Ok(take b) => take b,
-            Error(why) => return Error("provider.body failed: \(why)"),
-        }
-        if string.byte_len(body) <= 65536u64 {
-            return Error("expected > 64 KiB body, got \(string.byte_len(body))")
-        }
-        let ok = region r {
-            match std.json.parse(r, body) {
-                Ok(x) => match m.dialect {
-                    Anthropic => str_is(x, "/messages/238/content/0/content", payload),
-                    OpenAi => str_is(x, "/messages/239/content", payload),
+    let mut seen_large = false
+    let mut seen_schema = false
+    let mut seen_args = false
+    let mut seen_warm = false
+    for case in 0u64 .. 300u64 {
+        let mut s = int.wrapping_add(base, case)
+        let req = odd_request(mut s)
+        for m in models {
+            let want = ref_body(m, req)
+            let got = provider.body(m, req)
+            if !same_body(got, want) {
+                return Error("case \(case) from seed \(base) differs for \(m.name)")
+            }
+            match want {
+                Ok(b) => if string.byte_len(b) > 65536u64 {
+                    seen_large = true
                 },
-                Error(_) => false,
+                Error(why) => if string.starts_with(why, "the input schema") {
+                    seen_schema = true
+                } else if string.starts_with(why, "keep-warm") {
+                    seen_warm = true
+                } else {
+                    seen_args = true
+                },
             }
         }
-        if !ok {
-            return Error("pre-sized provider.body JSON parse or content mismatch")
-        }
+    }
+    if !(seen_large && seen_schema && seen_args && seen_warm) {
+        return Error("the corpus from seed \(base) missed an outcome")
     }
     Ok(())
 }

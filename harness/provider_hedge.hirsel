@@ -143,11 +143,10 @@ type ProbeJob: send {
     to: Sender[ProbeEvent],
     net: Net,
     clock: Clock,
-    model: Model,
     endpoint: ProbeEndpoint,
     key: Secret,
     bounds: Bounds,
-    body: String,
+    body: Prepared,
     deadline: u64,
     extra: Option[lash.Hedge],
     history: Option[Sender[HistoryMessage]],
@@ -157,11 +156,11 @@ fn open_stream(
     n: Net,
     clock: Clock,
     p: Provider,
-    text: String,
+    take body: Prepared,
     deadline: u64,
     history: Option[Sender[HistoryMessage]],
 ) -> Result[Response, lash.ModelFault] waits {
-    let mut response = open_response(n, clock, p, text, true, deadline, history)?
+    let mut response = open_response(n, clock, p, take body, deadline, history)?
     if response.status != 200u16 {
         return Error(http_fault(mut response.connection, response.status, response.delay))
     }
@@ -171,39 +170,44 @@ fn open_stream(
     Ok(take response)
 }
 
-fn first_bytes(job: ProbeJob) -> Result[FirstBytes, lash.ModelFault] waits {
-    if let Some(permit) = job.extra {
+fn first_bytes(take job: ProbeJob) -> Result[FirstBytes, lash.ModelFault] waits {
+    let ProbeJob(
+        to: _,
+        net: net,
+        clock: clock,
+        endpoint: take address,
+        key: take key,
+        bounds: bounds,
+        body: take body,
+        deadline: deadline,
+        extra: take extra,
+        history: take history,
+    ) = take job
+    if let Some(permit) = extra {
         if !lash.try_hedge(permit) {
             return Error(Rejected("hedge refused"))
         }
     }
-    let started = host.mono_ns(job.clock)
-    let security = match job.endpoint.tls {
+    let started = host.mono_ns(clock)
+    let security = match address.tls {
         None => Plain,
         Some((name, None)) => Https(clone(name), System),
         Some((name, Some(roots))) => Https(clone(name), Roots(clone(roots))),
     }
     let endpoint = Endpoint(
-        address: job.endpoint.address,
-        authority: clone(job.endpoint.authority),
-        prefix: clone(job.endpoint.prefix),
+        address: address.address,
+        authority: clone(address.authority),
+        prefix: clone(address.prefix),
         security: take security,
     )
     let provider = Provider(
-        model: clone(job.model),
+        model: clone(body.model),
         endpoint: take endpoint,
-        key: secret.share(job.key),
-        bounds: job.bounds,
+        key: take key,
+        bounds: bounds,
         deadline_ms: 0u64,
     )
-    let mut response = open_stream(
-        job.net,
-        job.clock,
-        provider,
-        job.body,
-        job.deadline,
-        job.history,
-    )?
+    let mut response = open_stream(net, clock, provider, take body, deadline, history)?
     let mut chunk: Bytes = list.with_capacity(8192u64)
     if stream_chunk(mut response.connection, mut chunk)? == 0u64 {
         return Error(StreamDropped("provider sent an empty response stream"))
@@ -216,8 +220,9 @@ fn run_probe(take job: ProbeJob) waits {
         Some(_) => true,
         None => false
     }
-    let reply = first_bytes(job)
-    let _ = channel.send(job.to, Probe(extra, take reply))
+    let to = channel.sender(job.to)
+    let reply = first_bytes(take job)
+    let _ = channel.send(to, Probe(extra, take reply))
 }
 
 fn probe(
@@ -226,10 +231,10 @@ fn probe(
     n: Net,
     clock: Clock,
     p: Provider,
-    text: String,
+    take body: Prepared,
     deadline: u64,
     take extra: Option[lash.Hedge],
-) -> Option[Task[()]] {
+) -> Result[Task[()], Prepared] {
     let size = w.probe_bytes
     let tls: Option[(String, Option[Bytes])] = match p.endpoint.security {
         Plain => None,
@@ -250,18 +255,31 @@ fn probe(
         to: channel.sender(to),
         net: n,
         clock: clock,
-        model: clone(p.model),
         endpoint: take endpoint,
         key: secret.share(p.key),
         bounds: p.bounds,
-        body: clone(text),
+        body: take body,
         deadline: deadline,
         extra: take extra,
         history: take history,
     )
     match task.try_spawn(w.tasks, bytes size, take job, run_probe) {
-        Ok(take task) => Some(take task),
-        Error(_) => None,
+        Ok(take task) => Ok(take task),
+        Error((_, take back)) => {
+            let ProbeJob(
+                to: _,
+                net: _,
+                clock: _,
+                endpoint: _,
+                key: _,
+                bounds: _,
+                body: take body,
+                deadline: _,
+                extra: _,
+                history: _,
+            ) = take back
+            Error(take body)
+        },
     }
 }
 
@@ -274,20 +292,23 @@ fn await_primary(from: Receiver[ProbeEvent]) -> Result[FirstBytes, lash.ModelFau
     Error(StreamDropped("model worker lost the primary response"))
 }
 
+// Races the primary request against one hedge. A body comes back unsent when
+// the primary probe cannot start.
 fn race(
     w: Worker,
     n: Net,
     clock: Clock,
     p: Provider,
-    text: String,
+    take body: Prepared,
     started: u64,
     deadline: u64,
     delay: u64,
     take permit: lash.Hedge,
-) -> Option[Result[FirstBytes, lash.ModelFault]] waits {
+) -> Result[Result[FirstBytes, lash.ModelFault], Prepared] waits {
     let (to, from): (Sender[ProbeEvent], Receiver[ProbeEvent]) = channel.new(3u64)
-    let Some(take main_probe) = probe(w, to, n, clock, p, text, deadline, None) else {
-        return None
+    let main_probe = match probe(w, to, n, clock, p, clone(body), deadline, None) {
+        Ok(take task) => take task,
+        Error(_) => return Error(take body),
     }
     let alarm = ProbeTimer(
         clock: clock,
@@ -298,26 +319,27 @@ fn race(
         Ok(take child) => take child,
         Error(_) => {
             let _ = take to
-            return Some(await_primary(from))
+            return Ok(await_primary(from))
         },
     }
     let first = match channel.receive(from) {
-        Ok(Probe(_, take result)) => return Some(take result),
-        Error(_) => return Some(Error(StreamDropped("model worker lost the primary response"))),
+        Ok(Probe(_, take result)) => return Ok(take result),
+        Error(_) => return Ok(Error(StreamDropped("model worker lost the primary response"))),
         Ok(Timer) => channel.try_receive(from),
     }
     if let Ok(Probe(_, take result)) = take first {
-        return Some(take result)
+        return Ok(take result)
     }
     let _ = take timer
-    let mut extra: Option[Task[()]] = if claim_hedge(w) {
-        probe(w, to, n, clock, p, text, deadline, Some(take permit))
-    } else {
-        None
+    let mut extra: Option[Task[()]] = None
+    if claim_hedge(w) {
+        if let Ok(take task) = probe(w, to, n, clock, p, take body, deadline, Some(take permit)) {
+            extra = Some(take task)
+        }
     }
     let _ = take to
     if let None = extra {
-        return Some(await_primary(from))
+        return Ok(await_primary(from))
     }
     let mut primary = take main_probe
     let mut primary_fault: Option[lash.ModelFault] = None
@@ -325,13 +347,13 @@ fn race(
         match take event {
             Probe(true, Ok(take ready)) => {
                 task.cancel(mut primary)
-                return Some(Ok(take ready))
+                return Ok(Ok(take ready))
             },
             Probe(false, Ok(take ready)) => {
                 if let Some(mut other) = extra {
                     task.cancel(mut other)
                 }
-                return Some(Ok(take ready))
+                return Ok(Ok(take ready))
             },
             Probe(false, Error(take fault)) => {
                 primary_fault = Some(take fault)
@@ -339,7 +361,7 @@ fn race(
             _ => (),
         }
     }
-    Some(Error(
+    Ok(Error(
         match take primary_fault {
             Some(take fault) => take fault,
             None => StreamDropped("model worker lost both responses"),
@@ -356,44 +378,69 @@ pub fn ask_hedged(
     mut sink: Option[preview.Source],
     permit: lash.Hedge,
 ) -> Result[lash.Answer, lash.ModelFault] waits {
-    if !req.stream {
-        return ask_with_preview(n, clock, p, take req, mut sink)
+    let ready = match prepare(p.model, req) {
+        Ok(take ready) => take ready,
+        Error(take why) => return Error(Rejected(take why))
     }
-    let text = body(p.model, req) ?=> |why| Rejected(clone(why))
+    let _ = take req
+    if !ready.stream {
+        return send(n, clock, p, take ready, mut sink)
+    }
     let started = host.mono_ns(clock)
     let deadline = std.clock.deadline_after_ms(started, p.deadline_ms)
+    let mut body = take ready
     if let Some(delay) = threshold(w) {
         if int.saturating_add(started, delay) < deadline {
-            if let Some(
-                take first,
-            ) = race(w, n, clock, p, text, started, deadline, delay, lash.share_hedge(permit)) {
-                let packet = match take first {
-                    Ok(take got) => take got,
-                    Error(take fault) => return Error(take fault)
-                }
-                let FirstBytes(
-                    response: take response,
-                    chunk: take chunk,
-                    started: start,
-                ) = take packet
-                let mut ready = take response
-                return read_stream(
-                    mut ready.connection,
-                    p.model.dialect,
-                    p.bounds,
-                    ready.delay,
-                    mut sink,
-                    take chunk,
-                    Some(TokenTiming(
-                        history: channel.sender(w.history),
-                        clock: clock,
-                        start: start,
-                    )),
-                )
+            match race(
+                w,
+                n,
+                clock,
+                p,
+                take body,
+                started,
+                deadline,
+                delay,
+                lash.share_hedge(permit),
+            ) {
+                Ok(take first) => {
+                    let packet = match take first {
+                        Ok(take got) => take got,
+                        Error(take fault) => return Error(take fault)
+                    }
+                    let FirstBytes(
+                        response: take response,
+                        chunk: take chunk,
+                        started: start,
+                    ) = take packet
+                    let mut ready = take response
+                    return read_stream(
+                        mut ready.connection,
+                        p.model.dialect,
+                        p.bounds,
+                        ready.delay,
+                        mut sink,
+                        take chunk,
+                        Some(TokenTiming(
+                            history: channel.sender(w.history),
+                            clock: clock,
+                            start: start,
+                        )),
+                    )
+                },
+                Error(take back) => {
+                    body = take back
+                },
             }
         }
     }
-    let mut response = open_stream(n, clock, p, text, deadline, Some(channel.sender(w.history)))?
+    let mut response = open_stream(
+        n,
+        clock,
+        p,
+        take body,
+        deadline,
+        Some(channel.sender(w.history)),
+    )?
     read_stream(
         mut response.connection,
         p.model.dialect,

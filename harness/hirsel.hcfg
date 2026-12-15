@@ -88,6 +88,7 @@ pkg_v1.Package(
             ("present_laws.hirsel", "laws"),
             ("provider_laws.hirsel", "provider_laws"),
             ("wire_diff_laws.hirsel", "provider_laws"),
+            ("provider_reference.hirsel", "provider_laws"),
             ("provider_hedge_laws.hirsel", "provider_laws"),
             ("responses_laws.hirsel", "provider"),
             ("gateway_laws.hirsel", "gateway_laws"),

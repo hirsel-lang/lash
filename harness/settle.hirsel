@@ -591,7 +591,15 @@ fn job_step[G: send, App: inert + send](
             if !kept(effect_active(tx, h, key))? {
                 return Ok(Some(Ignored))
             }
-            job_failed(mut tx, h, w, key, clone(saved), "model deadline", Some(clone(answer.usage)))?
+            job_failed(
+                mut tx,
+                h,
+                w,
+                key,
+                clone(saved),
+                "model deadline",
+                Some(clone(answer.usage)),
+            )?
             return Ok(Some(Recorded))
         }
     }

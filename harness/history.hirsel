@@ -417,22 +417,19 @@ pub fn read_entry(
     read_raw_entry_at(reader, snap, h, at)
 }
 
-fn read_entries_range(
+// Visits every entry from `from` through `upto` in position order, merging
+// the view, detail and raw entry scans. Each entry is handed over as soon as
+// it is resolved, so the scan holds one entry at a time.
+fn scan_entries(
     reader: store.Reader,
     snap: store.Snapshot,
     h: Handles,
     from: u64,
     upto: u64,
-) -> Result[List[(u64, Entry)], store.Error] waits {
-    let mut out: List[(u64, Entry)] = list.with_capacity(
-        if upto >= from {
-            upto - from + 1u64
-        } else {
-            0u64
-        },
-    )
+    visit: scoped fn(u64, take Entry),
+) -> Result[(), store.Error] waits {
     if from > upto {
-        return Ok(take out)
+        return Ok(())
     }
     let mut view_rows = store.scan(
         reader,
@@ -484,10 +481,10 @@ fn read_entries_range(
                     None => return Error(Missing("entry")),
                 }
             }
-            list.push(mut out, (p, take resolved))
+            visit(p, take resolved)
             p += 1u64
         }
-        return Ok(take out)
+        return Ok(())
     }
     let mut entry_rows = store.scan(reader, snap, h.entries, Included(from), Included(upto))?
     let mut cur_entry = store.next(reader, mut entry_rows)?
@@ -541,10 +538,10 @@ fn read_entries_range(
                 None => return Error(Missing("entry")),
             }
         }
-        list.push(mut out, (p, take resolved))
+        visit(p, take resolved)
         p += 1u64
     }
-    Ok(take out)
+    Ok(())
 }
 
 fn entry_in_range(

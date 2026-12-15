@@ -571,6 +571,11 @@ pub fn notes_agent(tables: Tables, p: Profile) -> lash.Agent[Grants, Tables] {
         Grants,
         Tables,
     ] = lash.agent("notes", "notes", code.describe(model), clone(tables))
+    a
+        .standard = Some(lash.Standard(
+        model: code.describe(live_model),
+        send: code.describe(live_send),
+    ))
     list.push(
         mut a.tools,
         lash.inside(

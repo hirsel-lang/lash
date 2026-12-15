@@ -258,10 +258,66 @@ fn plan[G: send, App: inert + send](
     Ok(true)
 }
 
-// The request for a model effect, built from immutable entries read through
-// the attempt's snapshot, so the advance transaction never carries the body.
-// System entries fold into `system` and `tools`; Notes are not sent. A frame's
-// seed is the first message, and the sealed omit ranges leave messages out.
+// The prompt for a model effect, read from immutable entries through the
+// attempt's snapshot in one ordered scan, so the advance transaction never
+// carries the body. System entries fold into the system texts and tools;
+// Notes are not sent. A frame's seed is the first message, and the sealed
+// omit ranges leave messages out. Each message goes to `visit` in order.
+fn scan_prompt(
+    read_handle: store.Reader,
+    snap: store.Snapshot,
+    h: Handles,
+    key: EffectKey,
+    e: Effect,
+    visit: scoped fn(take Entry),
+) -> Result[(List[String], List[ToolDef]), store.Error] waits {
+    let cutoff = view e.cutoff
+    let summary = key.kind == SUMMARY
+    let mut system: List[Change] = list.new()
+    let mut tools: List[ToolDef] = list.new()
+    if cutoff.frame > 0u64 {
+        let Some(
+            Frame(parent: _, reason: _, seed: take seed),
+        ) = store.get(read_handle, snap, h.frames, cutoff.frame)? else {
+            return Error(Missing("frame"))
+        }
+        visit(Inform(take seed))
+    }
+    scan_entries(
+        read_handle,
+        snap,
+        h,
+        cutoff.frame,
+        cutoff.tail_pos,
+        fn(p: u64, take entry: Entry) {
+            match take entry {
+                System(take patch) => if !summary {
+                    fold(mut system, mut tools, take patch)
+                },
+                Note(_, _) => (),
+                take msg => if !omitted(cutoff.omit, p) {
+                    visit(take msg)
+                },
+            }
+        },
+    )?
+    let mut texts: List[String] = list.with_capacity(list.len(system) + 1u64)
+    for take c in take system {
+        let Change(key: _, text: take text) = take c
+        if let Some(take t) = take text {
+            list.push(mut texts, take t)
+        }
+    }
+    if summary {
+        list.push(
+            mut texts,
+            "Summarize the conversation prefix in a concise factual note for the next turn. Preserve the latest decisions.",
+        )
+    }
+    Ok((take texts, take tools))
+}
+
+// The structured request for a model effect, for custom model bindings.
 pub fn request(
     read_handle: store.Reader,
     snap: store.Snapshot,
@@ -269,40 +325,17 @@ pub fn request(
     key: EffectKey,
     e: Effect,
 ) -> Result[Request, store.Error] waits {
-    let cutoff = view e.cutoff
     let mut messages: List[Entry] = list.new()
-    let mut system: List[Change] = list.new()
-    let mut tools: List[ToolDef] = list.new()
-    if cutoff.frame > 0u64 {
-        let Some(f) = store.get(read_handle, snap, h.frames, cutoff.frame)? else {
-            return Error(Missing("frame"))
-        }
-        list.push(mut messages, Inform(clone(f.seed)))
-    }
-    let entries = read_entries_range(read_handle, snap, h, cutoff.frame, cutoff.tail_pos)?
-    for (p, entry) in entries {
-        match entry {
-            System(patch) => if key.kind != SUMMARY {
-                fold(mut system, mut tools, clone(patch))
-            },
-            Note(_, _) => (),
-            msg => if !omitted(cutoff.omit, p) {
-                list.push(mut messages, clone(msg))
-            },
-        }
-    }
-    let mut texts: List[String] = list.new()
-    for c in system {
-        if let Some(t) = view c.text {
-            list.push(mut texts, clone(t))
-        }
-    }
-    if key.kind == SUMMARY {
-        list.push(
-            mut texts,
-            "Summarize the conversation prefix in a concise factual note for the next turn. Preserve the latest decisions.",
-        )
-    }
+    let (take texts, take tools) = scan_prompt(
+        read_handle,
+        snap,
+        h,
+        key,
+        e,
+        fn(take m: Entry) {
+            list.push(mut messages, take m)
+        },
+    )?
     let mut stable: Bytes = list.new()
     std.codec.put_u64(mut stable, key.run)
     std.codec.put_u64(mut stable, key.round)
@@ -314,7 +347,7 @@ pub fn request(
         std.codec.put_u64(mut stable, key.ordinal)
     }
     Ok(Request(
-        route: clone(cutoff.route),
+        route: clone(e.cutoff.route),
         system: take texts,
         tools: take tools,
         messages: take messages,
@@ -324,30 +357,64 @@ pub fn request(
     ))
 }
 
+// The standard provider body for a model effect, encoded from the same scan
+// without building the structured request: the bytes and refusal are those
+// `provider.body` gives for `request`. The outer error is a store failure.
+pub fn standard_body(
+    read_handle: store.Reader,
+    snap: store.Snapshot,
+    h: Handles,
+    key: EffectKey,
+    e: Effect,
+    take m: provider.Model,
+) -> Result[Result[provider.Prepared, String], store.Error] waits {
+    let mut enc = provider.encoder(take m, e.stream, key.kind == WARM)
+    let (texts, tools) = scan_prompt(
+        read_handle,
+        snap,
+        h,
+        key,
+        e,
+        fn(take entry: Entry) {
+            provider.push(mut enc, entry)
+        },
+    )?
+    Ok(provider.finish(take enc, texts, tools))
+}
+
+// A baseline replaces every section; a change with no text removes its
+// section. Keys stay unique, so each change meets at most one section.
 fn fold(mut system: List[Change], mut tools: List[ToolDef], take p: Patch) {
     let Patch(baseline: baseline, changes: take changes, tools: take defs) = take p
     if baseline {
-        system = list.new()
+        list.clear(mut system)
     }
-    for c in changes {
-        let mut found = false
-        let mut next: List[Change] = list.new()
-        for old in system {
-            if old.key == c.key {
-                found = true
-                if let Some(_) = c.text {
-                    list.push(mut next, clone(c))
-                }
+    for take c in take changes {
+        let mut at: Option[u64] = None
+        for i in 0u64 .. list.len(system) {
+            if system[i].key == c.key {
+                at = Some(i)
+                break
+            }
+        }
+        let keep = option.is_some(c.text)
+        match at {
+            Some(i) => if keep {
+                let _ = list.set(mut system, i, take c)
             } else {
-                list.push(mut next, clone(old))
-            }
+                let old = replace(mut system, list.new())
+                let mut j = 0u64
+                for take s in take old {
+                    if j != i {
+                        list.push(mut system, take s)
+                    }
+                    j += 1u64
+                }
+            },
+            None => if keep {
+                list.push(mut system, take c)
+            },
         }
-        if !found {
-            if let Some(_) = c.text {
-                list.push(mut next, clone(c))
-            }
-        }
-        system = take next
     }
     if let Some(take d) = take defs {
         tools = take d

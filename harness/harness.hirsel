@@ -804,6 +804,21 @@ pub fn background[G: send](
     )
 }
 
+// The standard provider path. The model effect's body is encoded straight
+// from history, with the same bytes and refusals as `provider.body` of the
+// structured request, and handed to `send`. `model` names the provider model
+// for a port; None leaves the effect to the agent's `model` callback.
+pub type Standard[G: send]: send {
+    model: StaticFn[fn(G) -> Option[provider.Model]],
+    send: StaticFn[
+        fn(
+            G,
+            take provider.Prepared,
+            mut Option[preview.Source],
+        ) -> Result[Answer, ModelFault] waits,
+    ],
+}
+
 pub type Agent[G: send, App: inert + send]: send {
     name: String,
     route: String,
@@ -818,6 +833,9 @@ pub type Agent[G: send, App: inert + send]: send {
             fn(G, take Request, mut Option[preview.Source]) -> Result[Answer, ModelFault] waits,
         ],
     ],
+    // Model and keep-warm effects take this path when it names a model, unless a
+    // hedge race or a custom summarizer applies.
+    standard: Option[Standard[G]],
     charge: ChargeSafety,
     keep_warm: Option[KeepWarm],
     hedged_model: Option[
@@ -864,6 +882,7 @@ pub fn agent[G: send, App: inert + send](
         app: take app,
         model: model,
         summarizer: None,
+        standard: None,
         charge: RequireGuarantee,
         keep_warm: None,
         hedged_model: None,

@@ -794,17 +794,15 @@ fn scripted_stream(
     Ok(take answer)
 }
 
-// Live asks OpenRouter, stream drafts the script, otherwise the script answers.
+// Stream drafts the script, otherwise the script answers. Live sessions take
+// the standard provider path instead.
 fn model(
     g: Grants,
     take request: lash.Request,
     mut draft: Option[lash.preview.Source],
 ) -> Result[lash.Answer, lash.ModelFault] waits {
-    if let Some(live) = view g.live {
-        if option.is_some(live.project) {
-            return Error(Rejected("this project allows only background Responses"))
-        }
-        return live_model(g, live, take request, mut draft)
+    if option.is_some(g.live) {
+        return Error(Rejected("the live provider requires its bound protocol"))
     }
     if let Some(_) = view g.stream {
         return scripted_stream(g, take request, mut draft)
@@ -812,18 +810,37 @@ fn model(
     scripted_model(g, take request)
 }
 
-fn live_model(
-    g: Grants,
-    live: Live,
-    take request: lash.Request,
-    mut draft: Option[lash.preview.Source],
-) -> Result[lash.Answer, lash.ModelFault] waits {
-    let m = lash.provider.Model(
+fn openrouter_model(live: Live) -> lash.provider.Model {
+    lash.provider.Model(
         dialect: OpenAi,
         name: string.from(live.model),
         max_tokens: 4096u64,
         cache_control: Off,
     )
+}
+
+// A live session asks OpenRouter.
+fn live_model(g: Grants) -> Option[lash.provider.Model] {
+    let Some(live) = view g.live else {
+        return None
+    }
+    if option.is_some(live.project) {
+        return None
+    }
+    Some(openrouter_model(live))
+}
+
+fn live_send(
+    g: Grants,
+    take body: lash.provider.Prepared,
+    mut draft: Option[lash.preview.Source],
+) -> Result[lash.Answer, lash.ModelFault] waits {
+    let Some(live) = view g.live else {
+        return Error(Rejected("the session has no live model"))
+    }
+    if option.is_some(live.project) {
+        return Error(Rejected("this project allows only background Responses"))
+    }
     let endpoint = lash.provider.Endpoint(
         address: live.address,
         authority: OPENROUTER,
@@ -831,20 +848,14 @@ fn live_model(
         security: Https(OPENROUTER, System),
     )
     let p = lash.provider.Provider(
-        model: take m,
+        model: openrouter_model(live),
         endpoint: take endpoint,
         key: secret.share(live.key),
         bounds: lash.provider.bounds(),
         deadline_ms: 45000u64,
     )
     emit(live.out, "OpenRouter request attempted", "")
-    let response = lash.provider.ask_with_preview(
-        live.net,
-        g.clock,
-        take p,
-        take request,
-        mut draft,
-    )
+    let response = lash.provider.send(live.net, g.clock, take p, take body, mut draft)
     match take response {
         Ok(take a) => {
             let hit = a.usage.cache_read
