@@ -1,0 +1,876 @@
+// Offline laws for the OpenAI Responses background adapter. They run inside
+// module provider so they can read the create body and decode a reply without
+// widening the module's public surface. Every fixture follows the Response and
+// create-parameter shapes of the OpenAI Python SDK (types/responses: Response,
+// ResponseStatus, ResponseUsage, ResponseOutputMessage, ResponseOutputRefusal,
+// ResponseFunctionToolCall, EasyInputMessageParam, FunctionToolParam and the
+// function_call_output input item), never from this code. No law reaches a
+// network: the transport law runs on std.sim.net.
+const JOB: String = "resp_67ccd2bed1ec8190b14f964abc0542670bb6a6b452d3795b"
+
+const OTHER_JOB: String = "resp_0000000000000000000000000000000000000000000000ff"
+
+fn laws_bytes(s: String) -> Bytes {
+    string.into_bytes(clone(s))
+}
+
+fn no_usage() -> lash.Usage {
+    lash.Usage(
+        input: 0u64,
+        output: 0u64,
+        cache_read: 0u64,
+        cache_write: 0u64,
+        reasoning: 0u64,
+        input_excludes_cache: false,
+    )
+}
+
+fn laws_request() -> lash.Request {
+    let mut calls: List[lash.Call] = list.new()
+    list.push(
+        mut calls,
+        lash.Call(
+            id: "t1",
+            name: "get_weather",
+            args: Inline(laws_bytes("{\"location\":\"Paris\"}")),
+        ),
+    )
+    list.push(mut calls, lash.Call(id: "t2", name: "get_time", args: Inline(laws_bytes("{}"))))
+    let mut messages: List[lash.Entry] = list.new()
+    list.push(mut messages, User("weather and time in Paris?"))
+    list.push(
+        mut messages,
+        Assistant(lash.Answer(text: "", calls: take calls, stop: "tool_calls", usage: no_usage())),
+    )
+    list.push(
+        mut messages,
+        ToolResult(
+            "t1",
+            Returned(Inline(laws_bytes("sunny"))),
+            lash.Presented(text: "sunny", error: false),
+        ),
+    )
+    list.push(
+        mut messages,
+        ToolResult(
+            "t2",
+            Failed("clock offline"),
+            lash.Presented(text: "failed: clock offline", error: true),
+        ),
+    )
+    let mut tools: List[lash.ToolDef] = list.new()
+    list.push(
+        mut tools,
+        lash.ToolDef(
+            name: "get_weather",
+            about: "weather",
+            input: "{\"type\":\"object\"}",
+            rev: 1u64,
+            catalog: None,
+        ),
+    )
+    let mut system: List[String] = list.new()
+    list.push(mut system, "be brief")
+    lash.Request(
+        route: "m",
+        system: take system,
+        tools: take tools,
+        messages: take messages,
+        key: laws_bytes("k"),
+        stream: true,
+        warm: false,
+    )
+}
+
+fn laws_model(d: Dialect) -> Model {
+    Model(dialect: d, name: "gpt-x", max_tokens: 1024u64, cache_control: Off)
+}
+
+fn text_is(x: std.json.Json, p: String, want: String) -> bool {
+    match std.json.pointer(x, p) {
+        Some(Str(t)) => text.as_string(t) == want,
+        _ => false
+    }
+}
+
+fn bool_is(x: std.json.Json, p: String, want: bool) -> bool {
+    match std.json.pointer(x, p) {
+        Some(True) => want,
+        Some(False) => !want,
+        _ => false
+    }
+}
+
+fn object_at(x: std.json.Json, p: String) -> bool {
+    match std.json.pointer(x, p) {
+        Some(Obj(_)) => true,
+        _ => false
+    }
+}
+
+fn missing(x: std.json.Json, p: String) -> bool {
+    match std.json.pointer(x, p) {
+        None => true,
+        _ => false
+    }
+}
+
+// Law RB1: the create body is one nonstreaming background job in the
+// Responses input-item shape: system text is `instructions`; each assistant
+// call is a `function_call` item whose arguments are a JSON string; each tool
+// result is its own `function_call_output` item; function tools are sent with
+// `strict: false`. Nothing streaming-only is sent, whatever the request asked.
+// Answers the failing check, or 0.
+@test
+fn test_create_body_is_one_background_job() -> Result[(), u64] {
+    let Ok(take body) = create_body(laws_model(OpenAi), laws_request()) else {
+        return Error(1u64)
+    }
+    let failed = region r {
+        match std.json.parse(r, body) {
+            Ok(x) => {
+                if !bool_is(x, "/background", true) {
+                    2u64
+                } else if !bool_is(x, "/stream", false) {
+                    3u64
+                } else if !bool_is(x, "/store", true) {
+                    4u64
+                } else if missing(x, "/max_output_tokens") {
+                    5u64
+                } else if !text_is(x, "/instructions", "be brief") {
+                    6u64
+                } else if !text_is(x, "/tools/0/type", "function")
+                    || !text_is(x, "/tools/0/name", "get_weather")
+                    || !object_at(x, "/tools/0/parameters")
+                    || !bool_is(x, "/tools/0/strict", false) {
+                    7u64
+                } else if !text_is(x, "/input/0/type", "message")
+                    || !text_is(x, "/input/0/role", "user")
+                    || !text_is(x, "/input/0/content", "weather and time in Paris?") {
+                    8u64
+                } else if !text_is(x, "/input/1/type", "function_call")
+                    || !text_is(x, "/input/1/call_id", "t1")
+                    || !text_is(x, "/input/1/name", "get_weather")
+                    || !text_is(x, "/input/1/arguments", "{\"location\":\"Paris\"}") {
+                    9u64
+                } else if !text_is(x, "/input/2/call_id", "t2")
+                    || !text_is(x, "/input/2/arguments", "{}") {
+                    10u64
+                } else if !text_is(x, "/input/3/type", "function_call_output")
+                    || !text_is(x, "/input/3/call_id", "t1")
+                    || !text_is(x, "/input/3/output", "sunny") {
+                    11u64
+                } else if !text_is(x, "/input/4/call_id", "t2")
+                    || !text_is(x, "/input/4/output", "failed: clock offline") {
+                    12u64
+                } else if !missing(x, "/input/5")
+                    || !missing(x, "/messages")
+                    || !missing(x, "/stream_options")
+                    || !missing(x, "/max_completion_tokens") {
+                    13u64
+                } else {
+                    0u64
+                }
+            },
+            Error(_) => 14u64,
+        }
+    }
+    if failed != 0u64 {
+        return Error(failed)
+    }
+    // Refused before any byte is sent: a Chat-only route, keep-warm, and a
+    // request with nothing to answer.
+    if let Ok(_) = create_body(laws_model(Anthropic), laws_request()) {
+        return Error(20u64)
+    }
+    let mut warm = laws_request()
+    warm.warm = true
+    if let Ok(_) = create_body(laws_model(OpenAi), warm) {
+        return Error(21u64)
+    }
+    let mut empty = laws_request()
+    empty.messages = list.new()
+    if let Ok(_) = create_body(laws_model(OpenAi), empty) {
+        return Error(22u64)
+    }
+    Ok(())
+}
+
+// Law RI1: a response id is accepted only when it is one safe path segment of
+// the documented `resp_` form. Answers the index of the first wrong verdict.
+@test
+fn test_response_ids_are_single_safe_segments() -> Result[(), u64] {
+    let mut long = string.from("resp_")
+    while string.byte_len(long) < 129u64 {
+        string.push(mut long, "a")
+    }
+    let mut longest = string.from("resp_")
+    while string.byte_len(longest) < 128u64 {
+        string.push(mut longest, "a")
+    }
+    let cases: List[(String, bool)] = [
+        (string.from(JOB), true),
+        (string.from("resp_A-b_9"), true),
+        (take longest, true),
+        (take long, false),
+        (string.from(""), false),
+        (string.from("resp_"), false),
+        (string.from("msg_67ccd2bed1ec"), false),
+        (string.from("resp_../x"), false),
+        (string.from("resp_a/b"), false),
+        (string.from("resp_a?b=c"), false),
+        (string.from("resp_a#b"), false),
+        (string.from("resp_%2e%2e"), false),
+        (string.from("resp_a b"), false),
+        (string.from("resp_é"), false),
+        (string.from("RESP_abc"), false),
+    ]
+    for i in 0u64 .. list.len(cases) {
+        let (id, want) = view cases[i]
+        if valid_response_id(id) != want {
+            return Error(i)
+        }
+    }
+    Ok(())
+}
+
+// ---- decoding ----
+fn job_json(status: String, rest: String) -> Bytes {
+    let mut out = string.from("{\"id\":\"")
+    string.push(mut out, JOB)
+    string.push(
+        mut out,
+        "\",\"object\":\"response\",\"created_at\":1741476542,\"model\":\"gpt-x\",\"background\":true,\"status\":\"",
+    )
+    string.push(mut out, status)
+    string.push(mut out, "\"")
+    string.push(mut out, rest)
+    string.push(mut out, "}")
+    string.into_bytes(take out)
+}
+
+fn usage_json() -> String {
+    ",\"usage\":{\"input_tokens\":36,\"input_tokens_details\":{\"cached_tokens\":4,\"cache_write_tokens\":0},\"output_tokens\":87,\"output_tokens_details\":{\"reasoning_tokens\":64},\"total_tokens\":123}"
+}
+
+fn tool_output() -> String {
+    ",\"error\":null,\"incomplete_details\":null,\"output\":[{\"type\":\"reasoning\",\"id\":\"rs_1\",\"summary\":[]},{\"type\":\"message\",\"id\":\"msg_1\",\"status\":\"completed\",\"role\":\"assistant\",\"content\":[{\"type\":\"output_text\",\"text\":\"Checking\",\"annotations\":[]},{\"type\":\"output_text\",\"text\":\" now.\",\"annotations\":[]}]},{\"type\":\"function_call\",\"id\":\"fc_1\",\"call_id\":\"call_abc\",\"name\":\"get_weather\",\"arguments\":\"{\\\"location\\\":\\\"Paris\\\"}\",\"status\":\"completed\"}],\"parallel_tool_calls\":true,\"tool_choice\":\"auto\",\"tools\":[]"
+}
+
+fn with_usage(rest: String) -> String {
+    let mut out = string.from(rest)
+    string.push(mut out, usage_json())
+    take out
+}
+
+fn call_arg_is(c: lash.Call, pointer: String, want: String) -> bool {
+    let Inline(raw) = view c.args else {
+        return false
+    }
+    let Ok(take s) = string.from_utf8(clone(raw)) else {
+        return false
+    }
+    region r {
+        match std.json.parse(r, s) {
+            Ok(x) => text_is(x, pointer, want),
+            Error(_) => false,
+        }
+    }
+}
+
+// 36 input tokens of which 4 were cached, 87 output tokens of which 64 were
+// reasoning, as the usage fixture says.
+fn usage_ok(u: lash.Usage) -> bool {
+    u.input == 36u64
+        && u.output == 87u64
+        && u.cache_read == 4u64
+        && u.cache_write == 0u64
+        && u.reasoning == 64u64
+        && !u.input_excludes_cache
+}
+
+fn decode(take raw: Bytes) -> Result[JobStatus, lash.ModelFault] {
+    decode_job(bounds(), None, take raw)
+}
+
+fn is_rejected(got: Result[JobStatus, lash.ModelFault]) -> bool {
+    match got {
+        Error(Rejected(_)) => true,
+        _ => false
+    }
+}
+
+fn failed_as(
+    got: Result[JobStatus, lash.ModelFault],
+    want_reason: String,
+    want_usage: bool,
+) -> bool {
+    match got {
+        Ok(FailedJob(id, why, usage)) => id == JOB
+            && why == want_reason
+            && match usage {
+                Some(u) => want_usage && usage_ok(u),
+                None => !want_usage,
+            },
+        _ => false
+    }
+}
+
+// Law RD1: each documented terminal state decodes to its JobStatus. Pending
+// states carry only the id; a completed job carries the whole answer and its
+// usage; refusal, failure, cancellation and incompleteness are failures that
+// keep whatever usage the provider reported. Answers the failing case, or 0.
+@test
+fn test_documented_job_states_decode() -> Result[(), u64] {
+    match decode(job_json("queued", "")) {
+        Ok(PendingJob(id)) if id == JOB => (),
+        _ => return Error(1u64)
+    }
+    match decode(job_json("in_progress", ",\"output\":[],\"usage\":null")) {
+        Ok(PendingJob(id)) if id == JOB => (),
+        _ => return Error(2u64)
+    }
+    match decode(job_json("completed", with_usage(tool_output()))) {
+        Ok(CompleteJob(id, a)) => if id != JOB
+            || a.text != "Checking now."
+            || list.len(a.calls) != 1u64
+            || a.calls[0].id != "call_abc"
+            || a.calls[0].name != "get_weather"
+            || !call_arg_is(a.calls[0], "/location", "Paris")
+            || a.stop != "tool_calls"
+            || !usage_ok(a.usage) {
+            return Error(3u64)
+        },
+        _ => return Error(4u64)
+    }
+    let text_only = with_usage(
+        ",\"output\":[{\"type\":\"message\",\"id\":\"msg_1\",\"status\":\"completed\",\"role\":\"assistant\",\"content\":[{\"type\":\"output_text\",\"text\":\"Sunny.\",\"annotations\":[]}]}]",
+    )
+    match decode(job_json("completed", text_only)) {
+        Ok(CompleteJob(_, a)) => if a.text != "Sunny." || list.len(a.calls) != 0u64 || a.stop != "stop" {
+            return Error(5u64)
+        },
+        _ => return Error(6u64)
+    }
+    let refused = with_usage(
+        ",\"output\":[{\"type\":\"message\",\"id\":\"msg_1\",\"status\":\"completed\",\"role\":\"assistant\",\"content\":[{\"type\":\"refusal\",\"refusal\":\"I can't help with that.\"}]}]",
+    )
+    if !failed_as(decode(job_json("completed", refused)), "refused: I can't help with that.", true) {
+        return Error(7u64)
+    }
+    let incomplete = with_usage(
+        ",\"incomplete_details\":{\"reason\":\"max_output_tokens\"},\"output\":[{\"type\":\"message\",\"id\":\"msg_1\",\"status\":\"incomplete\",\"role\":\"assistant\",\"content\":[{\"type\":\"output_text\",\"text\":\"Chec\",\"annotations\":[]}]}]",
+    )
+    if !failed_as(decode(job_json("incomplete", incomplete)), "incomplete: max_output_tokens", true) {
+        return Error(8u64)
+    }
+    let failed = ",\"error\":{\"code\":\"server_error\",\"message\":\"The model failed.\"},\"output\":[],\"usage\":null"
+    if !failed_as(decode(job_json("failed", failed)), "failed: server_error: The model failed.", false) {
+        return Error(9u64)
+    }
+    if !failed_as(decode(job_json("cancelled", ",\"output\":[]")), "cancelled", false) {
+        return Error(10u64)
+    }
+    // A provider message that looks like a key is dropped from the reason.
+    let leaked = ",\"error\":{\"code\":\"server_error\",\"message\":\"bad key sk-abc123\"}"
+    if !failed_as(decode(job_json("failed", leaked)), "failed: server_error", false) {
+        return Error(11u64)
+    }
+    Ok(())
+}
+
+// Law RD2: nothing is derived from a reply that is not exactly a readable
+// background Response for the job asked about. Answers the index of the first
+// reply that was not Rejected.
+@test
+fn test_unreadable_jobs_are_rejected() -> Result[(), u64] {
+    let mut cases: List[Bytes] = list.new()
+    // 0: completed without usage
+    list.push(mut cases, job_json("completed", tool_output()))
+    // 1: completed with arguments that are not JSON
+    list.push(
+        mut cases,
+        job_json(
+            "completed",
+            with_usage(
+                ",\"output\":[{\"type\":\"function_call\",\"call_id\":\"call_abc\",\"name\":\"get_weather\",\"arguments\":\"{\\\"location\\\":\",\"status\":\"completed\"}]",
+            ),
+        ),
+    )
+    // 2: an unknown status
+    list.push(mut cases, job_json("paused", ""))
+    // 3: a repeated member, so the status is ambiguous
+    list.push(mut cases, job_json("completed", ",\"status\":\"queued\""))
+    // 4: an output item for a tool that was never offered
+    list.push(
+        mut cases,
+        job_json(
+            "completed",
+            with_usage(",\"output\":[{\"type\":\"web_search_call\",\"id\":\"ws_1\",\"status\":\"completed\"}]"),
+        ),
+    )
+    // 5: a total that is not input plus output
+    list.push(
+        mut cases,
+        job_json(
+            "completed",
+            ",\"output\":[],\"usage\":{\"input_tokens\":36,\"output_tokens\":87,\"total_tokens\":100}",
+        ),
+    )
+    // 6: more cached input than input
+    list.push(
+        mut cases,
+        job_json(
+            "completed",
+            ",\"output\":[],\"usage\":{\"input_tokens\":3,\"input_tokens_details\":{\"cached_tokens\":4},\"output_tokens\":1,\"total_tokens\":4}",
+        ),
+    )
+    // 7: a terminal failure whose usage is unreadable
+    list.push(
+        mut cases,
+        job_json("failed", ",\"usage\":{\"input_tokens\":\"many\",\"output_tokens\":1}"),
+    )
+    // 8: a completed job that also reports an error
+    list.push(
+        mut cases,
+        job_json(
+            "completed",
+            with_usage(",\"error\":{\"code\":\"server_error\",\"message\":\"x\"},\"output\":[]"),
+        ),
+    )
+    // 9: an output message that is still in progress
+    list.push(
+        mut cases,
+        job_json(
+            "completed",
+            with_usage(
+                ",\"output\":[{\"type\":\"message\",\"status\":\"in_progress\",\"role\":\"assistant\",\"content\":[]}]",
+            ),
+        ),
+    )
+    // 10: not a background response
+    list.push(
+        mut cases,
+        laws_bytes(
+            "{\"id\":\"resp_1\",\"object\":\"response\",\"background\":false,\"status\":\"queued\"}",
+        ),
+    )
+    // 11: an id that cannot be a path segment
+    list.push(
+        mut cases,
+        laws_bytes(
+            "{\"id\":\"resp_../x\",\"object\":\"response\",\"background\":true,\"status\":\"queued\"}",
+        ),
+    )
+    // 12: a Chat Completions object
+    list.push(
+        mut cases,
+        laws_bytes(
+            "{\"id\":\"resp_1\",\"object\":\"chat.completion\",\"background\":true,\"status\":\"queued\"}",
+        ),
+    )
+    // 13: an error envelope with HTTP 200
+    list.push(
+        mut cases,
+        laws_bytes("{\"error\":{\"message\":\"bad\",\"type\":\"invalid_request_error\"}}"),
+    )
+    for i in 0u64 .. list.len(cases) {
+        if !is_rejected(decode(clone(cases[i]))) {
+            return Error(i)
+        }
+    }
+    // 100: the right shape for another job than the one retrieved
+    let elsewhere = decode_job(bounds(), Some(string.from(OTHER_JOB)), job_json("queued", ""))
+    if !is_rejected(elsewhere) {
+        return Error(100u64)
+    }
+    // 101: answer text past its bound
+    let mut tight = bounds()
+    tight.text_bytes = 8u64
+    if !is_rejected(decode_job(tight, None, job_json("completed", with_usage(tool_output())))) {
+        return Error(101u64)
+    }
+    Ok(())
+}
+
+// ---- transport over a simulated TLS network ----
+//
+// The fake provider accepts one connection, reads the request body, answers
+// with a scripted reply and closes. It then keeps listening and counts any
+// further connection, so a client that retried behind the caller's back is
+// seen. std.sim.net confirms a SendSecret without delivering it, so the
+// request head, which carries the key, never reaches the fake.
+const FAKE_PEER: String = "api.openai.test"
+
+type FakeLink: send {
+    tasks: Tasks,
+    net: Net,
+    port: Served[NetOp],
+    clock: Clock,
+    plan: std.sim.world.Plan
+}
+
+fn fake_clock(take input: std.sim.world.World) waits {
+    let mut world = take input
+    std.sim.world.run(mut world)
+}
+
+fn fake_link(take input: FakeLink) waits {
+    let FakeLink(tasks, net, port: take port, clock: clock, plan: take initial) = take input
+    let mut plan = take initial
+    let mut cfg = std.sim.net.defaults()
+    cfg.queue_bytes = 8u64
+    let mut link = std.sim.net.new(cfg)
+    std.sim.net.handshake_as(
+        mut link,
+        string.from(FAKE_PEER),
+        Ok(Handshake(protocol: Some(0), peer: (0, 0, 0, 0))),
+    )
+    let _ = std.sim.net.serve(tasks, net, link, mut plan, clock, take port)
+}
+
+type FakeJob: send {
+    listener: Listener,
+    clock: Clock,
+    reply: Bytes,
+    expect: u64,
+    heard: Sender[(Bytes, u64)]
+}
+
+fn fake_until(clock: Clock) -> Until {
+    At(clock, host.mono_ns(clock) + 5000000000u64)
+}
+
+fn fake_provider(take s: FakeJob) -> () waits {
+    let FakeJob(
+        listener: take l,
+        clock: clock,
+        reply: take reply,
+        expect: expect,
+        heard: heard,
+    ) = take s
+    let mut listener = take l
+    let mut got: Bytes = list.with_capacity(65536u64)
+    let mut connections = 0u64
+    if let Ok((socket, _)) = host.accept(mut listener, fake_until(clock)) {
+        connections += 1u64
+        let (take input, take output) = net.split(take socket)
+        let mut r = take input
+        let mut w = take output
+        while list.len(got) < expect {
+            let Ok(k) = host.recv_bounded(mut r, mut got, 65536u64, fake_until(clock)) else {
+                break
+            }
+            if k == 0u64 {
+                break
+            }
+        }
+        let end = list.len(reply)
+        let mut at = 0u64
+        while at < end {
+            let Ok(k) = host.send_pair(mut w, list.slice(reply, at, end), b"", fake_until(clock)) else {
+                break
+            }
+            if k == 0u64 {
+                break
+            }
+            at += k
+        }
+    }
+    while let Ok((_, _)) = host.accept(mut listener, fake_until(clock)) {
+        connections += 1u64
+    }
+    let _ = channel.send(heard, (take got, connections))
+}
+
+fn fake_reply(status: String, body: Bytes) -> Bytes {
+    let mut out = string.from("HTTP/1.1 ")
+    string.push(mut out, status)
+    string.push(mut out, "\r\nContent-Type: application/json\r\nConnection: close\r\n\r\n")
+    let mut raw = string.into_bytes(take out)
+    for b in body {
+        list.push(mut raw, b)
+    }
+    take raw
+}
+
+fn fake_route(at: Addr) -> Provider {
+    let mut uses = string.from("tls_send(")
+    string.push(mut uses, FAKE_PEER)
+    string.push(mut uses, ")")
+    Provider(
+        model: laws_model(OpenAi),
+        endpoint: Endpoint(
+            address: at,
+            authority: FAKE_PEER,
+            prefix: "",
+            security: Https(FAKE_PEER, System),
+        ),
+        key: result.unwrap(secret.seal(laws_bytes("sk-test-0001"), uses)),
+        bounds: bounds(),
+        deadline_ms: 5000u64,
+    )
+}
+
+type JobCall: send = CreateCall | RetrieveCall(String) | CancelCall(String)
+
+// One call in a fresh simulated world. With `reply` = None nobody listens.
+// Answers the result, the request body the fake heard and how many
+// connections it accepted.
+fn fake_exchange(
+    tasks: Tasks,
+    seed: u64,
+    take call: JobCall,
+    take reply: Option[Bytes],
+) -> (Result[JobStatus, lash.ModelFault], String, u64) waits {
+    let (initial, clock) = std.sim.world.new(seed, 0u64, 0u64)
+    let mut world = take initial
+    let plan = std.sim.world.detach(mut world)
+    let timer = task.spawn(tasks, bytes 65536u64, take world, fake_clock)
+    let (n, port) = provide.net(bytes 4096u64)
+    let link = task.spawn(
+        tasks,
+        bytes 4194304u64,
+        FakeLink(tasks, net: n, port: take port, clock: clock, plan: take plan),
+        fake_link,
+    )
+    let (listener, at) = result.unwrap(host.listen(n, std.net.localhost(0u16), 1u16))
+    let p = fake_route(at)
+    let expect = match call {
+        CreateCall => match create_body(p.model, laws_request()) {
+            Ok(b) => string.byte_len(b),
+            Error(_) => 0u64,
+        },
+        _ => 0u64,
+    }
+    let mut said = string.new()
+    let mut connections = 0u64
+    let got = match take reply {
+        None => {
+            let _ = take listener
+            run_call(n, clock, p, take call)
+        },
+        Some(take bytes_out) => {
+            let (heard, hears): (Sender[(Bytes, u64)], Receiver[(Bytes, u64)]) = channel.new(1u64)
+            let server = task.spawn(
+                tasks,
+                bytes 1048576u64,
+                FakeJob(
+                    listener: take listener,
+                    clock: clock,
+                    reply: take bytes_out,
+                    expect: expect,
+                    heard: take heard,
+                ),
+                fake_provider,
+            )
+            let answered = run_call(n, clock, p, take call)
+            if let Ok((take b, count)) = channel.receive(hears) {
+                connections = count
+                if let Ok(take s) = string.from_utf8(take b) {
+                    said = take s
+                }
+            }
+            let _ = task.join(take server)
+            take answered
+        },
+    }
+    drop(take n)
+    let _ = task.join(take link)
+    let _ = task.join(take timer)
+    (take got, take said, connections)
+}
+
+fn run_call(
+    n: Net,
+    clock: Clock,
+    p: Provider,
+    take call: JobCall,
+) -> Result[JobStatus, lash.ModelFault] waits {
+    match take call {
+        CreateCall => create_response(n, clock, p, laws_request()),
+        RetrieveCall(take id) => retrieve_response(n, clock, p, id),
+        CancelCall(take id) => cancel_response(n, clock, p, id),
+    }
+}
+
+fn contains(s: String, part: String) -> bool {
+    string.find(s, 0u64, part) != None
+}
+
+fn is_doubt(got: Result[JobStatus, lash.ModelFault]) -> bool {
+    match got {
+        Error(StreamDropped(_)) => true,
+        _ => false
+    }
+}
+
+// Law RT1: create is one connection and one request, never retried. A create
+// that could not have reached the provider is Rejected; once it has been sent,
+// any reply that does not name a job or refuse it outright leaves the job in
+// doubt, because the provider may hold it. Retrieve and cancel name a job the
+// caller already holds, so their unreadable replies are Rejected instead.
+// Answers the failing check, or 0.
+@test
+fn test_create_is_sent_once_and_doubted_after_send(
+    tasks: Tasks,
+    seed_grant: Env,
+) -> Result[(), u64] waits {
+    let seed = match std.sim.world.test_seed(seed_grant) {
+        Some(n) => n,
+        None => 0u64
+    }
+    let (nobody, _, _) = fake_exchange(tasks, seed, CreateCall, None)
+    if !is_rejected(nobody) {
+        return Error(1u64)
+    }
+    let (
+        queued,
+        heard,
+        count,
+    ) = fake_exchange(tasks, seed, CreateCall, Some(fake_reply("200 OK", job_json("queued", ""))))
+    match queued {
+        Ok(PendingJob(id)) if id == JOB => (),
+        _ => return Error(2u64)
+    }
+    if count != 1u64 || !contains(heard, "\"background\":true") || !contains(heard, "\"stream\":false") {
+        return Error(3u64)
+    }
+    let (
+        garbled,
+        _,
+        garbled_count,
+    ) = fake_exchange(tasks, seed, CreateCall, Some(fake_reply("200 OK", laws_bytes("{\"id\":"))))
+    if !is_doubt(garbled) || garbled_count != 1u64 {
+        return Error(4u64)
+    }
+    let (silent, _, silent_count) = fake_exchange(tasks, seed, CreateCall, Some(list.new()))
+    if !is_doubt(silent) || silent_count != 1u64 {
+        return Error(5u64)
+    }
+    let (
+        overloaded,
+        _,
+        overloaded_count,
+    ) = fake_exchange(
+        tasks,
+        seed,
+        CreateCall,
+        Some(fake_reply(
+            "503 Service Unavailable",
+            laws_bytes("{\"error\":{\"message\":\"overloaded\",\"type\":\"server_error\"}}"),
+        )),
+    )
+    if !is_doubt(overloaded) || overloaded_count != 1u64 {
+        return Error(6u64)
+    }
+    let (
+        refused,
+        _,
+        _,
+    ) = fake_exchange(
+        tasks,
+        seed,
+        CreateCall,
+        Some(fake_reply(
+            "400 Bad Request",
+            laws_bytes("{\"error\":{\"message\":\"bad\",\"type\":\"invalid_request_error\"}}"),
+        )),
+    )
+    match refused {
+        Error(Rejected(why)) if why == "HTTP 400: bad" => (),
+        _ => return Error(7u64)
+    }
+    let (
+        throttled,
+        _,
+        _,
+    ) = fake_exchange(
+        tasks,
+        seed,
+        CreateCall,
+        Some(fake_reply(
+            "429 Too Many Requests",
+            laws_bytes("{\"error\":{\"message\":\"slow down\",\"type\":\"requests\",\"code\":\"rate_limit_exceeded\"}}"),
+        )),
+    )
+    match throttled {
+        Error(Throttled(_, _)) => (),
+        _ => return Error(8u64)
+    }
+    let (
+        done,
+        _,
+        _,
+    ) = fake_exchange(
+        tasks,
+        seed,
+        RetrieveCall(string.from(JOB)),
+        Some(fake_reply("200 OK", job_json("completed", with_usage(tool_output())))),
+    )
+    match done {
+        Ok(CompleteJob(id, a)) => if id != JOB || a.stop != "tool_calls" || !usage_ok(a.usage) {
+            return Error(9u64)
+        },
+        _ => return Error(10u64)
+    }
+    let (
+        unreadable,
+        _,
+        _,
+    ) = fake_exchange(
+        tasks,
+        seed,
+        RetrieveCall(string.from(JOB)),
+        Some(fake_reply("200 OK", laws_bytes("{\"id\":"))),
+    )
+    if !is_rejected(unreadable) {
+        return Error(11u64)
+    }
+    let (
+        gone,
+        _,
+        _,
+    ) = fake_exchange(
+        tasks,
+        seed,
+        RetrieveCall(string.from(JOB)),
+        Some(fake_reply(
+            "404 Not Found",
+            laws_bytes("{\"error\":{\"message\":\"No response found\",\"type\":\"invalid_request_error\"}}"),
+        )),
+    )
+    match gone {
+        Error(Rejected(why)) if why == "HTTP 404: No response found" => (),
+        _ => return Error(12u64)
+    }
+    let (
+        cancelled,
+        _,
+        _,
+    ) = fake_exchange(
+        tasks,
+        seed,
+        CancelCall(string.from(JOB)),
+        Some(fake_reply("200 OK", job_json("cancelled", ",\"output\":[],\"usage\":null"))),
+    )
+    if !failed_as(cancelled, "cancelled", false) {
+        return Error(13u64)
+    }
+    // An id that is not one safe segment is refused before anything is sent:
+    // a listening fake sees no connection.
+    let (
+        unsafe_id,
+        _,
+        unsafe_count,
+    ) = fake_exchange(
+        tasks,
+        seed,
+        RetrieveCall(string.from("resp_../files")),
+        Some(fake_reply("200 OK", job_json("queued", ""))),
+    )
+    if !is_rejected(unsafe_id) || unsafe_count != 0u64 {
+        return Error(14u64)
+    }
+    Ok(())
+}

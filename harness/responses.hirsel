@@ -1,0 +1,644 @@
+// Module provider: an opt-in OpenAI Responses adapter that runs one model call
+// as a background job (POST /v1/responses with `background: true`), then reads
+// or cancels that job by its response id. The core holds the id durably and
+// decides when to poll; this file only speaks the wire.
+//
+// Create is sent once. Nothing here retries, and no Idempotency-Key is sent,
+// so a remote duplicate is never assumed to be deduplicated. After the create
+// request has started, any answer that does not name a valid job is in doubt
+// (StreamDropped): the provider may hold a job we cannot name. HTTP 4xx and 429
+// remain definite refusals. Retrieve and cancel name a job the caller already
+// holds, so a malformed reply there is Rejected and the caller keeps its ticket.
+//
+// `store: true` is sent because retrieval by id needs a stored response; the
+// provider keeps it under its own retention policy until the core deletes it.
+
+// The job a response id names. CompleteJob holds the validated answer.
+// FailedJob(id, reason, usage) is every terminal non-success: failed,
+// cancelled, incomplete, or a completed response whose output is a refusal.
+// `usage` is the provider's report when it sent one.
+pub type JobStatus: codec + send =
+    PendingJob(String)
+    | CompleteJob(String, lash.Answer)
+    | FailedJob(String, String, Option[lash.Usage])
+
+const RESPONSE_ID_PREFIX: String = "resp_"
+
+const MAX_RESPONSE_ID_BYTES: u64 = 128u64
+
+const MAX_REASON_BYTES: u64 = 1024u64
+
+// A response id is `resp_` and at least one more byte of [A-Za-z0-9_-], at most
+// 128 bytes in all. It is a single path segment that needs no escaping and can
+// never be a dot segment or carry a query.
+pub fn valid_response_id(id: String) -> bool {
+    let n = string.byte_len(id)
+    if n <= string.byte_len(RESPONSE_ID_PREFIX) || n > MAX_RESPONSE_ID_BYTES {
+        return false
+    }
+    if !string.starts_with(id, RESPONSE_ID_PREFIX) {
+        return false
+    }
+    for b in string.as_bytes(id) {
+        if !(int.is_ascii_alpha(b) || int.is_ascii_digit(b) || b == b'_' || b == b'-') {
+            return false
+        }
+    }
+    true
+}
+
+// Starts one background job. Waits only for the create reply, which is usually
+// `queued`; a job that has already ended is returned as it is.
+pub fn create_response(
+    n: Net,
+    clock: Clock,
+    p: Provider,
+    take req: lash.Request,
+) -> Result[JobStatus, lash.ModelFault] waits {
+    let text = match create_body(p.model, req) {
+        Ok(take text) => take text,
+        Error(take why) => return Error(Rejected(take why))
+    }
+    job_request(n, clock, p, "POST", jobs_path(p), text, None)
+}
+
+// Reads the job `id` names.
+pub fn retrieve_response(
+    n: Net,
+    clock: Clock,
+    p: Provider,
+    id: String,
+) -> Result[JobStatus, lash.ModelFault] waits {
+    if !valid_response_id(id) {
+        return Error(Rejected("response id is not valid"))
+    }
+    let mut target = jobs_path(p)
+    string.push(mut target, "/")
+    string.push(mut target, id)
+    job_request(n, clock, p, "GET", take target, "", Some(string.from(id)))
+}
+
+// Asks the provider to cancel the job `id` names and returns what it then
+// reports. Cancelling a job that has already ended reports that end.
+pub fn cancel_response(
+    n: Net,
+    clock: Clock,
+    p: Provider,
+    id: String,
+) -> Result[JobStatus, lash.ModelFault] waits {
+    if !valid_response_id(id) {
+        return Error(Rejected("response id is not valid"))
+    }
+    let mut target = jobs_path(p)
+    string.push(mut target, "/")
+    string.push(mut target, id)
+    string.push(mut target, "/cancel")
+    job_request(n, clock, p, "POST", take target, "", Some(string.from(id)))
+}
+
+// ---- request body ----
+fn create_body(m: Model, req: lash.Request) -> Result[String, String] {
+    if m.dialect != OpenAi {
+        return Error("background responses need an OpenAI route")
+    }
+    if req.warm {
+        return Error("keep-warm cannot run as a background response")
+    }
+    if m.max_tokens == 0u64 {
+        return Error("a background response needs a positive output limit")
+    }
+    checked(req)?
+    if !has_input(req.messages) {
+        return Error("a background response needs input")
+    }
+    let mut out = string.with_capacity(estimated_body_bytes(m, req))
+    std.json.write(
+        mut out,
+        false,
+        fn(doc, mut document_out) {
+            std.json.object(
+                doc,
+                mut document_out,
+                0u64,
+                fn(w, mut object_out, mut items) {
+                    responses_body(w, mut object_out, mut items, m, req)
+                },
+            )
+        },
+    )
+    Ok(take out)
+}
+
+fn has_input(messages: List[lash.Entry]) -> bool {
+    for e in messages {
+        match e {
+            User(_) | Inform(_) | ToolResult(_, _, _) => return true,
+            Assistant(a) => if string.byte_len(a.text) > 0u64 || list.len(a.calls) > 0u64 {
+                return true
+            },
+            _ => (),
+        }
+    }
+    false
+}
+
+fn responses_body(
+    w: std.json.Writer,
+    mut out: String,
+    mut items: std.json.Items,
+    m: Model,
+    req: lash.Request,
+) {
+    member_string(w, mut out, mut items, "model", m.name)
+    std.json.write_member(w, mut out, mut items, "background")
+    std.json.write_bool(w, mut out, true)
+    std.json.write_member(w, mut out, mut items, "stream")
+    std.json.write_bool(w, mut out, false)
+    std.json.write_member(w, mut out, mut items, "store")
+    std.json.write_bool(w, mut out, true)
+    std.json.write_member(w, mut out, mut items, "max_output_tokens")
+    let _ = std.json.write_u64(w, mut out, m.max_tokens)
+    if list.len(req.system) > 0u64 {
+        let mut prompt = string.new()
+        string.join(mut prompt, req.system, "\n\n")
+        member_string(w, mut out, mut items, "instructions", prompt)
+    }
+    if list.len(req.tools) > 0u64 {
+        std.json.write_member(w, mut out, mut items, "tools")
+        std.json.array(
+            w,
+            mut out,
+            items.depth,
+            fn(tw, mut tools_out, mut tools) {
+                for t in req.tools {
+                    std.json.element(tw, mut tools_out, mut tools)
+                    std.json.object(
+                        tw,
+                        mut tools_out,
+                        tools.depth,
+                        fn(ow, mut object_out, mut o) {
+                            member_string(ow, mut object_out, mut o, "type", "function")
+                            member_string(ow, mut object_out, mut o, "name", t.name)
+                            member_string(ow, mut object_out, mut o, "description", t.about)
+                            member_raw(ow, mut object_out, mut o, "parameters", t.input)
+                            // Responses function tools are strict unless told
+                            // otherwise; Lash schemas are not written for that.
+                            std.json.write_member(ow, mut object_out, mut o, "strict")
+                            std.json.write_bool(ow, mut object_out, false)
+                        },
+                    )
+                }
+            },
+        )
+    }
+    std.json.write_member(w, mut out, mut items, "input")
+    std.json.array(
+        w,
+        mut out,
+        items.depth,
+        fn(iw, mut input_out, mut inputs) {
+            for e in req.messages {
+                match e {
+                    User(text) => input_message(iw, mut input_out, mut inputs, "user", text),
+                    Inform(text) => input_message(iw, mut input_out, mut inputs, "user", text),
+                    Assistant(a) => {
+                        if string.byte_len(a.text) > 0u64 {
+                            input_message(iw, mut input_out, mut inputs, "assistant", a.text)
+                        }
+                        for c in a.calls {
+                            let Ok(args) = args_text(c.args) else {
+                                continue
+                            }
+                            std.json.element(iw, mut input_out, mut inputs)
+                            std.json.object(
+                                iw,
+                                mut input_out,
+                                inputs.depth,
+                                fn(cw, mut call_out, mut f) {
+                                    member_string(cw, mut call_out, mut f, "type", "function_call")
+                                    member_string(cw, mut call_out, mut f, "call_id", c.id)
+                                    member_string(cw, mut call_out, mut f, "name", c.name)
+                                    member_string(cw, mut call_out, mut f, "arguments", args)
+                                },
+                            )
+                        }
+                    },
+                    ToolResult(id, _, shown) => {
+                        let text = view shown.text
+                        std.json.element(iw, mut input_out, mut inputs)
+                        std.json.object(
+                            iw,
+                            mut input_out,
+                            inputs.depth,
+                            fn(rw, mut result_out, mut r) {
+                                member_string(
+                                    rw,
+                                    mut result_out,
+                                    mut r,
+                                    "type",
+                                    "function_call_output",
+                                )
+                                member_string(rw, mut result_out, mut r, "call_id", id)
+                                member_string(rw, mut result_out, mut r, "output", text)
+                            },
+                        )
+                    },
+                    _ => (),
+                }
+            }
+        },
+    )
+}
+
+fn input_message(
+    w: std.json.Writer,
+    mut out: String,
+    mut inputs: std.json.Items,
+    role: String,
+    text: String,
+) {
+    std.json.element(w, mut out, mut inputs)
+    std.json.object(
+        w,
+        mut out,
+        inputs.depth,
+        fn(ow, mut object_out, mut o) {
+            member_string(ow, mut object_out, mut o, "type", "message")
+            member_string(ow, mut object_out, mut o, "role", role)
+            member_string(ow, mut object_out, mut o, "content", text)
+        },
+    )
+}
+
+// ---- transport ----
+fn jobs_path(p: Provider) -> String {
+    let mut out = string.from(p.endpoint.prefix)
+    string.push(mut out, "/v1/responses")
+    take out
+}
+
+// After a create request has started, a transport or decoding failure leaves
+// the job in doubt: nothing proves the provider refused it.
+fn doubt(create: bool, take fault: lash.ModelFault) -> lash.ModelFault {
+    if !create {
+        return take fault
+    }
+    match take fault {
+        Rejected(take why) => StreamDropped(take why),
+        Transient(take why, _) => StreamDropped(take why),
+        take other => take other,
+    }
+}
+
+// An HTTP error status on create is a refusal (4xx, 429, context) unless it
+// is a server or timeout status, after which the job may still exist.
+fn status_doubt(create: bool, take fault: lash.ModelFault) -> lash.ModelFault {
+    match take fault {
+        Transient(take why, delay) => if create {
+            StreamDropped(take why)
+        } else {
+            Transient(take why, delay)
+        },
+        take other => take other,
+    }
+}
+
+// One request with no retry. `expect` is the id a retrieve or cancel names;
+// create has none.
+fn job_request(
+    n: Net,
+    clock: Clock,
+    p: Provider,
+    method: String,
+    take target: String,
+    text: String,
+    take expect: Option[String],
+) -> Result[JobStatus, lash.ModelFault] waits {
+    if p.model.dialect != OpenAi {
+        return Error(Rejected("background responses need an OpenAI route"))
+    }
+    let create = expect == None
+    let deadline = std.clock.deadline_after_ms(host.mono_ns(clock), p.deadline_ms)
+    let opened = match p.endpoint.security {
+        Plain => std.http_client.open(n, p.endpoint.address, p.endpoint.authority, clock, deadline),
+        Https(
+            name,
+            trust,
+        ) => std.http_client.open_tls(
+            n,
+            p.endpoint.address,
+            p.endpoint.authority,
+            name,
+            trust,
+            clock,
+            deadline,
+        ),
+    }
+    let mut c = match take opened {
+        Ok(take ready) => take ready,
+        Error(_) => return Error(Rejected("could not connect to the provider")),
+    }
+    let request = std.http_client.Request(
+        method: string.from(method),
+        target: take target,
+        headers: headers(p, false),
+        body: Fixed(string.byte_len(text)),
+    )
+    if let Error(_) = std.http_client.start(mut c, request, deadline) {
+        return Error(doubt(create, send_failure(c, "could not start the request")))
+    }
+    if string.byte_len(text) > 0u64 {
+        if let Error(_) = std.http_client.write(mut c, string.as_bytes(text)) {
+            return Error(doubt(create, send_failure(c, "could not send the request")))
+        }
+    }
+    match std.http_client.finish_request(mut c, p.bounds.body_bytes) {
+        Ok(()) => (),
+        Error(TooLarge) => return Error(doubt(create, Rejected("response body exceeds its bound"))),
+        Error(_) => return Error(StreamDropped("provider did not send a complete response head")),
+    }
+    let (status, delay) = {
+        let head = std.http_client.head(c)
+        (std.http_client.status(head), retry_after(head, host.wall_ms(clock)))
+    }
+    if status != 200u16 {
+        return Error(status_doubt(create, http_fault(mut c, status, delay)))
+    }
+    let raw = match read_body(mut c, p.bounds.body_bytes) {
+        Ok(take raw) => take raw,
+        Error(take fault) => return Error(doubt(create, take fault)),
+    }
+    match decode_job(p.bounds, expect, take raw) {
+        Ok(take job) => Ok(take job),
+        Error(take fault) => Error(doubt(create, take fault)),
+    }
+}
+
+// ---- decoding ----
+fn bad(why: String) -> lash.ModelFault {
+    Rejected(string.from(why))
+}
+
+// One provider-written line for a reason, without likely keys or control
+// bytes, cut at a character boundary.
+fn provider_text(raw: String) -> Option[String] {
+    let take clean = clean_detail(raw)?
+    if string.byte_len(clean) <= MAX_REASON_BYTES {
+        return Some(take clean)
+    }
+    let mut cut = MAX_REASON_BYTES
+    while cut > 0u64 && (string.as_bytes(clean)[cut] & 0xC0u8) == 0x80u8 {
+        cut -= 1u64
+    }
+    Some(string.from(string.slice(clean, 0u64, cut)))
+}
+
+fn add_detail(mut out: String, take detail: Option[String]) {
+    if let Some(take more) = take detail {
+        string.push(mut out, ": ")
+        string.push(mut out, more)
+    }
+}
+
+fn reason(head: String, take detail: Option[String]) -> String {
+    let mut out = string.from(head)
+    add_detail(mut out, take detail)
+    take out
+}
+
+fn null_or_absent(x: std.json.Json, p: String) -> bool {
+    match std.json.pointer(x, p) {
+        None => true,
+        Some(Null) => true,
+        _ => false,
+    }
+}
+
+fn optional_count(x: std.json.Json, p: String) -> Result[u64, lash.ModelFault] {
+    match std.json.pointer(x, p) {
+        None => Ok(0u64),
+        Some(Null) => Ok(0u64),
+        Some(node) => match std.json.as_u64(node) {
+            Some(count) => Ok(count),
+            None => Error(bad("usage count is not a whole number")),
+        },
+    }
+}
+
+// Responses usage: input includes cached input, output includes reasoning,
+// and the total is their sum.
+fn job_usage(x: std.json.Json) -> Result[lash.Usage, lash.ModelFault] {
+    let Some(input) = u64_at(x, "/input_tokens") else {
+        return Error(bad("usage has no input tokens"))
+    }
+    let Some(output) = u64_at(x, "/output_tokens") else {
+        return Error(bad("usage has no output tokens"))
+    }
+    let cache_read = optional_count(x, "/input_tokens_details/cached_tokens")?
+    let cache_write = optional_count(x, "/input_tokens_details/cache_write_tokens")?
+    let reasoning = optional_count(x, "/output_tokens_details/reasoning_tokens")?
+    if cache_read > input || cache_write > input || reasoning > output {
+        return Error(bad("usage counts are inconsistent"))
+    }
+    if let Some(total) = std.json.pointer(x, "/total_tokens") {
+        if std.json.as_u64(total) != Some(int.saturating_add(input, output)) {
+            return Error(bad("usage total is not input plus output"))
+        }
+    }
+    Ok(lash.Usage(
+        input: input,
+        output: output,
+        cache_read: cache_read,
+        cache_write: cache_write,
+        reasoning: reasoning,
+        input_excludes_cache: false,
+    ))
+}
+
+fn reported_usage(x: std.json.Json) -> Result[Option[lash.Usage], lash.ModelFault] {
+    match std.json.pointer(x, "/usage") {
+        None => Ok(None),
+        Some(Null) => Ok(None),
+        Some(u) => Ok(Some(job_usage(u)?)),
+    }
+}
+
+fn item_completed(item: std.json.Json) -> Result[(), lash.ModelFault] {
+    match str_at(item, "/status") {
+        None => Ok(()),
+        Some(s) => if s == "completed" {
+            Ok(())
+        } else {
+            Error(bad("output item is not completed"))
+        },
+    }
+}
+
+// A whole Response object. `expect` is the id the request named, if any.
+fn decode_job(
+    b: Bounds,
+    expect: Option[String],
+    take raw: Bytes,
+) -> Result[JobStatus, lash.ModelFault] {
+    let Ok(take text) = string.from_utf8(take raw) else {
+        return Error(bad("response body is not UTF-8"))
+    }
+    region r {
+        let Ok(x) = std.json.parse(r, text) else {
+            return Error(bad("response body is not JSON"))
+        }
+        let Obj(members) = view x else {
+            return Error(bad("response body is not an object"))
+        }
+        if std.json.has_duplicates(std.json.index(members)) {
+            return Error(bad("response body repeats a member"))
+        }
+        if str_at(x, "/object") != Some("response") {
+            return Error(bad("response body is not a response object"))
+        }
+        let Some(take id) = str_at(x, "/id") else {
+            return Error(bad("response has no id"))
+        }
+        if !valid_response_id(id) {
+            return Error(bad("response id is not valid"))
+        }
+        if let Some(want) = expect {
+            if id != want {
+                return Error(bad("response id is not the requested one"))
+            }
+        }
+        match std.json.pointer(x, "/background") {
+            Some(True) => (),
+            _ => return Error(bad("response is not running in the background")),
+        }
+        let Some(take status) = str_at(x, "/status") else {
+            return Error(bad("response has no status"))
+        }
+        if status == "queued" || status == "in_progress" {
+            return Ok(PendingJob(take id))
+        }
+        if status == "completed" {
+            return completed_job(b, take id, x)
+        }
+        if status == "failed" {
+            let usage = reported_usage(x)?
+            let mut why = string.from("failed")
+            if let Some(take code) = str_at(x, "/error/code") {
+                add_detail(mut why, provider_text(code))
+            }
+            if let Some(take message) = str_at(x, "/error/message") {
+                add_detail(mut why, provider_text(message))
+            }
+            return Ok(FailedJob(take id, take why, take usage))
+        }
+        if status == "cancelled" {
+            let usage = reported_usage(x)?
+            return Ok(FailedJob(take id, string.from("cancelled"), take usage))
+        }
+        if status == "incomplete" {
+            let usage = reported_usage(x)?
+            let detail = match str_at(x, "/incomplete_details/reason") {
+                Some(take why) => provider_text(why),
+                None => None,
+            }
+            return Ok(FailedJob(take id, reason("incomplete", take detail), take usage))
+        }
+        Error(bad("response status is not known"))
+    }
+}
+
+// A completed response is an answer, or a refusal. Its output must be fully
+// readable and its usage present before anything is derived from it.
+fn completed_job(
+    b: Bounds,
+    take id: String,
+    x: std.json.Json,
+) -> Result[JobStatus, lash.ModelFault] {
+    if !null_or_absent(x, "/error") {
+        return Error(bad("a completed response carries an error"))
+    }
+    if !null_or_absent(x, "/incomplete_details") {
+        return Error(bad("a completed response carries incomplete details"))
+    }
+    let Some(u) = std.json.pointer(x, "/usage") else {
+        return Error(bad("a completed response has no usage"))
+    }
+    let usage = job_usage(u)?
+    let Some(Arr(items)) = std.json.pointer(x, "/output") else {
+        return Error(bad("a completed response has no output list"))
+    }
+    let mut st = stream(OpenAi, b)
+    let mut refusal: Option[String] = None
+    for i in 0u64 .. seq.len(items) {
+        let Some(item) = indexed.get(items, i) else {
+            continue
+        }
+        let Some(take kind) = str_at(item, "/type") else {
+            return Error(bad("output item has no type"))
+        }
+        if kind == "message" {
+            if str_at(item, "/role") != Some("assistant") {
+                return Error(bad("output message is not from the assistant"))
+            }
+            item_completed(item)?
+            let Some(Arr(parts)) = std.json.pointer(item, "/content") else {
+                return Error(bad("output message has no content list"))
+            }
+            for j in 0u64 .. seq.len(parts) {
+                let Some(part) = indexed.get(parts, j) else {
+                    continue
+                }
+                let Some(take part_kind) = str_at(part, "/type") else {
+                    return Error(bad("output content has no type"))
+                }
+                if part_kind == "output_text" {
+                    let Some(take more) = str_at(part, "/text") else {
+                        return Error(bad("output text has no text"))
+                    }
+                    add_text(mut st, more)?
+                } else if part_kind == "refusal" {
+                    let Some(take said) = str_at(part, "/refusal") else {
+                        return Error(bad("refusal has no text"))
+                    }
+                    if refusal == None {
+                        refusal = Some(take said)
+                    }
+                } else {
+                    return Error(bad("output content type is not known"))
+                }
+            }
+        } else if kind == "function_call" {
+            item_completed(item)?
+            let Some(take call_id) = str_at(item, "/call_id") else {
+                return Error(bad("function call has no call id"))
+            }
+            let Some(take name) = str_at(item, "/name") else {
+                return Error(bad("function call has no name"))
+            }
+            let Some(take args) = str_at(item, "/arguments") else {
+                return Error(bad("function call has no arguments"))
+            }
+            if string.byte_len(call_id) == 0u64 || string.byte_len(name) == 0u64 {
+                return Error(bad("function call has an empty call id or name"))
+            }
+            let at = open_part(mut st, i, take call_id, take name)?
+            add_args(mut st, at, args)?
+        } else if kind != "reasoning" {
+            return Error(bad("output item type is not known"))
+        }
+    }
+    if let Some(take said) = take refusal {
+        return Ok(FailedJob(take id, reason("refused", provider_text(said)), Some(take usage)))
+    }
+    st.stop = string.from(
+        if list.len(st.parts) > 0u64 {
+            "tool_calls"
+        } else {
+            "stop"
+        },
+    )
+    st.usage = take usage
+    st.done = true
+    let a = answer(take st)?
+    Ok(CompleteJob(take id, take a))
+}
