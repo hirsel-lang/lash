@@ -25,7 +25,6 @@ jobs:
           persist-credentials: false
       - uses: ./.github/actions/setup-hirsel
       - run: |
-          hirsel fetch harness --locked
           hirsel fmt --check .
           for member in harness harness/serve harness/ts-client/gateway notes lash_session lash_hub; do
             hirsel check "$member" --frozen
@@ -55,7 +54,6 @@ jobs:
         env:
           BACKEND: ${{ matrix.backend }}
         run: |
-          hirsel fetch harness --locked
           laws="$RUNNER_TEMP/list.json"
           results="$RUNNER_TEMP/results.json"
           hirsel test harness --frozen --list --json > "$laws"
@@ -87,7 +85,6 @@ jobs:
         env:
           BACKEND: ${{ matrix.backend }}
         run: |
-          hirsel fetch . --locked
           python3 -B tests/run_fleet_openwebui.py --backend "$BACKEND"
 
   scripted:

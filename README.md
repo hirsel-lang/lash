@@ -14,26 +14,27 @@ Run the commands below from the workspace root.
 
 ## The Hirsel toolchain
 
-The workspace requires Hirsel 0.5.1. CI uses the signed `v0.5.1-pre` toolchain
-with package encoding 6 and Runner wire protocol `hirsel.14`. The toolchain
-provides `std`, `store`, `runner` and `platform`. The harness pins JSON Schema,
-MCP, S3 and Search by content root from pkg.hirsel.ai.
+Use the Hirsel main commit in [hirsel.rev](hirsel.rev). The workspace requires
+the 0.6.0 package format (encoding 7) and Runner protocol `hirsel.17`. The
+[CI setup](.github/actions/setup-hirsel/action.yml) builds the Linux toolchain
+from that commit. To use your own build, put the output directory from
+`buck2 build --show-simple-output //:hirsel-toolchain-linux-dist` on PATH.
 
-To use another installation, such as a toolchain you built from the Hirsel repository with
-`buck2 build //:hirsel-toolchain`, put its directory first on `PATH`; `hirsel` finds its
-packages next to itself. `harness/serve.sh` also accepts the executable in `HIRSEL`:
+From this workspace, import the [vendored libraries](vendor/README.md) once
+into a new cache directory. Keep XDG_CACHE_HOME set for subsequent commands.
+No registry access is required for the frozen checks.
 
 ```sh
-export PATH=/path/to/hirsel-toolchain:$PATH
-hirsel env          # shows the installed root and package cache in use
+export XDG_CACHE_HOME="$(mktemp -d)"
+hirsel vendor import . --archive vendor/lash.hpkg-set --package-store "$XDG_CACHE_HOME/hirsel/packages"
+hirsel fetch . --frozen
 ```
 
 ## Check and test
 
 ```sh
-hirsel lock .                      # refresh hirsel.lock after changing a manifest
-hirsel check harness
-hirsel test harness
+hirsel check --workspace . --frozen
+hirsel test harness --frozen --rerun
 ```
 
 The same commands take `notes`, `harness/serve`, `harness/ts-client/gateway`,
