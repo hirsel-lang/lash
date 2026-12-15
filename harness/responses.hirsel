@@ -68,6 +68,7 @@ pub fn create_response(
         Ok(take text) => take text,
         Error(take why) => return Error(Rejected(take why))
     }
+    let _ = take req
     job_request(n, clock, p, project, "POST", jobs_path(p), text, None)
 }
 
@@ -321,25 +322,7 @@ fn job_request(
     }
     let create = expect == None
     let deadline = std.clock.deadline_after_ms(host.mono_ns(clock), p.deadline_ms)
-    let opened = match p.endpoint.security {
-        Plain => std.http_client.open(n, p.endpoint.address, p.endpoint.authority, clock, deadline),
-        Https(
-            name,
-            trust,
-        ) => std.http_client.open_tls(
-            n,
-            p.endpoint.address,
-            p.endpoint.authority,
-            name,
-            trust,
-            clock,
-            deadline,
-        ),
-    }
-    let mut c = match take opened {
-        Ok(take ready) => take ready,
-        Error(_) => return Error(Rejected("could not connect to the provider")),
-    }
+    let mut c = connect_provider(n, clock, p, deadline)?
     let mut fields = headers(p, false)
     list.push(mut fields, public("OpenAI-Project", project))
     let request = std.http_client.Request(
@@ -349,11 +332,11 @@ fn job_request(
         body: Fixed(string.byte_len(text)),
     )
     if let Error(_) = std.http_client.start(mut c, request, deadline) {
-        return Error(doubt(create, send_failure(c, "could not start the request")))
+        return Error(send_failure(c, "could not start the request"))
     }
     if string.byte_len(text) > 0u64 {
         if let Error(_) = std.http_client.write(mut c, string.as_bytes(text)) {
-            return Error(doubt(create, send_failure(c, "could not send the request")))
+            return Error(send_failure(c, "could not send the request"))
         }
     }
     match std.http_client.finish_request(mut c, p.bounds.body_bytes) {

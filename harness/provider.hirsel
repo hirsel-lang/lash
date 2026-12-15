@@ -1190,15 +1190,12 @@ type Response: send {
     delay: u64,
 }
 
-fn open_response(
+fn connect_provider(
     n: Net,
     clock: Clock,
     p: Provider,
-    text: String,
-    streaming: bool,
     deadline: u64,
-    history: Option[Sender[HistoryMessage]],
-) -> Result[Response, lash.ModelFault] waits {
+) -> Result[std.http_client.Connection, lash.ModelFault] waits {
     let opened = match p.endpoint.security {
         Plain => std.http_client.open(n, p.endpoint.address, p.endpoint.authority, clock, deadline),
         Https(
@@ -1214,10 +1211,22 @@ fn open_response(
             deadline,
         ),
     }
-    let mut c = match take opened {
-        Ok(take ready) => take ready,
-        Error(_) => return Error(Rejected("could not connect to the provider")),
+    match take opened {
+        Ok(take ready) => Ok(take ready),
+        Error(_) => Error(Rejected("could not connect to the provider")),
     }
+}
+
+fn open_response(
+    n: Net,
+    clock: Clock,
+    p: Provider,
+    text: String,
+    streaming: bool,
+    deadline: u64,
+    history: Option[Sender[HistoryMessage]],
+) -> Result[Response, lash.ModelFault] waits {
+    let mut c = connect_provider(n, clock, p, deadline)?
     let request = std.http_client.Request(
         method: "POST",
         target: path(p),
