@@ -430,6 +430,15 @@ place (`platform.local.seeded_factory`, whose `make` sees the gateway's seed, th
 services every session's grants are made from), its migration, its store
 options and the idle time.
 
+`GatewayConfig.max_sessions` limits retained keys, including cold sessions and
+forks. Each shard reserves whole Fronts for its share of the catalog, capped
+by how many minimum-size Places fit its share of `place_bytes`. Larger Places
+can exhaust that share sooner. To size the host, pass the result of
+`lash.gateway.settings(options, max_sessions, idle_ms, place_bytes, units)`
+to `platform.local.host_bytes` with the same store opening. Budget the caller
+and HTTP service separately. Reaching the catalog limit preserves all sessions
+and still allows a repeated key to return the same id.
+
 - `create(door, key, Fresh(model, narrow) | Adopt(source, prefix))` seeds a new
   session's store, then adds its group and its catalog row; a repeated key
   returns the same id, and an id is never reused. `Adopt` takes a fork's

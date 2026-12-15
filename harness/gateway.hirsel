@@ -19,8 +19,7 @@ pub type Seeding: send = Fresh(String, lash.Narrow) | Adopt(u64, lash.Prefix)
 
 pub type Refused: send = Unknown | Full | Asleep | Denied | Place(platform.local.Refused) | Stopping
 
-// `place_bytes` is the budget every live session's place shares, and `idle_ms` the idle
-// time each place stops after (the host's Config, §14.2, §14.4).
+// max_sessions counts retained keys, including cold sessions and forks.
 pub type GatewayConfig[T: cross]: send {
     root: Dir,
     options: store.Opening,
@@ -136,6 +135,56 @@ pub fn copy_door(d: Door) -> Door {
     Door(host: platform.local.copy_door(d.host), schema: d.schema)
 }
 
+/// Pass these settings to platform.local.host_bytes with the same store opening as gateway.
+pub fn settings(
+    options: store.Opening,
+    max_sessions: u64,
+    idle_ms: u64,
+    place_bytes: u64,
+    units: u64,
+) -> Result[platform.local.Settings, Refused] {
+    if units == 0u64 {
+        return Error(Place(Failed(string.from("gateway.units must be > 0"))))
+    }
+    if max_sessions == 0u64 {
+        return Error(Place(Failed(string.from("gateway.max_sessions must be > 0"))))
+    }
+    if place_bytes == 0u64 {
+        return Error(Place(Failed(string.from("gateway.place_bytes must be > 0"))))
+    }
+    let wire = runner.wire_defaults(65536u64, std.http_origin.native_origin())
+    let front = runner.front_grant_bytes(PLACE_SESSIONS, 0u64, wire.socket.max_frame) ?=> |_| Full
+    let store_need = store.place_need(Directory, options.settings)
+        ?=> |_| Place(Failed(string.from("gateway.options store settings exceed capacity")))
+    let per_unit = place_bytes / units
+    let Some(min_unit) = int.checked_add(store_need, runner.PLACE_KEEP) else {
+        return Error(Full)
+    }
+    if per_unit < min_unit {
+        return Error(Place(Failed(
+            "gateway.place_bytes (\(place_bytes)) / gateway.units (\(units)) = \(per_unit) bytes per unit is below minimum \(min_unit) bytes",
+        )))
+    }
+    // Budget whole Fronts per shard using the same minimum as Place admission.
+    let per_shard = order.min(per_unit / min_unit, 1u64 + (max_sessions - 1u64) / units)
+    let Some(fronts) = int.checked_mul(per_shard, units) else {
+        return Error(Full)
+    }
+    let Some(front_bytes) = int.checked_mul(front, fronts) else {
+        return Error(Full)
+    }
+    Ok(platform.local.Settings(
+        shards: None,
+        backing: Some(DiskBacking),
+        place_bytes: Some(place_bytes),
+        front_bytes: Some(front_bytes),
+        units: Some(units),
+        sessions: Some(PLACE_SESSIONS),
+        journal: Some(Standalone),
+        host: platform.settings(Some(max_sessions), Some(idle_ms)),
+    ))
+}
+
 pub fn gateway[T: cross](
     take way: Doorway,
     take config: GatewayConfig[T],
@@ -155,39 +204,7 @@ pub fn gateway[T: cross](
         telemetry: telemetry,
         seed: take seed,
     ) = take config
-    if units == 0u64 {
-        return Error(Place(Failed(string.from("gateway.units must be > 0"))))
-    }
-    if max_sessions == 0u64 {
-        return Error(Place(Failed(string.from("gateway.max_sessions must be > 0"))))
-    }
-    if place_bytes == 0u64 {
-        return Error(Place(Failed(string.from("gateway.place_bytes must be > 0"))))
-    }
-    let wire = runner.wire_defaults(65536u64, std.http_origin.native_origin())
-    let front = runner.front_grant_bytes(PLACE_SESSIONS, 0u64, wire.socket.max_frame) ?=> |_| Full
-    let store_need = store.place_need(Directory, options.settings)
-        ?=> |_| Place(Failed(string.from("gateway.options store settings exceed capacity")))
-    let per_unit = place_bytes / units
-    let min_unit = int.saturating_add(store_need, runner.PLACE_KEEP)
-    if per_unit < min_unit {
-        return Error(Place(Failed(
-            "gateway.place_bytes (\(place_bytes)) / gateway.units (\(units)) = \(per_unit) bytes per unit is below minimum \(min_unit) bytes",
-        )))
-    }
-    let Some(front_bytes) = int.checked_mul(front, order.max(max_sessions, units)) else {
-        return Error(Full)
-    }
-    let settings = platform.local.Settings(
-        shards: None,
-        backing: Some(DiskBacking),
-        place_bytes: Some(place_bytes),
-        front_bytes: Some(front_bytes),
-        units: Some(units),
-        sessions: Some(PLACE_SESSIONS),
-        journal: Some(Standalone),
-        host: platform.settings(Some(max_sessions), Some(idle_ms)),
-    )
+    let input = settings(options, max_sessions, idle_ms, place_bytes, units)?
     let lconfig = platform.local.Config(
         root: root,
         options: take options,
@@ -200,7 +217,7 @@ pub fn gateway[T: cross](
         telemetry: telemetry,
     )
     let Doorway(way: take w, schema: schema) = take way
-    match platform.local.local(take w, take settings, take lconfig) {
+    match platform.local.local(take w, take input, take lconfig) {
         Ok(take host) => Ok(Gateway(host: take host, schema: schema)),
         Error(take why) => Error(refused(take why))
     }

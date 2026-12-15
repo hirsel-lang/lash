@@ -711,6 +711,237 @@ fn send_concurrent_message(take job: ConcurrentSend) -> u16 waits {
     status
 }
 
+fn scripted_front(tasks: Tasks, clock: Clock, random: Random, net: Net) -> lash.gateway_http.Front {
+    lash.gateway_http.Front(
+        bind: code.describe(lash.gateway.local_caller),
+        bind_bytes: 4096u64,
+        bind_steps: 65536u64,
+        authority: string.into_bytes("localhost"),
+        submit: runner.client.transact_entry(code.describe(submit_entry)),
+        decide: runner.client.transact_entry(code.describe(decide_entry)),
+        settle: None,
+        keys: result.unwrap(runner.client.entry_keys(code.describe(place))),
+        socket: clone(wire().socket),
+        agent: "scripted",
+        narrow: All,
+        preview: None,
+        tasks: tasks,
+        clock: clock,
+        random: random,
+        net: net,
+        tail_lines: 64u64,
+        within_ms: 10000u64,
+        beat_ms: 200u64,
+        conn_bytes: 4194304u64,
+        conns_max: 16u64,
+        head_max: 8192u64,
+        body_max: 65536u64,
+    )
+}
+
+const CATALOG_POOL: u64 = 67108864u64
+
+fn catalog_config(
+    root: Dir,
+    clock: Clock,
+    random: Random,
+    tasks: Tasks,
+    net: Net,
+    telemetry: Telemetry,
+    retained: u64,
+) -> lash.gateway.GatewayConfig[Services] {
+    let (
+        asks,
+        _inbox,
+    ): (Client[Client[()]], Inbox[Client[()]]) = result.unwrap(conn.new(1u64, bytes 0u64))
+    let seed = Services(
+        model: conn.client(asks),
+        tallies: take asks,
+        subagents: None,
+        name: "",
+        tasks: tasks,
+        clock: clock,
+        random: random,
+        net: net,
+        preview: None,
+        chunks: 0u64,
+    )
+    lash.gateway.GatewayConfig(
+        root: root,
+        options: runner.triggers.law_options(),
+        factory: session_factory(),
+        max_sessions: retained,
+        idle_ms: IDLE_MS,
+        place_bytes: CATALOG_POOL,
+        units: 1u64,
+        tasks: tasks,
+        clock: clock,
+        random: random,
+        net: net,
+        telemetry: telemetry,
+        seed: take seed,
+    )
+}
+
+fn catalog_start(take config: lash.gateway.GatewayConfig[Services]) -> Result[bool, String] waits {
+    match lash.gateway.gateway(lash.gateway.doorway(lash.declare_tables), take config) {
+        Ok(take g) => {
+            let _ = lash.gateway.stop(take g)
+            Ok(true)
+        },
+        Error(Full) => Ok(false),
+        Error(_) => Error("unexpected startup refusal"),
+    }
+}
+
+@test
+fn test_gateway_host_reservation(
+    parent: Dir,
+    clock: Clock,
+    random: Random,
+    tasks: Tasks,
+    net: Net,
+    telemetry: Telemetry,
+) -> Result[(), String] waits {
+    let options = runner.triggers.law_options()
+    let front = result.unwrap(runner.front_grant_bytes(4u64, 0u64, wire().socket.max_frame))
+    let small = result
+        .unwrap(lash.gateway.settings(options, 1u64, IDLE_MS, 2u64 * CATALOG_POOL, 2u64))
+    if small.front_bytes != Some(2u64 * front) || small.sessions != Some(4u64) {
+        return Error("each shard needs a whole four-session Front")
+    }
+    let input = result.unwrap(lash.gateway.settings(options, 256u64, IDLE_MS, CATALOG_POOL, 1u64))
+    let fronts = option.unwrap(input.front_bytes)
+    if input.host.max_places != Some(256u64)
+        || input.place_bytes != Some(CATALOG_POOL)
+        || fronts < front
+        || fronts >= 16u64 * front
+        || fronts % front != 0u64 {
+        return Error("unexpected catalog or Front budget")
+    }
+    let need = result.unwrap(platform.local.host_bytes(options, take input))
+    let mut old = result.unwrap(lash.gateway.settings(options, 256u64, IDLE_MS, CATALOG_POOL, 1u64))
+    old.front_bytes = Some(256u64 * front)
+    let previous = result.unwrap(platform.local.host_bytes(options, take old))
+    if previous <= 1073741824u64 || need >= 1073741824u64 {
+        return Error("expected a host under 1 GiB, previously \(previous), now \(need)")
+    }
+    let mut name = string.with_capacity(32u64)
+    let root = result.unwrap(host.mkdtemp(parent, mut name))
+    // The host grant alone leaves no space for the spawning task and doorway.
+    for extra in [0u64, 1048576u64] {
+        let config = catalog_config(root, clock, random, tasks, net, telemetry, 256u64)
+        let job = task.spawn(tasks, bytes need + extra, take config, catalog_start)
+        let started = result.unwrap(task.join(take job))?
+        if started != (extra > 0u64) {
+            return Error("host grant \(need), caller allowance \(extra), started \(started)")
+        }
+    }
+    result.unwrap(std.dir.remove_all(parent, name))
+    Ok(())
+}
+
+@test
+fn test_gateway_retained_sessions(
+    parent: Dir,
+    clock: Clock,
+    random: Random,
+    tasks: Tasks,
+    net: Net,
+    telemetry: Telemetry,
+) -> Result[(), String] waits {
+    let mut name = string.with_capacity(32u64)
+    let root = result.unwrap(host.mkdtemp(parent, mut name))
+    let me = lash.gateway.local_credential(random)
+    for restart in [false, true] {
+        let config = catalog_config(root, clock, random, tasks, net, telemetry, 18u64)
+        let way = lash.gateway.doorway(lash.declare_tables)
+        let door = lash.gateway.door_of(way)
+        let g = result.unwrap(lash.gateway.gateway(take way, take config))
+        let (listener, at) = result.unwrap(host.listen(net, std.net.localhost(0u16), 16u16))
+        let mut front = scripted_front(tasks, clock, random, net)
+        front.within_ms = 1000u64
+        front.conns_max = 4u64
+        let served = lash.gateway_http.serve(
+            door,
+            lash.gateway_http.copy_front(front),
+            take listener,
+        )
+        let checked = catalog_requests(door, front, at.port, me, restart)
+        lash.gateway_http.halt(take served)
+        let _ = lash.gateway.stop(take g)
+        checked?
+    }
+    result.unwrap(std.dir.remove_all(parent, name))
+    Ok(())
+}
+
+fn catalog_requests(
+    door: lash.gateway.Door,
+    f: lash.gateway_http.Front,
+    port: u16,
+    me: Bytes,
+    restart: bool,
+) -> Result[(), String] waits {
+    let n = f.net
+    let c = f.clock
+    if restart && list.len(lash.gateway.listing(door)) != 18u64 {
+        return Error("retained catalog changed on restart")
+    }
+    for i in 0u64 .. 17u64 {
+        let (
+            status,
+            body,
+        ) = http(n, c, port, "POST", "/sessions", person(me), string.into_bytes("s-\(i)"))
+        if status != 201u16 || body != json(i) {
+            return Error("create or retry \(i) returned \(status)")
+        }
+    }
+    let (
+        forked,
+        id,
+    ) = http(
+        n,
+        c,
+        port,
+        "POST",
+        "/sessions/0/forks",
+        person(me),
+        json(lash.gateway_http.ForkAsk(key: "branch", cut: 0u64)),
+    )
+    if forked != 201u16 || id != b"17" {
+        return Error("fork or retry returned \(forked)")
+    }
+    let caller = result.unwrap(lash.gateway.local_identity(me))
+    let Error(
+        Full,
+    ) = lash.gateway.create_visible(door, b"extra", Fresh("scripted", All), clone(caller)) else {
+        return Error("expected Full for a new key at the catalog limit")
+    }
+    let Error(Full) = lash.gateway.fork(door, 0u64, 0u64, b"extra-fork", clone(caller)) else {
+        return Error("expected Full for a new fork at the catalog limit")
+    }
+    let Ok(Some(link)) = lash.gateway.cold_fork_parent(door, 17u64, caller) else {
+        return Error("missing retained fork")
+    }
+    if link.parent != 0u64 || link.cut != 0u64 || list.len(lash.gateway.listing(door)) != 18u64 {
+        return Error("catalog contents changed")
+    }
+    if restart {
+        let held = result.unwrap(lash.gateway_http.connect_reader(door, f, 0u64, clone(me)))
+        let (busy, _) = http(n, c, port, "GET", "/sessions/17/waits", person(me), list.new())
+        runner.client.close(take held)
+        if busy != 503u16 || option.is_none(down_within(door, 0u64, c)) {
+            return Error("expected temporary saturation and unload, got \(busy)")
+        }
+        let (ready, _) = http(n, c, port, "GET", "/sessions/17/waits", person(me), list.new())
+        if ready != 200u16 {
+            return Error("wake after capacity release returned \(ready)")
+        }
+    }
+    Ok(())
+}
+
 @test
 fn test_concurrent_fresh_sessions_wake_without_503_storm(
     parent: Dir,
@@ -766,31 +997,7 @@ fn test_concurrent_fresh_sessions_wake_without_503_storm(
         Error(_) => return Error("gateway failed to start"),
     }
     let (listener, at) = result.unwrap(host.listen(net, std.net.localhost(0u16), 32u16))
-    let front = lash.gateway_http.Front(
-        bind: code.describe(lash.gateway.local_caller),
-        bind_bytes: 4096u64,
-        bind_steps: 65536u64,
-        authority: string.into_bytes("localhost"),
-        submit: runner.client.transact_entry(code.describe(submit_entry)),
-        decide: runner.client.transact_entry(code.describe(decide_entry)),
-        settle: None,
-        keys: result.unwrap(runner.client.entry_keys(code.describe(place))),
-        socket: clone(wire().socket),
-        agent: "scripted",
-        narrow: All,
-        preview: None,
-        tasks: tasks,
-        clock: clock,
-        random: random,
-        net: net,
-        tail_lines: 64u64,
-        within_ms: 10000u64,
-        beat_ms: 200u64,
-        conn_bytes: 4194304u64,
-        conns_max: 16u64,
-        head_max: 8192u64,
-        body_max: 65536u64,
-    )
+    let front = scripted_front(tasks, clock, random, net)
     let served = lash.gateway_http.serve(door, take front, take listener)
     let me = lash.gateway.local_credential(random)
     for i in 0u64 .. 5u64 {
