@@ -276,14 +276,21 @@ pub fn cold_fork_parent(
     Ok(take link)
 }
 
-// Exports a cold session's prefix up to the cut `arg` encodes.
+// Exports a cold session's prefix up to the cut `arg` encodes, when the caller it
+// encodes reads the session in the same snapshot.
 fn export_cold(reader: store.ReadOnly, arg: Bytes) -> Result[Bytes, String] waits {
-    let read_handle = store.read_only_reader(reader, store.VALUE_LIMIT)
-        ?=> |_| string.from("fork read")
-    let c_cut: std.codec.Codec[u64] = std.codec.of()
-    let Ok(upto) = std.codec.decode(c_cut, arg) else {
+    let c_ask: std.codec.Codec[(store.Caller, u64)] = std.codec.of()
+    let Ok((caller, upto)) = std.codec.decode(c_ask, arg) else {
         return Error(string.from("fork cut"))
     }
+    let c_prefix: std.codec.Codec[Option[lash.Prefix]] = std.codec.of()
+    let mut out: Bytes = list.new()
+    if !(lash.cold_reader_allowed(reader, caller) ?=> |_| string.from("reader ACL")) {
+        std.codec.encode(c_prefix, mut out, None) ?=> |_| string.from("fork prefix")
+        return Ok(take out)
+    }
+    let read_handle = store.read_only_reader(reader, store.VALUE_LIMIT)
+        ?=> |_| string.from("fork read")
     let snap = store.read_only_snapshot(reader)
     let mut declaration = store.declare_read_only(reader)
     let Ok(h) = lash.declare_tables(mut declaration) else {
@@ -292,11 +299,7 @@ fn export_cold(reader: store.ReadOnly, arg: Bytes) -> Result[Bytes, String] wait
     let Ok(prefix) = lash.export(read_handle, snap, h, upto) else {
         return Error(string.from("fork cut"))
     }
-    let c_prefix: std.codec.Codec[lash.Prefix] = std.codec.of()
-    let mut out: Bytes = list.new()
-    if let Error(_) = std.codec.encode(c_prefix, mut out, prefix) {
-        return Error(string.from("fork prefix"))
-    }
+    std.codec.encode(c_prefix, mut out, Some(prefix)) ?=> |_| string.from("fork prefix")
     Ok(take out)
 }
 
@@ -309,9 +312,9 @@ pub fn fork(
     key: Bytes,
     take caller: store.Caller,
 ) -> Result[u64, Refused] waits {
-    let c_cut: std.codec.Codec[u64] = std.codec.of()
+    let c_ask: std.codec.Codec[(store.Caller, u64)] = std.codec.of()
     let mut arg: Bytes = list.new()
-    if let Error(_) = std.codec.encode(c_cut, mut arg, cut) {
+    if let Error(_) = std.codec.encode(c_ask, mut arg, (clone(caller), cut)) {
         return Error(Place(Failed(string.from("fork cut"))))
     }
     let raw = mapped(platform.local.read_cold(
@@ -319,9 +322,12 @@ pub fn fork(
         source,
         platform.local.ColdRead(arg: take arg, read: code.describe(export_cold)),
     ))?
-    let c_prefix: std.codec.Codec[lash.Prefix] = std.codec.of()
-    let Ok(prefix) = std.codec.decode(c_prefix, raw) else {
+    let c_prefix: std.codec.Codec[Option[lash.Prefix]] = std.codec.of()
+    let Ok(read) = std.codec.decode(c_prefix, raw) else {
         return Error(Place(Failed(string.from("fork prefix"))))
+    }
+    let Some(prefix) = read else {
+        return Error(Denied)
     }
     create_visible(d, key, Adopt(source, take prefix), take caller)
 }

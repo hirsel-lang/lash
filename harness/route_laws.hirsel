@@ -289,3 +289,248 @@ fn cold_routes(
         Error(failures)
     }
 }
+
+// A fork reads the source's reader ACL in the snapshot it exports from. A stranger
+// calling lash.gateway.fork directly is refused before any export, even at a cut
+// the export would reject. A reader whose fork passed the front's early check and
+// waits for the live source to stop is refused once it was revoked meanwhile. Each
+// refusal leaves the listing unchanged. After a grant, the same key forks.
+@test
+fn test_gateway_fork_checks_reader_in_export_snapshot(
+    parent: Dir,
+    clock: Clock,
+    random: Random,
+    tasks: Tasks,
+    net: Net,
+    telemetry: Telemetry,
+) -> Result[(), u64] waits {
+    let mut name = string.with_capacity(32u64)
+    let root = result.unwrap(host.mkdtemp(parent, mut name))
+    let (
+        asks,
+        _inbox,
+    ): (Client[Client[()]], Inbox[Client[()]]) = result.unwrap(conn.new(4u64, bytes 0u64))
+    let (
+        tallies,
+        _held,
+    ): (Client[Client[()]], Inbox[Client[()]]) = result.unwrap(conn.new(4u64, bytes 0u64))
+    let way: lash.gateway.Doorway = lash.gateway.doorway(lash.declare_tables)
+    let door = lash.gateway.door_of(way)
+    let seed = Services(
+        model: take asks,
+        tallies: take tallies,
+        subagents: None,
+        name: "",
+        tasks: tasks,
+        clock: clock,
+        random: random,
+        net: net,
+        preview: None,
+        chunks: 0u64,
+    )
+    let config = lash.gateway.GatewayConfig(
+        root: root,
+        options: runner.triggers.law_options(),
+        factory: platform.local.seeded_factory(receipt_place, copy_services),
+        max_sessions: 4u64,
+        idle_ms: IDLE_MS,
+        place_bytes: 67108864u64,
+        units: 1u64,
+        tasks: tasks,
+        clock: clock,
+        random: random,
+        net: net,
+        telemetry: telemetry,
+        seed: take seed,
+    )
+    let g = result.unwrap(lash.gateway.gateway(take way, take config))
+    let (listener, at) = result.unwrap(host.listen(net, std.net.localhost(0u16), 16u16))
+    let front = lash.gateway_http.Front(
+        bind: code.describe(lash.gateway.local_caller),
+        bind_bytes: 4096u64,
+        bind_steps: 65536u64,
+        authority: string.into_bytes("localhost"),
+        submit: runner.client.transact_entry(code.describe(submit_entry)),
+        decide: runner.client.transact_entry(code.describe(decide_entry)),
+        settle: None,
+        keys: result.unwrap(runner.client.entry_keys(code.describe(receipt_entries))),
+        socket: clone(wire().socket),
+        agent: "scripted",
+        narrow: All,
+        preview: None,
+        tasks: tasks,
+        clock: clock,
+        random: random,
+        net: net,
+        tail_lines: 64u64,
+        within_ms: WITHIN_MS,
+        beat_ms: 50u64,
+        conn_bytes: EFFECT_GRANT,
+        conns_max: 4u64,
+        head_max: 8192u64,
+        body_max: 65536u64,
+    )
+    let served = lash.gateway_http.serve(door, take front, take listener)
+    let answer = fork_snapshot_checks(door, net, clock, random, tasks, at.port)
+    lash.gateway_http.halt(take served)
+    let _ = lash.gateway.stop(take g)
+    result.unwrap(std.dir.remove_all(parent, name))
+    if answer != 0u64 {
+        return Error(answer)
+    }
+    Ok(())
+}
+
+fn fork_snapshot_checks(
+    door: lash.gateway.Door,
+    n: Net,
+    clock: Clock,
+    random: Random,
+    tasks: Tasks,
+    port: u16,
+) -> u64 waits {
+    let me = lash.gateway.local_credential(random)
+    let Ok(my_caller) = lash.gateway.local_identity(me) else {
+        return 1u64
+    }
+    let stranger = lash.gateway.local_credential(random)
+    let Ok(stranger_caller) = lash.gateway.local_identity(stranger) else {
+        return 1u64
+    }
+    let (
+        created,
+        _,
+    ) = http(n, clock, port, "POST", "/sessions", person(me), string.into_bytes("source"))
+    if created != 201u16 {
+        return 2u64
+    }
+
+    // A direct caller is checked on the export snapshot, before the cut is read.
+    match lash.gateway.fork(door, 0u64, 0u64, b"direct", clone(stranger_caller)) {
+        Error(Denied) => (),
+        Ok(_) => return 3u64,
+        Error(_) => return 4u64,
+    }
+    match lash.gateway.fork(door, 0u64, 1000000u64, b"direct", clone(stranger_caller)) {
+        Error(Denied) => (),
+        Ok(_) => return 5u64,
+        Error(_) => return 6u64,
+    }
+    if lash.gateway.listing(door) != [0u64] {
+        return 7u64
+    }
+
+    // Hold the source live, send a fork that passes the front's early check and
+    // waits for the place, revoke the reader, then let the place stop.
+    let Ok(take lease) = lash.gateway.route(door, 0u64) else {
+        return 8u64
+    }
+    let Some(dialer) = platform.local.dialer(lease) else {
+        return 8u64
+    }
+    let Ok(keys) = runner.fixture.entry_keys(code.describe(receipt_entries)) else {
+        return 8u64
+    }
+    let Ok(
+        take opened,
+    ) = runner.fixture.client_dial(
+        tasks,
+        runner.client.worker_cost(SocketWorkers),
+        dialer,
+        clock,
+        random,
+        keys,
+        clone(wire().socket),
+        Some(lash.gateway.bearer_token(me)),
+        None,
+    ) else {
+        return 8u64
+    }
+    let mut holder = take opened
+    let until = At(clock, std.clock.deadline_after_ms(host.mono_ns(clock), WITHIN_MS))
+    let Ok(take sock) = host.connect(n, std.net.localhost(port), until) else {
+        return 9u64
+    }
+    let (r0, w0) = net.split(take sock)
+    let mut r = take r0
+    let mut w = take w0
+    let ask = json(lash.gateway_http.ForkAsk(key: "queued", cut: 0u64))
+    let mut wire_bytes = string.into_bytes(
+        "POST /sessions/0/forks HTTP/1.1\r\nHost: 127.0.0.1\r\n\(bearer_line(me))\r\nContent-Type: application/json\r\nContent-Length: \(list.len(ask))\r\n\r\n",
+    )
+    list.append(mut wire_bytes, ask)
+    let mut sent = 0u64
+    while sent < list.len(wire_bytes) {
+        match host.send_pair(
+            mut w,
+            list.slice(wire_bytes, sent, list.len(wire_bytes)),
+            list.new(),
+            until,
+        ) {
+            Ok(0u64) => return 9u64,
+            Ok(k) => {
+                sent += k
+            },
+            Error(_) => return 9u64,
+        }
+    }
+    std.clock.sleep_ns(clock, 200000000u64)
+    let revoke = runner.fixture.transact_entry(code.describe(revoke_reader))
+    let revoked = runner.fixture.call(mut holder, revoke, (), 5000u32)
+    runner.fixture.close(take holder)
+    let _ = take lease
+    let Ok(runner.fixture.Replied(answer: Returned(Ok(())), ..)) = take revoked else {
+        return 10u64
+    }
+    let mut raw: Bytes = list.with_capacity(4096u64)
+    loop {
+        if list.len(raw) == list.capacity(raw) {
+            list.reserve(mut raw, 4096u64)
+        }
+        let room = list.capacity(raw) - list.len(raw)
+        match host.recv_bounded(mut r, mut raw, room, until) {
+            Ok(0u64) => break,
+            Ok(_) => (),
+            Error(_) => return 11u64,
+        }
+    }
+    let _ = take w
+    let (queued, _, _) = raw_receipt(take raw)
+    if queued != 403u16 {
+        return 12u64
+    }
+    if lash.gateway.listing(door) != [0u64] {
+        return 13u64
+    }
+
+    // Once granted, the same keys fork.
+    if !grant_receipt_reader(door, 0u64, me, clone(my_caller), tasks, clock, random, n) {
+        return 14u64
+    }
+    let (
+        retried,
+        child,
+    ) = http(
+        n,
+        clock,
+        port,
+        "POST",
+        "/sessions/0/forks",
+        person(me),
+        json(lash.gateway_http.ForkAsk(key: "queued", cut: 0u64)),
+    )
+    if retried != 201u16 || child != b"1" {
+        return 15u64
+    }
+    if !grant_receipt_reader(door, 0u64, me, clone(stranger_caller), tasks, clock, random, n) {
+        return 16u64
+    }
+    match lash.gateway.fork(door, 0u64, 0u64, b"direct", clone(stranger_caller)) {
+        Ok(2u64) => (),
+        _ => return 17u64,
+    }
+    if lash.gateway.listing(door) != [0u64, 1u64, 2u64] {
+        return 18u64
+    }
+    0u64
+}
