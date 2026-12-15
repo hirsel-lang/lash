@@ -1,4 +1,4 @@
-// Background model jobs (DESIGN.md section 4) against a fake job peer that
+// Background model jobs against a fake job peer that
 // outlives the place. The peer speaks over the tool channel: a codec JobCall
 // in, a codec JobWire out, and a journal of every call it took. Oracles are
 // the peer's own journal and spend derived by hand from its script: the answer
@@ -24,7 +24,8 @@ type JobPeer: send {
     clock: Clock,
     pending: u64,
     text: String,
-    hold_ms: u64
+    hold_ms: u64,
+    interrupt: Option[(u64, Sender[Sender[Bytes]])]
 }
 
 fn cancel_usage() -> lash.Usage {
@@ -43,7 +44,14 @@ fn job_answer(text: String) -> lash.Answer {
 }
 
 fn job_peer(take seed: JobPeer) -> () waits {
-    let JobPeer(inbox: take inbox, clock, pending, text: take text, hold_ms) = take seed
+    let JobPeer(
+        inbox: take inbox,
+        clock,
+        pending,
+        text: take text,
+        hold_ms,
+        interrupt: take interrupt,
+    ) = take seed
     let calls: std.codec.Codec[JobCall] = std.codec.of()
     let wires: std.codec.Codec[JobWire] = std.codec.of()
     let mut gets = 0u64
@@ -57,6 +65,9 @@ fn job_peer(take seed: JobPeer) -> () waits {
                         WirePending(JOB_ID)
                     },
                     Ok(CallGet(id)) => {
+                        if id != JOB_ID {
+                            fail("retrieved a job the peer never issued")
+                        }
                         list.push(mut journal, [1u8])
                         gets += 1u64
                         if hold_ms > 0u64 {
@@ -77,6 +88,12 @@ fn job_peer(take seed: JobPeer) -> () waits {
                         }
                     },
                     Error(_) => fail("job peer: undecodable call"),
+                }
+                if let Some((at, to)) = view interrupt {
+                    if list.len(journal) == at {
+                        result.unwrap(channel.send(to, take reply))
+                        continue
+                    }
                 }
                 let mut out: Bytes = list.new()
                 result.unwrap(std.codec.encode(wires, mut out, wire))
@@ -359,6 +376,7 @@ fn job_services(
     pending: u64,
     text: String,
     hold_ms: u64,
+    take interrupt: Option[(u64, Sender[Sender[Bytes]])],
 ) -> (Services, Task[()], Task[()]) {
     let (model, model_in): (Sender[ModelAsk], Receiver[ModelAsk]) = channel.new(4u64)
     let (tool, tool_in): (Sender[ToolAsk], Receiver[ToolAsk]) = channel.new(4u64)
@@ -372,6 +390,7 @@ fn job_services(
             pending: pending,
             text: clone(text),
             hold_ms: hold_ms,
+            interrupt: take interrupt,
         ),
         job_peer,
     )
@@ -409,7 +428,7 @@ fn job_case(
         result.unwrap(bg_wired())
     }
     seed_with(dir, clock, random, tasks, seed, w)
-    let (services, models, peers) = job_services(tasks, clock, pending, text, hold_ms)
+    let (services, models, peers) = job_services(tasks, clock, pending, text, hold_ms, None)
     let registered: Registered = if late {
         code.describe(late_place)
     } else {
@@ -577,6 +596,102 @@ fn test_background_job_changed_binding_sends_nothing(
     Ok(())
 }
 
+// The provider outlives the original worker. Lose either its reply or the
+// worker just after the ticket commit. Resume through a newly opened Place.
+@test
+fn test_background_job_reopen_at_ticket(
+    parent: Dir,
+    clock: Clock,
+    random: Random,
+    tasks: Tasks,
+    net: Net,
+    telemetry: Telemetry,
+) -> Result[(), String] waits {
+    for saved in [false, true] {
+        let mut name = string.with_capacity(32u64)
+        let dir = result.unwrap(host.mkdtemp(parent, mut name))
+        let w = result.unwrap(bg_wired())
+        seed_with(dir, clock, random, tasks, bg_agent(), w)
+        let (to, reached): (Sender[Sender[Bytes]], Receiver[Sender[Bytes]]) = channel.new(1u64)
+        let at = if saved {
+            2u64
+        } else {
+            1u64
+        }
+        let (
+            services,
+            models,
+            peers,
+        ) = job_services(tasks, clock, 1u64, "resumed", 0u64, Some((at, take to)))
+        let config = settings_of(
+            code.describe(bg_place),
+            lash.entries(w),
+            dir,
+            clock,
+            random,
+            tasks,
+            net,
+            telemetry,
+            copy_services(services),
+            Some(IDLE_MS),
+        )
+        let (first, _stop_first, _) = launch(tasks, take config)
+        // Keep the reply channel open until the original worker has gone.
+        let reply = result.unwrap(channel.receive(reached))
+        let Error(Cancelled(_)) = task.cancel_join(take first) else {
+            return Error("the first Place escaped the interruption")
+        }
+        let _ = take reply
+        let config = settings_of(
+            code.describe(bg_place),
+            lash.entries(w),
+            dir,
+            clock,
+            random,
+            tasks,
+            net,
+            telemetry,
+            copy_services(services),
+            Some(IDLE_MS),
+        )
+        let (life, _stop, _) = launch(tasks, take config)
+        match task.join(take life) {
+            Ok(Ok(Stopped(_))) => (),
+            Ok(Error(why)) => return Error(runner.start_text(why)),
+            Error(Failed(causes)) => return Error(std.task.causes_text(causes)),
+            _ => return Error("the replacement Place did not stop"),
+        }
+        let mut reopened = result
+            .unwrap(store.open(tasks, dir, clock, random, runner.triggers.law_options()))
+        let e = job_end(mut reopened, services)
+        result.unwrap(store.close(take reopened))
+        drop_services(take services, take models, take peers)
+        result.unwrap(std.dir.remove_all(parent, name))
+        if e.ledger.creates != 1u64 || e.ledger.stops != 0u64 || e.asked != 0u64 || !e.quiet {
+            return Error("replacement created, cancelled or left the job active")
+        }
+        if saved {
+            if let Some(Answered) = e.finish {} else {
+                return Error("committed ticket did not resume")
+            }
+            if e.ledger.gets != 2u64
+                || e.dispatches != 1u64
+                || e.said != Some("resumed")
+                || e.next_pos != 3u64
+                || !spent(e, 15u64, 0u64) {
+                return Error("replacement did not poll, publish and account exactly once")
+            }
+        } else if e.ledger.gets != 0u64
+            || !stopped_as(e, "model call in doubt")
+            || e.next_pos != 2u64
+            || option.is_some(e.said)
+            || !spent(e, 0u64, 4096u64) {
+            return Error("lost ticket did not preserve the unresolved charge")
+        }
+    }
+    Ok(())
+}
+
 // ---- the crash matrix ----
 // The peer answers its first GET Pending and its second "OK". Every
 // filesystem operation of a first life fails once with EIO, the image is cut,
@@ -601,7 +716,7 @@ fn job_matrix_case(
     let (seeded, _) = unmount(take seed_dir, take seed_server)
     let mut faults = std.sim.world.plan(site)
     std.sim.world.script(mut faults, site, Eio)
-    let (services, models, peers) = job_services(tasks, clock, 1u64, "OK", 0u64)
+    let (services, models, peers) = job_services(tasks, clock, 1u64, "OK", 0u64, None)
     let (first_dir, first_server) = mount(tasks, clock, take seeded, take faults)
     let (
         first,
