@@ -24,7 +24,7 @@ pub type JobStatus: codec + send =
 
 const RESPONSE_ID_PREFIX: String = "resp_"
 
-const MAX_RESPONSE_ID_BYTES: u64 = 128u64
+const MAX_ID_BYTES: u64 = 128u64
 
 const MAX_REASON_BYTES: u64 = 1024u64
 
@@ -32,11 +32,19 @@ const MAX_REASON_BYTES: u64 = 1024u64
 // 128 bytes in all. It is a single path segment that needs no escaping and can
 // never be a dot segment or carry a query.
 pub fn valid_response_id(id: String) -> bool {
+    identifier(id, RESPONSE_ID_PREFIX)
+}
+
+pub fn valid_project(project: String) -> bool {
+    identifier(project, "proj_")
+}
+
+fn identifier(id: String, prefix: String) -> bool {
     let n = string.byte_len(id)
-    if n <= string.byte_len(RESPONSE_ID_PREFIX) || n > MAX_RESPONSE_ID_BYTES {
+    if n <= string.byte_len(prefix) || n > MAX_ID_BYTES {
         return false
     }
-    if !string.starts_with(id, RESPONSE_ID_PREFIX) {
+    if !string.starts_with(id, prefix) {
         return false
     }
     for b in string.as_bytes(id) {
@@ -53,13 +61,14 @@ pub fn create_response(
     n: Net,
     clock: Clock,
     p: Provider,
+    project: String,
     take req: lash.Request,
 ) -> Result[JobStatus, lash.ModelFault] waits {
     let text = match create_body(p.model, req) {
         Ok(take text) => take text,
         Error(take why) => return Error(Rejected(take why))
     }
-    job_request(n, clock, p, "POST", jobs_path(p), text, None)
+    job_request(n, clock, p, project, "POST", jobs_path(p), text, None)
 }
 
 // Reads the job `id` names.
@@ -67,6 +76,7 @@ pub fn retrieve_response(
     n: Net,
     clock: Clock,
     p: Provider,
+    project: String,
     id: String,
 ) -> Result[JobStatus, lash.ModelFault] waits {
     if !valid_response_id(id) {
@@ -75,7 +85,7 @@ pub fn retrieve_response(
     let mut target = jobs_path(p)
     string.push(mut target, "/")
     string.push(mut target, id)
-    job_request(n, clock, p, "GET", take target, "", Some(string.from(id)))
+    job_request(n, clock, p, project, "GET", take target, "", Some(string.from(id)))
 }
 
 // Asks the provider to cancel the job `id` names and returns what it then
@@ -84,6 +94,7 @@ pub fn cancel_response(
     n: Net,
     clock: Clock,
     p: Provider,
+    project: String,
     id: String,
 ) -> Result[JobStatus, lash.ModelFault] waits {
     if !valid_response_id(id) {
@@ -93,7 +104,7 @@ pub fn cancel_response(
     string.push(mut target, "/")
     string.push(mut target, id)
     string.push(mut target, "/cancel")
-    job_request(n, clock, p, "POST", take target, "", Some(string.from(id)))
+    job_request(n, clock, p, project, "POST", take target, "", Some(string.from(id)))
 }
 
 // ---- request body ----
@@ -296,6 +307,7 @@ fn job_request(
     n: Net,
     clock: Clock,
     p: Provider,
+    project: String,
     method: String,
     take target: String,
     text: String,
@@ -303,6 +315,9 @@ fn job_request(
 ) -> Result[JobStatus, lash.ModelFault] waits {
     if p.model.dialect != OpenAi {
         return Error(Rejected("background responses need an OpenAI route"))
+    }
+    if !valid_project(project) {
+        return Error(Rejected("background responses need an OpenAI project id"))
     }
     let create = expect == None
     let deadline = std.clock.deadline_after_ms(host.mono_ns(clock), p.deadline_ms)
@@ -325,10 +340,12 @@ fn job_request(
         Ok(take ready) => take ready,
         Error(_) => return Error(Rejected("could not connect to the provider")),
     }
+    let mut fields = headers(p, false)
+    list.push(mut fields, public("OpenAI-Project", project))
     let request = std.http_client.Request(
         method: string.from(method),
         target: take target,
-        headers: headers(p, false),
+        headers: take fields,
         body: Fixed(string.byte_len(text)),
     )
     if let Error(_) = std.http_client.start(mut c, request, deadline) {

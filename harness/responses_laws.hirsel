@@ -635,7 +635,7 @@ fn fake_route(at: Addr) -> Provider {
     )
 }
 
-type JobCall: send = CreateCall | RetrieveCall(String) | CancelCall(String)
+type JobCall: send = CreateCall | WrongProject | RetrieveCall(String) | CancelCall(String)
 
 // One call in a fresh simulated world. With `reply` = None nobody listens.
 // Answers the result, the request body the fake heard and how many
@@ -711,9 +711,10 @@ fn run_call(
     take call: JobCall,
 ) -> Result[JobStatus, lash.ModelFault] waits {
     match take call {
-        CreateCall => create_response(n, clock, p, laws_request()),
-        RetrieveCall(take id) => retrieve_response(n, clock, p, id),
-        CancelCall(take id) => cancel_response(n, clock, p, id),
+        WrongProject => create_response(n, clock, p, "proj_one\r\nOther: two", laws_request()),
+        CreateCall => create_response(n, clock, p, "proj_offline", laws_request()),
+        RetrieveCall(take id) => retrieve_response(n, clock, p, "proj_offline", id),
+        CancelCall(take id) => cancel_response(n, clock, p, "proj_offline", id),
     }
 }
 
@@ -930,6 +931,14 @@ fn test_create_is_sent_once_and_doubted_after_send(
     match accepted {
         Ok(PendingJob(id)) if id == JOB && connections == 1u64 => (),
         _ => return Error(16u64)
+    }
+    let (
+        wrong_project,
+        _,
+        opened,
+    ) = fake_exchange(tasks, seed, WrongProject, Some(fake_reply("200 OK", job_json("queued", ""))))
+    if !is_rejected(wrong_project) || opened != 0u64 {
+        return Error(17u64)
     }
     Ok(())
 }
