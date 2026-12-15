@@ -6,7 +6,6 @@ import io
 import json
 import os
 from pathlib import Path
-import secrets
 import socket
 import struct
 import subprocess
@@ -42,7 +41,7 @@ def exchange(path, body):
             return reply
 
 
-def retain_history(hirsel, context, operation, class_incarnation, days):
+def retain_history(hirsel, context, operation, class_incarnation, days, request):
     opened = get(hirsel, context, "op", "get", operation)
     target = opened["target"]
     if opened["operation"]["id"] != operation or target["group"] != "lash-hub":
@@ -62,15 +61,15 @@ def retain_history(hirsel, context, operation, class_incarnation, days):
 
     scope = (struct.pack("<I", 1) + field(b"lash-hub") + struct.pack("<Q", int(target["incarnation"]))
              + field(b"sessions") + struct.pack("<Q", class_incarnation))
-    request = secrets.randbits(64)
     # Fleet OperatorAsk 10 decides a signed HorizonPolicy for this class scope.
     command = struct.pack("<I", 10) + field(scope) + struct.pack("<IIQ", 1, days, request)
     reply = io.BytesIO(exchange(Path(target["state"]) / "fleet.sock", command))
 
-    return check_policy(reply, host["result"]["fleet_key"], scope, days, target["authority"], operation, class_incarnation)
+    return check_policy(reply, host["result"]["fleet_key"], scope, days, target["authority"],
+                        operation, class_incarnation, request)
 
 
-def check_policy(reply, fleet, scope, days, authority, operation, class_incarnation):
+def check_policy(reply, fleet, scope, days, authority, operation, class_incarnation, request):
     verifier = Ed25519PublicKey.from_public_bytes(bytes.fromhex(fleet))
 
     def number(fmt):
@@ -105,7 +104,8 @@ def check_policy(reply, fleet, scope, days, authority, operation, class_incarnat
     policy_request, revision, _, committed_at = policies[-1]
     return {"authority": authority, "operation": operation, "group": "lash-hub", "class": "sessions",
             "class_incarnation": class_incarnation, "days": days, "revision": revision,
-            "policy_request": policy_request, "committed_at_ms": committed_at}
+            "request_id": str(request), "policy_request": str(policy_request),
+            "receipt": "signed_policy_prefix", "committed_at_ms": committed_at}
 
 
 def main():
@@ -113,15 +113,19 @@ def main():
     parser.add_argument("operation", help="the Lash Hub's installed deploy operation")
     parser.add_argument("--context", required=True, help="authenticated local operator context")
     parser.add_argument("--days", type=int, required=True, help="days of session history to retain")
-    parser.add_argument("--class-incarnation", type=int, default=1, help="sessions class incarnation (1 on first install)")
+    parser.add_argument("--class-incarnation", type=int, required=True, help="pinned sessions class incarnation")
+    parser.add_argument("--request-id", type=int, required=True, help="u64, reuse only for identical retries")
     parser.add_argument("--hirsel", default=os.environ.get("HIRSEL", "hirsel"))
     args = parser.parse_args()
     if not 0 < args.days < 2**32:
         parser.error("--days must be a positive u32")
     if not 0 < args.class_incarnation < 2**64:
         parser.error("--class-incarnation must be a positive u64")
+    if not 0 <= args.request_id < 2**64:
+        parser.error("--request-id must be a u64")
     try:
-        receipt = retain_history(args.hirsel, args.context, args.operation, args.class_incarnation, args.days)
+        receipt = retain_history(args.hirsel, args.context, args.operation, args.class_incarnation,
+                                 args.days, args.request_id)
     except (RuntimeError, OSError, ValueError, KeyError, struct.error, subprocess.SubprocessError) as error:
         parser.exit(1, f"{error}\n")
     print(json.dumps(receipt))

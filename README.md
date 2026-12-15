@@ -92,11 +92,17 @@ it prints, which carries the same `--request-id`.
 ```sh
 hirsel fleet place --group lash-hub --place 1 --context local
 hirsel op get DEPLOY_OPERATION --context local --wait
-python3 deployment/retain-session-history.py --context local --days 1 DEPLOY_OPERATION
+python3 -c 'import secrets; print(secrets.randbits(64))' > OUT/history-request
+python3 deployment/retain-session-history.py --context local --days 1 --class-incarnation 1 \
+  --request-id "$(cat OUT/history-request)" DEPLOY_OPERATION
 ```
 
 Decide the class’s signed history retention after the Hub installs and before
-the first chat creates a source for forks. A fresh class has incarnation 1. Pass
-`--class-incarnation` for a later one. Hirsel has no command for this decision
-yet, so the script sends Fleet’s operator request itself. OpenWebUI connects to
+the first chat creates a source for forks. The example assumes a newly installed
+class with incarnation 1. Supply the actual incarnation on later deployments.
+The rollout name alone cannot establish it. Save a new request ID for each
+decision. Retry only the last command after a lost reply. The receipt verifies
+the signed prefix at the time of that request. It cannot establish the latest
+policy or its installation. Repeating the same days can return an earlier
+`policy_request` alongside the submitted `request_id`. OpenWebUI connects to
 the Hub’s loopback listener at `/v1`.

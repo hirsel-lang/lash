@@ -25,11 +25,17 @@ class HistoryPolicy(unittest.TestCase):
 
     def check(self, *rows):
         frame = struct.pack("<II", 21, len(rows)) + b"".join(rows)
-        return check_policy(io.BytesIO(frame), self.fleet.hex(), b"scope", 7, "host", "op", 1)
+        return check_policy(io.BytesIO(frame), self.fleet.hex(), b"scope", 7, "host", "op", 1, 2**64 - 1)
 
     def test_committed_revision(self):
         result = self.check(self.policy(), self.policy(2))
         self.assertEqual((result["revision"], result["days"]), (2, 7))
+
+    def test_noop_preserves_original_policy_request_and_current_submission(self):
+        result = self.check(self.policy())
+        self.assertEqual(result["policy_request"], "87")
+        self.assertEqual(result["request_id"], "18446744073709551615")
+        self.assertEqual(result["receipt"], "signed_policy_prefix")
 
     def test_wrong_fleet_scope_or_chain(self):
         for row in (self.policy(signer=Ed25519PrivateKey.generate()), self.policy(scope=b"other"), self.policy(2)):

@@ -181,10 +181,13 @@ class LocalFleet:
         require(resent == placed, f"resent Placement {request} answered {resent}, committed {placed}")
         approved = self.receipt("installation", "op", "get", operation, wait, codes=(0, 75))
         require(approved["result"]["phase"] == "installed", "scripted Hub approval lacked an installed receipt")
+        history_id = str(secrets.randbits(64))
+        (self.work / "session-history-request").write_text(history_id)
         with (self.work / "session-history.json").open("w") as receipt:
             subprocess.run([
                 ROOT / "deployment/retain-session-history.py", "--hirsel", self.hirsel,
-                "--context", "local", "--days", "1", operation,
+                "--context", "local", "--days", "1", "--request-id", history_id,
+                "--class-incarnation", "1", operation,
             ], cwd=ROOT, env=self.env, stdout=receipt, timeout=60, check=True)
 
     def ready(self, fleet):
