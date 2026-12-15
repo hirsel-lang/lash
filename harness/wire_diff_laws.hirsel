@@ -1,0 +1,48 @@
+@test
+fn test_wire_diff_uses_provider_groups() -> Result[(), String] {
+    let mut model = provider.Model(
+        dialect: Anthropic,
+        name: "test",
+        max_tokens: 80u64,
+        cache_control: Off,
+    )
+    let mut req = request()
+    let same = provider.wire_diff(model, req, model, req)?
+    if option.is_some(same.left)
+        || option.is_some(same.right)
+        || same.common_bytes != same.left_bytes
+        || same.common_bytes != same.right_bytes {
+        return Error("identical bodies differ")
+    }
+    // A changed third tool result still lands in the same Anthropic group.
+    list.push(mut req.messages, ToolResult("t3", Failed("changed"), lash.worded(Failed("changed"))))
+    let grouped = provider.wire_diff(model, request(), model, req)?
+    let Some(block) = view grouped.right else {
+        return Error("missed result change")
+    }
+    if block.field != "messages" || block.index != Some(2u64) {
+        return Error("wrong Anthropic result group")
+    }
+    model.dialect = OpenAi
+    let appended = provider.wire_diff(model, request(), model, req)?
+    let Some(next) = view appended.right else {
+        return Error("missed append")
+    }
+    if next.field != "messages" || next.index != Some(5u64) {
+        return Error("wrong Chat result index")
+    }
+    let mut changed = request()
+    changed.tools[0u64].about = "conditions"
+    let schema = provider.wire_diff(model, request(), model, changed)?
+    let Some(tool) = view schema.left else {
+        return Error("missed tool change")
+    }
+    if tool.field != "tools" || tool.index != Some(0u64) {
+        return Error("wrong tool")
+    }
+    changed.tools[0u64].input = "{"
+    if let Ok(_) = provider.wire_diff(model, request(), model, changed) {
+        return Error("accepted broken schema")
+    }
+    Ok(())
+}

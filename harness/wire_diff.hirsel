@@ -1,0 +1,114 @@
+// Offline comparison of two rendered requests. No prompt or tool text escapes.
+pub type WireBlock: codec + send {
+    field: String,
+    index: Option[u64]
+}
+
+pub type WireDiff: codec + send {
+    common_bytes: u64,
+    left_bytes: u64,
+    right_bytes: u64,
+    left: Option[WireBlock],
+    right: Option[WireBlock]
+}
+
+type Position {
+    target: u64,
+    next: u64,
+    found: Option[WireBlock]
+}
+
+fn item_bytes(input: String, mut cursor: std.json.Cursor) -> Result[u64, std.json.Error] {
+    let value = std.json.read_raw(input, mut cursor)?
+    Ok(string.byte_len(value))
+}
+
+// body() emits a compact object with static ASCII keys. Keep the original
+// spelling of embedded schemas and arguments when locating the changed byte.
+fn field_position(
+    key: String,
+    input: String,
+    mut cursor: std.json.Cursor,
+    mut pos: Position,
+) -> Result[(), std.json.Error] {
+    let raw = std.json.read_raw(input, mut cursor)?
+    let start = pos.next + string.byte_len(key) + 3u64
+    let end = start + string.byte_len(raw)
+    pos.next = end + 1u64
+    if option.is_some(pos.found) || pos.target >= end {
+        return Ok(())
+    }
+    let mut index: Option[u64] = None
+    if pos.target > start && string.as_bytes(raw)[0u64] == b'[' {
+        let lengths = std.json.decode(
+            raw,
+            fn(s: String, mut c: std.json.Cursor) -> Result[List[u64], std.json.Error] {
+                let mut out: List[u64] = list.new()
+                std.json.list_of(mut out, s, mut c, item_bytes)?
+                Ok(take out)
+            },
+        )?
+        let mut at = start + 1u64
+        let mut i = 0u64
+        for n in lengths {
+            if pos.target < at + n {
+                break
+            }
+            at += n + 1u64
+            i += 1u64
+        }
+        index = Some(i)
+    }
+    pos.found = Some(WireBlock(field: string.from(key), index: index))
+    Ok(())
+}
+
+fn block_at(text: String, at: u64) -> Result[Option[WireBlock], String] {
+    let pos = std.json.decode(
+        text,
+        fn(s: String, mut c: std.json.Cursor) -> Result[Position, std.json.Error] {
+            std.json.record_of(
+                s,
+                mut c,
+                Position(target: at, next: 1u64, found: None),
+                field_position,
+            )
+        },
+    )
+        ?=> |_| "cannot locate the changed request block"
+    Ok(clone(pos.found))
+}
+
+// Indices count actual provider array elements. A changed separator or array
+// end identifies the insertion position, including an append to an empty list.
+pub fn wire_diff(
+    left_model: Model,
+    left_request: lash.Request,
+    right_model: Model,
+    right_request: lash.Request,
+) -> Result[WireDiff, String] {
+    let left = body(left_model, left_request)?
+    let right = body(right_model, right_request)?
+    let a = string.byte_len(left)
+    let b = string.byte_len(right)
+    let mut i = 0u64
+    while i < a && i < b && string.as_bytes(left)[i] == string.as_bytes(right)[i] {
+        i += 1u64
+    }
+    let same = i == a && i == b
+    Ok(WireDiff(
+        common_bytes: i,
+        left_bytes: a,
+        right_bytes: b,
+        left: if same {
+            None
+        } else {
+            block_at(left, i)?
+        },
+        right: if same {
+            None
+        } else {
+            block_at(right, i)?
+        },
+    ))
+}
