@@ -11,7 +11,7 @@
 // holds, so a malformed reply there is Rejected and the caller keeps its ticket.
 //
 // `store: true` is sent because retrieval by id needs a stored response; the
-// provider keeps it under its own retention policy until the core deletes it.
+// provider retains it under its own policy. Lash does not request deletion.
 
 // The job a response id names. CompleteJob holds the validated answer.
 // FailedJob(id, reason, usage) is every terminal non-success: failed,
@@ -290,19 +290,6 @@ fn doubt(create: bool, take fault: lash.ModelFault) -> lash.ModelFault {
     }
 }
 
-// An HTTP error status on create is a refusal (4xx, 429, context) unless it
-// is a server or timeout status, after which the job may still exist.
-fn status_doubt(create: bool, take fault: lash.ModelFault) -> lash.ModelFault {
-    match take fault {
-        Transient(take why, delay) => if create {
-            StreamDropped(take why)
-        } else {
-            Transient(take why, delay)
-        },
-        take other => take other,
-    }
-}
-
 // One request with no retry. `expect` is the id a retrieve or cancel names;
 // create has none.
 fn job_request(
@@ -361,8 +348,13 @@ fn job_request(
         let head = std.http_client.head(c)
         (std.http_client.status(head), retry_after(head, host.wall_ms(clock)))
     }
-    if status != 200u16 {
-        return Error(status_doubt(create, http_fault(mut c, status, delay)))
+    if status < 200u16 || status >= 300u16 {
+        // A proxy error can carry a provider-shaped body. Never let a detail
+        // inside it turn a possibly accepted create into a definite refusal.
+        if create && (status < 400u16 || status >= 500u16 || status == 408u16 || status == 425u16) {
+            return Error(StreamDropped(error_text(status, None)))
+        }
+        return Error(http_fault(mut c, status, delay))
     }
     let raw = match read_body(mut c, p.bounds.body_bytes) {
         Ok(take raw) => take raw,

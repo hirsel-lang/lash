@@ -208,7 +208,9 @@ fn test_response_ids_are_single_safe_segments() -> Result[(), u64] {
     while string.byte_len(longest) < 128u64 {
         string.push(mut longest, "a")
     }
-    let cases: List[(String, bool)] = [
+    let cases: List[
+        (String, bool),
+    ] = [
         (string.from(JOB), true),
         (string.from("resp_A-b_9"), true),
         (take longest, true),
@@ -331,7 +333,9 @@ fn test_documented_job_states_decode() -> Result[(), u64] {
         _ => return Error(2u64)
     }
     match decode(job_json("completed", with_usage(tool_output()))) {
-        Ok(CompleteJob(id, a)) => if id != JOB
+        Ok(
+            CompleteJob(id, a),
+        ) => if id != JOB
             || a.text != "Checking now."
             || list.len(a.calls) != 1u64
             || a.calls[0].id != "call_abc"
@@ -347,7 +351,9 @@ fn test_documented_job_states_decode() -> Result[(), u64] {
         ",\"output\":[{\"type\":\"message\",\"id\":\"msg_1\",\"status\":\"completed\",\"role\":\"assistant\",\"content\":[{\"type\":\"output_text\",\"text\":\"Sunny.\",\"annotations\":[]}]}]",
     )
     match decode(job_json("completed", text_only)) {
-        Ok(CompleteJob(_, a)) => if a.text != "Sunny." || list.len(a.calls) != 0u64 || a.stop != "stop" {
+        Ok(
+            CompleteJob(_, a),
+        ) => if a.text != "Sunny." || list.len(a.calls) != 0u64 || a.stop != "stop" {
             return Error(5u64)
         },
         _ => return Error(6u64)
@@ -355,17 +361,30 @@ fn test_documented_job_states_decode() -> Result[(), u64] {
     let refused = with_usage(
         ",\"output\":[{\"type\":\"message\",\"id\":\"msg_1\",\"status\":\"completed\",\"role\":\"assistant\",\"content\":[{\"type\":\"refusal\",\"refusal\":\"I can't help with that.\"}]}]",
     )
-    if !failed_as(decode(job_json("completed", refused)), "refused: I can't help with that.", true) {
+    if !failed_as(
+        decode(job_json("completed", refused)),
+        "refused: I can't help with that.",
+        true,
+    ) {
         return Error(7u64)
     }
     let incomplete = with_usage(
         ",\"incomplete_details\":{\"reason\":\"max_output_tokens\"},\"output\":[{\"type\":\"message\",\"id\":\"msg_1\",\"status\":\"incomplete\",\"role\":\"assistant\",\"content\":[{\"type\":\"output_text\",\"text\":\"Chec\",\"annotations\":[]}]}]",
     )
-    if !failed_as(decode(job_json("incomplete", incomplete)), "incomplete: max_output_tokens", true) {
+    if !failed_as(
+        decode(job_json("incomplete", incomplete)),
+        "incomplete: max_output_tokens",
+        true,
+    ) {
         return Error(8u64)
     }
-    let failed = ",\"error\":{\"code\":\"server_error\",\"message\":\"The model failed.\"},\"output\":[],\"usage\":null"
-    if !failed_as(decode(job_json("failed", failed)), "failed: server_error: The model failed.", false) {
+    let failed =
+        ",\"error\":{\"code\":\"server_error\",\"message\":\"The model failed.\"},\"output\":[],\"usage\":null"
+    if !failed_as(
+        decode(job_json("failed", failed)),
+        "failed: server_error: The model failed.",
+        false,
+    ) {
         return Error(9u64)
     }
     if !failed_as(decode(job_json("cancelled", ",\"output\":[]")), "cancelled", false) {
@@ -406,7 +425,9 @@ fn test_unreadable_jobs_are_rejected() -> Result[(), u64] {
         mut cases,
         job_json(
             "completed",
-            with_usage(",\"output\":[{\"type\":\"web_search_call\",\"id\":\"ws_1\",\"status\":\"completed\"}]"),
+            with_usage(
+                ",\"output\":[{\"type\":\"web_search_call\",\"id\":\"ws_1\",\"status\":\"completed\"}]",
+            ),
         ),
     )
     // 5: a total that is not input plus output
@@ -568,7 +589,9 @@ fn fake_provider(take s: FakeJob) -> () waits {
         let end = list.len(reply)
         let mut at = 0u64
         while at < end {
-            let Ok(k) = host.send_pair(mut w, list.slice(reply, at, end), b"", fake_until(clock)) else {
+            let Ok(
+                k,
+            ) = host.send_pair(mut w, list.slice(reply, at, end), b"", fake_until(clock)) else {
                 break
             }
             if k == 0u64 {
@@ -733,7 +756,9 @@ fn test_create_is_sent_once_and_doubted_after_send(
         Ok(PendingJob(id)) if id == JOB => (),
         _ => return Error(2u64)
     }
-    if count != 1u64 || !contains(heard, "\"background\":true") || !contains(heard, "\"stream\":false") {
+    if count != 1u64
+        || !contains(heard, "\"background\":true")
+        || !contains(heard, "\"stream\":false") {
         return Error(3u64)
     }
     let (
@@ -791,7 +816,9 @@ fn test_create_is_sent_once_and_doubted_after_send(
         CreateCall,
         Some(fake_reply(
             "429 Too Many Requests",
-            laws_bytes("{\"error\":{\"message\":\"slow down\",\"type\":\"requests\",\"code\":\"rate_limit_exceeded\"}}"),
+            laws_bytes(
+                "{\"error\":{\"message\":\"slow down\",\"type\":\"requests\",\"code\":\"rate_limit_exceeded\"}}",
+            ),
         )),
     )
     match throttled {
@@ -837,7 +864,9 @@ fn test_create_is_sent_once_and_doubted_after_send(
         RetrieveCall(string.from(JOB)),
         Some(fake_reply(
             "404 Not Found",
-            laws_bytes("{\"error\":{\"message\":\"No response found\",\"type\":\"invalid_request_error\"}}"),
+            laws_bytes(
+                "{\"error\":{\"message\":\"No response found\",\"type\":\"invalid_request_error\"}}",
+            ),
         )),
     )
     match gone {
@@ -871,6 +900,36 @@ fn test_create_is_sent_once_and_doubted_after_send(
     )
     if !is_rejected(unsafe_id) || unsafe_count != 0u64 {
         return Error(14u64)
+    }
+    let (
+        ambiguous,
+        _,
+        tries,
+    ) = fake_exchange(
+        tasks,
+        seed,
+        CreateCall,
+        Some(fake_reply(
+            "502 Bad Gateway",
+            laws_bytes("{\"error\":{\"code\":\"rate_limit_exceeded\"}}"),
+        )),
+    )
+    if !is_doubt(ambiguous) || tries != 1u64 {
+        return Error(15u64)
+    }
+    let (
+        accepted,
+        _,
+        connections,
+    ) = fake_exchange(
+        tasks,
+        seed,
+        CreateCall,
+        Some(fake_reply("202 Accepted", job_json("queued", ""))),
+    )
+    match accepted {
+        Ok(PendingJob(id)) if id == JOB && connections == 1u64 => (),
+        _ => return Error(16u64)
     }
     Ok(())
 }
