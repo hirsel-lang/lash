@@ -22,7 +22,9 @@ Authenticate like the chat endpoint. Send the JSON from `paired_request` to
 `POST /v1/trials`, then read `GET /v1/trials/{trial}` as the same tenant.
 The Hub loads the fixture in a new root, forks two sessions at its recorded
 version and verifies both cut IDs, profiles and session scopes before submitting.
-It records the original body hash in `input_sha256` for the external grader.
+A child refuses submissions until its own Store has committed the binding,
+even if the parent uses the same profile. An empty fixture also fixes the
+source version and cannot be replaced. The Hub records the original body hash in `input_sha256` for the external grader.
 The separate `request` digest covers the parsed request and identifies
 idempotent retries. A conflicting request with the same trial ID returns 409.
 After interruption submit the same body again to resume. Keep the original

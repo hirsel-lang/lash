@@ -271,7 +271,7 @@ fn admit(mut db: store.Db, h: Handles) -> Result[(), lash.Refused] waits {
         store.copy_env(h),
         fn(mut tx, env) -> Result[(), lash.Refused] {
             lash.open_session(mut tx, env.harness, "scripted", All)?
-            let _ = admitted_agent(mut tx, env)?;
+            let _ = admitted_agent(mut tx, env, true)?;
             Ok(())
         },
     )
@@ -332,6 +332,14 @@ pub fn law_binding_is_fixed(
     if !conflict(bind(mut db, h, DIRECT, false)) {
         return Error("an unforked session was rebound")
     }
+    if !conflict(bind(mut db, h, DIRECT, true)) {
+        return Error("the same Store claimed its own binding was inherited")
+    }
+    let inherited = option.unwrap(held(mut db, h))
+    result.unwrap(store.close(take db))
+    let (take child, take h) = law_db(parent, clock, random, tasks)
+    let mut db = take child
+    inherit_binding(mut db, h, inherited)?
     bind(mut db, h, DIRECT, true) ?=> |_| "an unused inherited binding was not replaced"
     let Some(b) = held(mut db, h) else {
         return Error("no binding")
@@ -351,6 +359,7 @@ pub fn law_binding_is_fixed(
     }
 
     let tampered = ProfileBinding(
+        owner: sealed.owner,
         profile: BATCH,
         digest: profile_digest(Direct),
         code: profile_code(),
@@ -363,7 +372,7 @@ pub fn law_binding_is_fixed(
         (store.copy_env(h), store.copy_env(tampered)),
         fn(mut tx, env) -> Result[(), lash.Refused] {
             store.put(mut tx, env.0.profile, 0u64, clone(env.1)) ?=> |_| Storage
-            let _ = bound_profile(tx, env.0)?;
+            let _ = bound_profile(mut tx, env.0)?;
             Ok(())
         },
     )
@@ -520,4 +529,125 @@ fn test_section_bounded(
     tasks: Tasks,
 ) -> Result[(), String] waits {
     law_section_bounded(parent, clock, random, tasks)
+}
+
+fn inherit_binding(mut db: store.Db, h: Handles, b: ProfileBinding) -> Result[(), String] waits {
+    let saved = store.run(
+        mut db,
+        None,
+        (store.copy_env(h), store.copy_env(b)),
+        fn(mut tx, env) -> Result[(), lash.Refused] {
+            lash.open_session(mut tx, env.0.harness, "scripted", All)?
+            lash.set_reader(
+                mut tx,
+                env.0.harness,
+                store.Caller(issuer: 1u8, subject: b"alice"),
+                true,
+            )?
+            store.put(mut tx, env.0.profile, 0u64, clone(env.1)) ?=> |_| Storage
+            Ok(())
+        },
+    )
+    match saved {
+        Ok(Committed(_)) => Ok(()),
+        _ => Error("could not seed inherited profile"),
+    }
+}
+
+fn submit_child(mut db: store.Db, h: Handles) -> Result[ClassTurn, lash.Refused] waits {
+    let ran = store.run(
+        mut db,
+        None,
+        store.copy_env(h),
+        fn(mut tx, env) -> Result[ClassTurn, lash.Refused] {
+            class_submit_entry(
+                mut tx,
+                env,
+                store.Caller(issuer: 1u8, subject: b"alice"),
+                ClassSubmit(client_key: b"trial", text: b"Remember Thursday", no_tools: false),
+            )
+        },
+    )
+    match take ran {
+        Ok(Committed(store.Done(value: take value, ..))) => Ok(take value),
+        Ok(Aborted(store.Undone(value: take why, ..))) => Error(take why),
+        _ => fail("child submit transaction failed"),
+    }
+}
+
+@test
+fn test_child_requires_own_binding(
+    parent: Dir,
+    clock: Clock,
+    random: Random,
+    tasks: Tasks,
+) -> Result[(), String] waits {
+    let (take root, take handles) = law_db(parent, clock, random, tasks)
+    let mut root = take root
+    bind(mut root, handles, DIRECT, false) ?=> |_| "root binding"
+    let inherited = option.unwrap(held(mut root, handles))
+    result.unwrap(store.close(take root))
+    for profile in [DIRECT, BATCH] {
+        let (take db, take h) = law_db(parent, clock, random, tasks)
+        let mut db = take db
+        inherit_binding(mut db, h, inherited)?
+        let Error(Conflict) = submit_child(mut db, h) else {
+            return Error("a child submitted with its parent's profile")
+        }
+        let b = option.unwrap(held(mut db, h))
+        let snap = store.snapshot(db)
+        let reader = result.unwrap(store.reader(db))
+        let session = option.unwrap(result.unwrap(store.get(reader, snap, h.harness.session, 0u64)))
+        if b.used || session.next_pos != 0u64 || session.next_run != 0u64 {
+            return Error("the refused submission changed the child")
+        }
+        let _ = take reader
+        bind(mut db, h, profile, true) ?=> |_| "child binding"
+        let loaded = load_fixture(mut db, h, "alice", "empty") ?=> |_| "fixture commit"
+        let replay = load_fixture(mut db, h, "alice", "empty") ?=> |_| "fixture replay"
+        if loaded.version == 0u64
+            || replay.version != loaded.version
+            || replay.digest != loaded.digest {
+            return Error("the same fixture did not return its original commit")
+        }
+        let Error(Conflict) = load_fixture(mut db, h, "alice", "changed") else {
+            return Error("an empty fixture was replaced")
+        }
+        let Error(NotAllowed) = load_fixture(mut db, h, "bob", "empty") else {
+            return Error("fixture replay bypassed the reader check")
+        }
+        let turn = submit_child(mut db, h) ?=> |_| "initialized child could not submit"
+        let sealed = option.unwrap(held(mut db, h))
+        if !sealed.used || sealed.profile != profile || turn.run != 0u64 {
+            return Error("child admitted under the wrong binding")
+        }
+        result.unwrap(store.close(take db))
+    }
+    Ok(())
+}
+
+fn load_fixture(
+    mut db: store.Db,
+    h: Handles,
+    user: String,
+    name: String,
+) -> Result[Loaded, lash.Refused] waits {
+    let ran = store.run(
+        mut db,
+        None,
+        (store.copy_env(h), store.copy_env(user), store.copy_env(name)),
+        fn(mut tx, env) -> Result[Loaded, lash.Refused] {
+            fixture_entry(
+                mut tx,
+                env.0,
+                store.Caller(issuer: 1u8, subject: string.into_bytes(clone(env.1))),
+                Fixture(name: clone(env.2), notes: list.new()),
+            )
+        },
+    )
+    match take ran {
+        Ok(Committed(store.Done(value: take value, ..))) => Ok(take value),
+        Ok(Aborted(store.Undone(value: take why, ..))) => Error(take why),
+        _ => fail("fixture transaction failed"),
+    }
 }
