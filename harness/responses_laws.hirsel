@@ -956,3 +956,55 @@ fn test_create_is_sent_once_and_doubted_after_send(
     }
     Ok(())
 }
+
+@test
+fn test_job_methods_targets_and_project() -> Result[(), u64] {
+    let mut p = fake_route(std.net.localhost(443u16))
+    p.endpoint.prefix = "/proxy"
+    for (
+        op,
+        method,
+        path,
+        length,
+    ) in [
+        (StartJob, "POST", "/proxy/v1/responses", 19u64),
+        (ReadJob("resp_x"), "GET", "/proxy/v1/responses/resp_x", 0u64),
+        (CancelJob("resp_x"), "POST", "/proxy/v1/responses/resp_x/cancel", 0u64),
+    ] {
+        let Ok((take head, take expected)) = job_head(p, "proj_fixture", op, length) else {
+            return Error(1u64)
+        }
+        if head.method != method || head.target != path {
+            return Error(2u64)
+        }
+        if (length == 0u64 && expected != Some("resp_x")) || (length != 0u64 && expected != None) {
+            return Error(3u64)
+        }
+        let mut auth = 0u64
+        let mut projects = 0u64
+        for field in head.headers {
+            if field.name == "Authorization" {
+                let Protected(prefix, _) = view field.value else {
+                    return Error(4u64)
+                }
+                if prefix != b"Bearer " {
+                    return Error(5u64)
+                }
+                auth += 1u64
+            }
+            if field.name == "OpenAI-Project" {
+                let Public(project) = view field.value else {
+                    return Error(6u64)
+                }
+                if project != b"proj_fixture" {
+                    return Error(7u64)
+                }
+                projects += 1u64
+            }
+        }
+        if auth != 1u64 || projects != 1u64 {
+            return Error(8u64)
+        }
+    }
+    Ok(())
+}

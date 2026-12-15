@@ -69,7 +69,7 @@ pub fn create_response(
         Error(take why) => return Error(Rejected(take why))
     }
     let _ = take req
-    job_request(n, clock, p, project, "POST", jobs_path(p), text, None)
+    job_request(n, clock, p, project, StartJob, text)
 }
 
 // Reads the job `id` names.
@@ -80,13 +80,7 @@ pub fn retrieve_response(
     project: String,
     id: String,
 ) -> Result[JobStatus, lash.ModelFault] waits {
-    if !valid_response_id(id) {
-        return Error(Rejected("response id is not valid"))
-    }
-    let mut target = jobs_path(p)
-    string.push(mut target, "/")
-    string.push(mut target, id)
-    job_request(n, clock, p, project, "GET", take target, "", Some(string.from(id)))
+    job_request(n, clock, p, project, ReadJob(string.from(id)), "")
 }
 
 // Asks the provider to cancel the job `id` names and returns what it then
@@ -98,14 +92,7 @@ pub fn cancel_response(
     project: String,
     id: String,
 ) -> Result[JobStatus, lash.ModelFault] waits {
-    if !valid_response_id(id) {
-        return Error(Rejected("response id is not valid"))
-    }
-    let mut target = jobs_path(p)
-    string.push(mut target, "/")
-    string.push(mut target, id)
-    string.push(mut target, "/cancel")
-    job_request(n, clock, p, project, "POST", take target, "", Some(string.from(id)))
+    job_request(n, clock, p, project, CancelJob(string.from(id)), "")
 }
 
 // ---- request body ----
@@ -283,10 +270,52 @@ fn input_message(
 }
 
 // ---- transport ----
-fn jobs_path(p: Provider) -> String {
-    let mut out = string.from(p.endpoint.prefix)
-    string.push(mut out, "/v1/responses")
-    take out
+type JobOperation = StartJob | ReadJob(String) | CancelJob(String)
+
+fn job_head(
+    p: Provider,
+    project: String,
+    op: JobOperation,
+    length: u64,
+) -> Result[(std.http_client.Request, Option[String]), lash.ModelFault] {
+    if p.model.dialect != OpenAi {
+        return Error(Rejected("background responses need an OpenAI route"))
+    }
+    if !valid_project(project) {
+        return Error(Rejected("background responses need an OpenAI project id"))
+    }
+    let mut target = string.from(p.endpoint.prefix)
+    string.push(mut target, "/v1/responses")
+    let expect = match op {
+        StartJob => None,
+        ReadJob(id) | CancelJob(id) => {
+            if !valid_response_id(id) || length != 0u64 {
+                return Error(Rejected("invalid response lookup"))
+            }
+            string.push(mut target, "/")
+            string.push(mut target, id)
+            Some(string.from(id))
+        },
+    }
+    let method = match op {
+        StartJob => "POST",
+        ReadJob(_) => "GET",
+        CancelJob(_) => {
+            string.push(mut target, "/cancel")
+            "POST"
+        },
+    }
+    let mut fields = headers(p, false)
+    list.push(mut fields, public("OpenAI-Project", project))
+    Ok((
+        std.http_client.Request(
+            method: take method,
+            target: take target,
+            headers: take fields,
+            body: Fixed(length),
+        ),
+        take expect,
+    ))
 }
 
 // After a create request has started, a transport or decoding failure leaves
@@ -309,28 +338,13 @@ fn job_request(
     clock: Clock,
     p: Provider,
     project: String,
-    method: String,
-    take target: String,
+    take op: JobOperation,
     text: String,
-    take expect: Option[String],
 ) -> Result[JobStatus, lash.ModelFault] waits {
-    if p.model.dialect != OpenAi {
-        return Error(Rejected("background responses need an OpenAI route"))
-    }
-    if !valid_project(project) {
-        return Error(Rejected("background responses need an OpenAI project id"))
-    }
+    let (take request, take expect) = job_head(p, project, op, string.byte_len(text))?
     let create = expect == None
     let deadline = std.clock.deadline_after_ms(host.mono_ns(clock), p.deadline_ms)
     let mut c = connect_provider(n, clock, p, deadline)?
-    let mut fields = headers(p, false)
-    list.push(mut fields, public("OpenAI-Project", project))
-    let request = std.http_client.Request(
-        method: string.from(method),
-        target: take target,
-        headers: take fields,
-        body: Fixed(string.byte_len(text)),
-    )
     if let Error(_) = std.http_client.start(mut c, request, deadline) {
         return Error(send_failure(c, "could not start the request"))
     }
