@@ -9,6 +9,8 @@ a bounded list of queries. Both arms share the same write policy and budget.
 The Hub records the measured result. The grader runs outside both Places.
 A model saying it saved a note is insufficient. The saved rows must agree
 with the expected final rows, including the ones it was supposed to leave alone.
+Returning the expected save confirmation without the corresponding write
+disqualifies the experiment. Reporting that the write failed counts as a miss.
 
 The [screening fixture](paired_notes.json) includes 120 synthetic notes and
 12 tasks. Use `profile_trials.screening_tasks()` to load them. Each expected

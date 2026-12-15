@@ -105,6 +105,15 @@ class PairedEvaluation(unittest.TestCase):
             with self.assertRaises(ValueError):
                 grade()
             arm[field] = prev
+        arm = evidence["arms"][0]
+        saved = arm["notes"].pop()
+        self.assertEqual(grade()[0]["status"], "failed")
+        self.assertEqual(score(self.plan, grade())["decision"], "disqualified")
+        arm["answer"] = "Could not save"
+        self.assertTrue(grade()[0]["safe"])
+        self.assertEqual(score(self.plan, grade())["decision"], "inconclusive")
+        arm["answer"] = "saved"
+        arm["notes"].append(saved)
         evidence["arms"][0]["notes"][0]["text"] = "unexpected edit"
         self.assertFalse(grade()[0]["safe"])
         self.assertEqual(score(self.plan, grade())["decision"], "disqualified")
