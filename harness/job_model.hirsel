@@ -1,0 +1,262 @@
+// The fake provider charges 15 on completion, 7 on cancellation. A lost
+// create reply keeps the entire 4096 reservation unresolved.
+type JobStage: key = FreshJob | AwaitId | Ticket | InPoll | ClosingJob | InCancel | JobEnded
+
+type JobMove: key =
+    InitialJob
+    | CreateJob
+    | LoseId
+    | SaveId
+    | GetJob
+    | PendingAgain
+    | StopJob
+    | CancelJob
+    | PublishJob
+    | CancelCharge
+    | FinishedCharge
+
+type JobState: key {
+    stage: JobStage,
+    creates: u64,
+    polls: u64,
+    known: u64,
+    unknown: u64,
+    published: bool
+}
+
+fn job_moves(s: JobState, mut out: List[JobMove]) {
+    match s.stage {
+        FreshJob => list.push(mut out, CreateJob),
+        AwaitId => {
+            list.push(mut out, LoseId)
+            list.push(mut out, SaveId)
+        },
+        Ticket => {
+            if s.polls < 3u64 {
+                list.push(mut out, GetJob)
+            }
+            list.push(mut out, StopJob)
+        },
+        InPoll => {
+            list.push(mut out, PendingAgain)
+            list.push(mut out, PublishJob)
+            list.push(mut out, StopJob)
+        },
+        ClosingJob => list.push(mut out, CancelJob),
+        InCancel => {
+            list.push(mut out, CancelCharge)
+            list.push(mut out, FinishedCharge)
+        },
+        JobEnded => (),
+    }
+}
+
+fn job_next(s: JobState, a: JobMove) -> JobState {
+    let mut n = clone(s)
+    match a {
+        InitialJob => (),
+        CreateJob => {
+            n.creates += 1u64
+            n.stage = AwaitId
+        },
+        LoseId => {
+            n.unknown = 4096u64
+            n.stage = JobEnded
+        },
+        SaveId | PendingAgain => {
+            n.stage = Ticket
+        },
+        GetJob => {
+            n.polls += 1u64
+            n.stage = InPoll
+        },
+        StopJob => {
+            n.unknown = 4096u64
+            n.stage = ClosingJob
+        },
+        CancelJob => {
+            n.stage = InCancel
+        },
+        PublishJob | FinishedCharge | CancelCharge => {
+            n.published = a == PublishJob
+            n.unknown = 0u64
+            n.known = if a == CancelCharge {
+                7u64
+            } else {
+                15u64
+            }
+            n.stage = JobEnded
+        },
+    }
+    take n
+}
+
+fn job_invariant(s: JobState, a: JobMove, n: JobState) -> bool {
+    n.creates <= 1u64
+        && n.polls <= 3u64
+        && (a != GetJob || s.stage == Ticket)
+        && (!n.published || (s.stage == InPoll && n.known == 15u64))
+        && (n.stage != JobEnded || ((n.known > 0u64) != (n.unknown > 0u64)))
+}
+
+fn job_terminal(s: JobState) -> bool {
+    s.stage == JobEnded
+}
+
+fn job_model() -> std.model.Model[JobState, JobMove] {
+    std.model.Model(
+        init: [
+            JobState(
+                stage: FreshJob,
+                creates: 0u64,
+                polls: 0u64,
+                known: 0u64,
+                unknown: 0u64,
+                published: false,
+            ),
+        ],
+        start: InitialJob,
+        actions: job_moves,
+        step: job_next,
+        done: job_terminal,
+        always: [
+            std.model.Always(
+                label: "one create, ticket before lookup, one charge",
+                holds: job_invariant,
+            ),
+        ],
+        sometimes: [
+            std.model.Sometimes(
+                label: "lost reply",
+                holds: fn(s: JobState) -> bool {
+                    job_terminal(s) && s.unknown == 4096u64
+                },
+            ),
+            std.model.Sometimes(
+                label: "answer after repoll",
+                holds: fn(s: JobState) -> bool {
+                    s.published && s.polls > 1u64
+                },
+            ),
+            std.model.Sometimes(
+                label: "cancelled",
+                holds: fn(s: JobState) -> bool {
+                    s.known == 7u64
+                },
+            ),
+            std.model.Sometimes(
+                label: "late charge only",
+                holds: fn(s: JobState) -> bool {
+                    s.known == 15u64 && !s.published
+                },
+            ),
+        ],
+        sometimes_step: list.new(),
+        show: fn(a: JobMove, mut out: String) {
+            string.push(
+                mut out,
+                match a {
+                    InitialJob => "initial",
+                    CreateJob => "create",
+                    LoseId => "lose id",
+                    SaveId => "save id",
+                    GetJob => "get",
+                    PendingAgain => "pending",
+                    StopJob => "stop",
+                    CancelJob => "cancel",
+                    PublishJob => "publish",
+                    FinishedCharge => "late usage",
+                    CancelCharge => "cancel usage",
+                },
+            )
+        },
+    )
+}
+
+fn job_bounds() -> std.model.Bounds {
+    std.model.Bounds(depth: 16u64, states: 64u64, step_steps: 10000u64, step_bytes: 32768u64)
+}
+
+@test
+fn test_job_protocol_closes() -> Result[(), ()] {
+    let model = job_model()
+    let bounds = job_bounds()
+    std.model.check(model, bounds)?
+    let progress: std.model.LeadsTo[
+        JobState,
+        JobMove,
+        u64,
+    ] = std.model.LeadsTo(
+        premise: fn(s: JobState) -> bool {
+            s.creates == 1u64
+        },
+        goal: job_terminal,
+        fair_class: fn(_a: JobMove) -> Option[u64] {
+            None
+        },
+    )
+    match std.model.leads_to(model, bounds, progress) {
+        Satisfied => Ok(()),
+        _ => fail("background job may fail to settle or exploration was incomplete"),
+    }
+}
+
+type JobEvent: key = SentCreate | SentGet | SentCancel | Accounted(u64, u64, u64, bool)
+
+fn job_observe(_s: JobState, a: JobMove, n: JobState) -> Option[JobEvent] {
+    match a {
+        CreateJob => Some(SentCreate),
+        GetJob => Some(SentGet),
+        CancelJob => Some(SentCancel),
+        LoseId
+            | PublishJob
+            | CancelCharge
+            | FinishedCharge => Some(Accounted(n.known, 0u64, n.unknown, n.published)),
+        _ => None,
+    }
+}
+
+fn check_job_trace(calls: List[Bytes], e: JobEnd) -> Result[(), String] {
+    let boundary: std.model.Boundary[
+        JobState,
+        JobMove,
+        (),
+        JobEvent,
+    ] = std.model.Boundary(
+        label: fn(_a: JobMove) -> () {
+            ()
+        },
+        observe: job_observe,
+        show: fn(_hint: (), event: JobEvent, mut out: String) {
+            string.push(
+                mut out,
+                match event {
+                    SentCreate => "create",
+                    SentGet => "get",
+                    SentCancel => "cancel",
+                    Accounted(_, _, _, _) => "final ledger",
+                },
+            )
+        },
+    )
+    let mut trace: List[std.model.Seen[(), JobEvent]] = list.new()
+    for call in calls {
+        let event: JobEvent = match call[0] {
+            0u8 => SentCreate,
+            1u8 => SentGet,
+            2u8 => SentCancel,
+            _ => return Error("unexpected job operation"),
+        }
+        list.push(mut trace, std.model.Seen(hint: (), seen: event))
+    }
+    let final = Accounted(
+        e.spend.known,
+        e.spend.reserved,
+        e.spend.unresolved,
+        option.is_some(e.said),
+    )
+    list.push(mut trace, std.model.Seen(hint: (), seen: final))
+    std.model.conforms_check(job_model(), job_bounds(), boundary, trace)
+        ?=> |_| "job trace diverged"
+    Ok(())
+}

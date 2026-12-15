@@ -38,6 +38,9 @@ hirsel test harness --frozen --rerun
 hirsel test notes --frozen --rerun
 ```
 
+See [Verifying Lash](tests/VERIFY.md) for recovery traces, simulated transport,
+coverage, failure replay, and the Lean proof of the read budget.
+
 For reproducible paired trials, see [Comparing notes profiles](tests/PROFILES.md).
 The [Responses gateway](harness/README.md#recovering-an-accepted-model-request)
 can resume accepted background jobs under an explicitly bound OpenAI project.

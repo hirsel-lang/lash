@@ -651,3 +651,37 @@ fn load_fixture(
         _ => fail("fixture transaction failed"),
     }
 }
+
+@test
+fn test_read_budget_domain() -> Result[(), String] {
+    let uses = std.prop.u64_in(0u64, READ_OPS + 1u64)
+    let sizes = std.prop.u64_in(1u64, BATCH_OPS)
+    let mut config = std.prop.config()
+    let count = (READ_OPS + 2u64) * BATCH_OPS
+    config.cases = count + 1u64
+    let result = std.prop.all(
+        config,
+        std.prop.pair(take uses, take sizes),
+        fn(pair: (u64, u64)) -> Result[(), String] {
+            let (used, size) = pair
+            let expected = if size <= READ_OPS && used <= READ_OPS - size {
+                Some(used + size)
+            } else {
+                None
+            }
+            if next_read_count(used, size, READ_OPS) != expected {
+                return Error("the batch admission or charge differs from the remaining budget")
+            }
+            Ok(())
+        },
+    )
+    match result {
+        Held(n, 0u64) if n == count => Ok(()),
+        Falsified(f) => {
+            let mut line = string.new()
+            std.prop.report(f, mut line)
+            Error(take line)
+        },
+        _ => Error("incomplete read budget domain"),
+    }
+}

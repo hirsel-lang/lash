@@ -1,0 +1,84 @@
+# Verifying Lash
+
+Run from the workspace root with the [pinned compiler and frozen packages](../README.md#the-hirsel-toolchain).
+The ordinary CI suite compares the list of tests with fresh results on both
+Cranelift and LLVM. The following focused checks also examine what
+each law established.
+
+```sh
+out=$(mktemp -d)
+for check in protocol budget eval-protocol eval-budget transport replay reopen deadline capacity; do
+  python3 -B tests/evidence.py "$check" "$out" || exit 1
+done
+```
+
+- **protocol** explores the [background job model](../harness/job_model.hirsel)
+  to closure. It requires a witness for losing the create reply, publishing
+  after another poll, reconciling cancellation, and charging a late answer
+  without publishing it. The liveness check requires every accepted job
+  in this model to reach a terminal state. The model covers one create,
+  at most three polls, and a single cleanup call with a terminal reply.
+- **reopen**, **deadline**, and **capacity** compare the fake provider's call
+  journal and the final Store balances and publication decision against
+  that model. The reopen law interrupts a running Place before and after
+  saving the response ID. The concrete assertions also check exact call
+  counts, amounts, history, and remaining work. These are selected traces.
+  The separate crash matrix exercises disk faults.
+- **budget** exhausts all 272 pairs of prior counts 0–33 and batch sizes
+  1–8. The Store test `local/notes@1/main/test_read_budget` exercises the
+  actual charge and refusal paths in the ordinary suite.
+- **transport** runs seeds 0–15 against a simulated TLS peer. It checks
+  create attempts and post-send ambiguity without provider credentials.
+  These seeds drive the network fixture. They do not enumerate schedules.
+- **eval-budget** and **eval-protocol** rerun both pure checks in the
+  CoreIR evaluator. The other checks use Cranelift.
+- **replay** records the unseeded simulated transport test and requires
+  a sealed replay, using Hirsel's temporary recording.
+
+## Lean
+
+Use a clean checkout of Hirsel at the commit in [hirsel.rev](../hirsel.rev).
+With Elan installed, set `source_dir` to that checkout and run
+
+```sh
+elan toolchain install "$(cat "$source_dir/tools/lean/lean-toolchain")"
+python3 -B proofs/check.py "$source_dir"
+```
+
+The check extracts [the production function](../notes/read_budget.hirsel)
+with `hirsel lean extract` and compiles [both theorems](../proofs/BudgetProofs.lean)
+in a fresh directory. For every unsigned 64-bit count, batch size and limit,
+success returns exactly the mathematical sum within the limit. Refusal
+is equivalent to exceeding the limit, including machine overflow. The
+check audits the theorems' axioms. The proof assumes Hirsel's extraction
+and Lean prelude. Store transactions and provider behavior are outside it.
+
+## Diagnosing a failure
+
+Keep the output directory private. Each check saves a JSON report. Use
+`--explain` with the exact selection to inspect grants and recording eligibility.
+
+```sh
+law=hirsel.ai/lash@1/laws/test_job_protocol_closes
+hirsel test harness --frozen --exact "$law" --explain
+hirsel coverage diff "$out/protocol.coverage" --test "$law"
+hirsel debug bundle harness/serve --entry local/lash_dev_serve@1/main/scripted --out "$out/scripted.hirsel-debug"
+```
+
+The last command writes the scripted gateway's source and debug map and
+prints its code revision. Keep a bundle with its matching build. Use
+`hirsel coverage diff BASE NEW` to compare compatible profiles. CI retains
+the coverage profiles for seven days.
+
+The pure and simulated checks request `--debug`. A determined failure
+with a complete recording supplies `tape`, `replay` and `tape_release` in
+its JSON row. Check `hirsel tape verify "$tape" --json` offline, then use
+the row's replay command with the original build inputs. A sealed replay
+reproduces the recorded outcome, including a failure. Verify a fix with
+a fresh `--rerun`. Check `tape_unrecorded` if no recording was retained.
+The Place tests use host grants. They rely on the journal and reopened
+Store for diagnosis. Keep recording off for live provider sessions.
+
+Recordings may contain inputs and outputs. CI uploads only coverage.
+After diagnosis, the release command collects test reports in that cache,
+so check for other reports you still need first.

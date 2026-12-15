@@ -24,8 +24,22 @@ jobs:
         with:
           persist-credentials: false
       - run: python3 -B tests/test_profile_eval.py
+      - run: python3 -B tests/test_evidence.py
       - run: bash tests/responses_gateway.sh
       - uses: ./.github/actions/setup-hirsel
+        with:
+          proofs: true
+      - name: Prove the extracted read budget rule
+        run: |
+          curl -fsSL -o "$RUNNER_TEMP/elan.tar.gz" \
+            https://github.com/leanprover/elan/releases/download/v4.2.4/elan-x86_64-unknown-linux-gnu.tar.gz
+          echo "42b94d4244e8353142c456ec0e4ca6528fd898a6c604d4059f494e706e431f63  $RUNNER_TEMP/elan.tar.gz" | sha256sum --check
+          tar -xzf "$RUNNER_TEMP/elan.tar.gz" -C "$RUNNER_TEMP"
+          "$RUNNER_TEMP/elan-init" -y --default-toolchain none --no-modify-path
+          export PATH="$HOME/.elan/bin:$PATH"
+          source_dir="$RUNNER_TEMP/hirsel-source"
+          elan toolchain install "$(cat "$source_dir/tools/lean/lean-toolchain")"
+          python3 -B proofs/check.py "$source_dir"
       - run: |
           hirsel fmt --check .
           for member in harness harness/serve harness/ts-client/gateway notes lash_session lash_hub; do
@@ -72,6 +86,25 @@ jobs:
               all($actual[]; .engine == $backend and .source == "executed" and .passed)
             ' "$laws" "$results"
           done
+
+  evidence:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup-hirsel
+      - name: Check protocol witnesses, real traces, read limits and seeded transport
+        run: |
+          for check in protocol budget eval-protocol eval-budget transport replay reopen deadline capacity; do
+            python3 -B tests/evidence.py "$check" "$RUNNER_TEMP/evidence"
+          done
+      - uses: actions/upload-artifact@v4
+        with:
+          name: lash-coverage
+          path: ${{ runner.temp }}/evidence/*.coverage
+          retention-days: 7
 
   fleet-openwebui:
     runs-on: ubuntu-24.04

@@ -80,6 +80,7 @@ pkg_v1.Package(
             ("settle_laws.hirsel", "laws"),
             ("life_fixture.hirsel", "laws"),
             ("job_laws.hirsel", "laws"),
+            ("job_model.hirsel", "laws"),
             ("catalog_laws.hirsel", "laws"),
             ("mcp_laws.hirsel", "laws"),
             ("release_laws.hirsel", "laws"),

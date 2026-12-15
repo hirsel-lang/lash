@@ -1,6 +1,9 @@
 name: Build the pinned Hirsel main toolchain
 description: Build the Linux toolchain from its exact source revision and verify the locked library closure.
 inputs:
+  proofs:
+    description: Keep the matching Hirsel sources for Lean extraction
+    default: 'false'
   fleet:
     description: Include the Fleet host and deployment helpers
     default: 'false'
@@ -24,18 +27,23 @@ runs:
       with:
         path: ${{ runner.temp }}/hirsel-kit
         key: ${{ env.HIRSEL_TARGET }}-x64-${{ env.HIRSEL_REV }}-${{ hashFiles('.github/actions/setup-hirsel/action.yml') }}
-    - if: steps.kit.outputs.cache-hit != 'true'
+    - if: steps.kit.outputs.cache-hit != 'true' || inputs.proofs == 'true'
       shell: bash
       run: |
         set -euo pipefail
-        sudo apt-get update
-        sudo apt-get install -y bubblewrap lld python3-venv zstd
         cd "$RUNNER_TEMP"
         git init -q hirsel-source
         cd hirsel-source
         git fetch --depth=1 https://github.com/hirsel-lang/hirsel.git "$HIRSEL_REV"
         git checkout --detach FETCH_HEAD
         test "$(git rev-parse HEAD)" = "$HIRSEL_REV"
+    - if: steps.kit.outputs.cache-hit != 'true'
+      shell: bash
+      run: |
+        set -euo pipefail
+        sudo apt-get update
+        sudo apt-get install -y bubblewrap lld python3-venv zstd
+        cd "$RUNNER_TEMP/hirsel-source"
         rustup toolchain install --no-self-update
         cargo fetch --locked
         python3 tools/buck2/prepare.py --local

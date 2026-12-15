@@ -331,10 +331,10 @@ fn charge_reads(mut tx: store.Tx, t: Tables, run: u64, n: u64) -> Result[(), las
         Some(k) => k,
         None => 0u64,
     }
-    if spent + n > READ_OPS {
+    let Some(total) = next_read_count(spent, n, READ_OPS) else {
         return Error(BadArgs("read budget exhausted: \(READ_OPS) read ops per run, \(spent) used"))
     }
-    let Ok(()) = store.put(mut tx, t.reads, run, spent + n) else {
+    let Ok(()) = store.put(mut tx, t.reads, run, total) else {
         return Error(Unavailable)
     }
     Ok(())

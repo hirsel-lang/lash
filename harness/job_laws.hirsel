@@ -452,6 +452,9 @@ fn job_case(
     }
     let mut db = result.unwrap(store.open(tasks, dir, clock, random, runner.triggers.law_options()))
     let end = job_end(mut db, services)
+    if end.ledger.creates > 0u64 {
+        result.unwrap(check_job_trace(peer_mutations(services), end))
+    }
     result.unwrap(store.close(take db))
     drop_services(take services, take models, take peers)
     result.unwrap(std.dir.remove_all(parent, name))
@@ -664,6 +667,7 @@ fn test_background_job_reopen_at_ticket(
         let mut reopened = result
             .unwrap(store.open(tasks, dir, clock, random, runner.triggers.law_options()))
         let e = job_end(mut reopened, services)
+        check_job_trace(peer_mutations(services), e)?
         result.unwrap(store.close(take reopened))
         drop_services(take services, take models, take peers)
         result.unwrap(std.dir.remove_all(parent, name))

@@ -1,0 +1,10 @@
+fn next_read_count(spent: u64, requested: u64, limit: u64) -> Option[u64] {
+    match int.checked_add(spent, requested) {
+        Some(total) => if total <= limit {
+            Some(total)
+        } else {
+            None
+        },
+        None => None,
+    }
+}
