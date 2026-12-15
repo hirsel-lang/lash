@@ -254,11 +254,12 @@ fn release_route(
             return reply(mut write, f, 400u16, list.new())
         }
         return match call_place(d, f, id, identity, p, entry, take ask) {
-            Ok(ruling) => {
+            CommittedOk(ruling) => {
                 lash.gateway.nudge(d, id);
-                json_reply(mut write, f, 200u16, ruling)
+                committed_json_reply(mut write, f, 200u16, ruling)
             },
-            Error(code) => reply(mut write, f, code, list.new()),
+            CommittedError(code) => committed_reply(mut write, f, code, list.new()),
+            Uncommitted(code) => reply(mut write, f, code, list.new()),
         }
     }
     reply(mut write, f, 405u16, list.new())

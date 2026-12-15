@@ -1354,3 +1354,1167 @@ fn test_front_tool_transcript_and_waits_metadata(
     }
     Ok(())
 }
+
+fn head_has_committed(h: std.http_client.ResponseHead) -> bool {
+    let n = std.http_client.field_count(h)
+    for i in 0u64 .. n {
+        if let Some((name, value)) = std.http_client.field_at(h, i) {
+            if std.http1.equal_ascii(name, b"Idempotent-Outcome")
+                && std.http1.equal_ascii(value, b"committed") {
+                return true
+            }
+        }
+    }
+    false
+}
+
+fn http_receipt(
+    n: Net,
+    clock: Clock,
+    port: u16,
+    method: String,
+    target: String,
+    take headers: List[std.http_client.Header],
+    take payload: Bytes,
+) -> (u16, bool, Bytes) waits {
+    let req = std.http_client.Request(
+        method: string.from(method),
+        target: string.from(target),
+        headers: take headers,
+        body: Fixed(list.len(payload)),
+    )
+    let Ok(
+        take opened,
+    ) = std.http_client.dial(
+        n,
+        std.net.localhost(port),
+        "127.0.0.1",
+        clock,
+        req,
+        std.clock.deadline_after_ms(host.mono_ns(clock), WITHIN_MS),
+    ) else {
+        return (0u16, false, list.new())
+    }
+    let mut c = take opened
+    if list.len(payload) > 0u64 {
+        if let Error(_) = std.http_client.write(mut c, payload) {
+            return (0u16, false, list.new())
+        }
+    }
+    if let Error(_) = std.http_client.finish_request(mut c, 65536u64) {
+        return (0u16, false, list.new())
+    }
+    let status = std.http_client.status(std.http_client.head(c))
+    let committed = head_has_committed(std.http_client.head(c))
+    let mut got: Bytes = list.new()
+    loop {
+        list.reserve(mut got, 4096u64)
+        match std.http_client.read(mut c, mut got) {
+            Ok(0u64) => break,
+            Ok(_) => (),
+            Error(_) => break,
+        }
+    }
+    (status, committed, got)
+}
+
+fn raw_exchange(
+    n: Net,
+    clock: Clock,
+    port: u16,
+    chunks: List[Bytes],
+    delay_ms: u64,
+    half_close: bool,
+) -> (u16, bool, Bytes) waits {
+    let until = At(clock, std.clock.deadline_after_ms(host.mono_ns(clock), WITHIN_MS))
+    let Ok(take sock) = host.connect(n, std.net.localhost(port), until) else {
+        return (1u16, false, list.new())
+    }
+    let (r0, w0) = net.split(take sock)
+    let mut r = take r0
+    let mut w_opt: Option[WriteHalf] = Some(take w0)
+    let count = list.len(chunks)
+    for i in 0u64 .. count {
+        if let Some(mut w) = w_opt {
+            let chunk = view chunks[i]
+            let mut sent = 0u64
+            while sent < list.len(chunk) {
+                match host.send_pair(
+                    mut w,
+                    list.slice(chunk, sent, list.len(chunk)),
+                    list.new(),
+                    until,
+                ) {
+                    Ok(0u64) => break,
+                    Ok(k) => {
+                        sent += k
+                    },
+                    Error(_) => break,
+                }
+            }
+        }
+        if delay_ms > 0u64 && i + 1u64 < count {
+            std.clock.sleep_ns(clock, delay_ms * 1000000u64)
+        }
+    }
+    if half_close {
+        let _ = replace(mut w_opt, None)
+    }
+    let mut raw: Bytes = list.with_capacity(8192u64)
+    let mut recv_err = 0u16
+    loop {
+        if list.len(raw) == list.capacity(raw) {
+            list.reserve(mut raw, 4096u64)
+        }
+        let room = list.capacity(raw) - list.len(raw)
+        match host.recv_bounded(mut r, mut raw, room, until) {
+            Ok(0u64) => break,
+            Ok(_) => (),
+            Error(TimedOut) => {
+                recv_err = 2u16
+                break
+            },
+            Error(Reset) => {
+                recv_err = 3u16
+                break
+            },
+            Error(_) => {
+                recv_err = 4u16
+                break
+            },
+        }
+    }
+    let _ = replace(mut w_opt, None)
+    if list.len(raw) == 0u64 {
+        return (recv_err, false, take raw)
+    }
+    let raw_text = match string.from_utf8(clone(raw)) {
+        Ok(take t) => take t,
+        Error(_) => return (0u16, false, take raw),
+    }
+    let Some(head_end) = string.find(raw_text, 0u64, "\r\n\r\n") else {
+        return (0u16, false, take raw)
+    }
+    if head_end < 12u64 {
+        return (0u16, false, take raw)
+    }
+    let status: u16 = match std.int.parse_uint(string.slice(raw_text, 9u64, 12u64), 10u32) {
+        Ok(code) => int.truncate(code),
+        Error(_) => return (0u16, false, take raw),
+    }
+    let head_part = string.slice(raw_text, 0u64, head_end)
+    let committed = option
+        .is_some(string.find(head_part, 0u64, "\r\nIdempotent-Outcome: committed"))
+    let body = clone(list.slice(raw, head_end + 4u64, list.len(raw)))
+    (status, committed, take body)
+}
+
+fn bearer_line(credential: Bytes) -> String {
+    let mut out = string.from("Authorization: Bearer ")
+    std.base64.encode(mut out, credential)
+    out
+}
+
+fn idempotency_line(s: store.StreamId, p: u64) -> String {
+    let mut name: Bytes = list.new()
+    std.codec.encode_key(std.codec.key_u64(), mut name, s.t)
+    std.codec.encode_key(std.codec.key_u64(), mut name, s.n)
+    "Idempotency-Key: \"\(name:x).\(p)\""
+}
+
+fn repeat_char(ch: String, count: u64) -> String {
+    let mut out = string.with_capacity(count)
+    for _ in 0u64 .. count {
+        string.push(mut out, ch)
+    }
+    take out
+}
+
+@test
+fn test_front_request_reader_framing(
+    parent: Dir,
+    clock: Clock,
+    random: Random,
+    tasks: Tasks,
+    n: Net,
+    telemetry: Telemetry,
+) -> Result[(), String] waits {
+    let mut name = string.with_capacity(32u64)
+    let root = result.unwrap(host.mkdtemp(parent, mut name))
+    let (
+        asks,
+        inbox,
+    ): (Client[Client[()]], Inbox[Client[()]]) = result.unwrap(conn.new(8u64, bytes 0u64))
+    let modelling = task.spawn(tasks, bytes 1048576u64, take inbox, model_service)
+    let (
+        tallies,
+        tally_inbox,
+    ): (Client[Client[()]], Inbox[Client[()]]) = result.unwrap(conn.new(8u64, bytes 0u64))
+    let tallying = task.spawn(tasks, bytes 1048576u64, take tally_inbox, model_service)
+    let way: lash.gateway.Doorway = lash.gateway.doorway(lash.declare_tables)
+    let door = lash.gateway.door_of(way)
+    let seed = Services(
+        model: take asks,
+        tallies: take tallies,
+        subagents: None,
+        name: "",
+        tasks: tasks,
+        clock: clock,
+        random: random,
+        net: n,
+        preview: None,
+        chunks: 0u64,
+    )
+    let config = lash.gateway.GatewayConfig(
+        root: root,
+        options: runner.triggers.law_options(),
+        factory: session_factory(),
+        max_sessions: 8u64,
+        idle_ms: IDLE_MS,
+        place_bytes: 67108864u64,
+        units: 1u64,
+        tasks: tasks,
+        clock: clock,
+        random: random,
+        net: n,
+        telemetry: telemetry,
+        seed: take seed,
+    )
+    let g = result.unwrap(lash.gateway.gateway(take way, take config))
+    let (listener, at) = result.unwrap(host.listen(n, std.net.localhost(0u16), 16u16))
+    let front = lash.gateway_http.Front(
+        bind: code.describe(lash.gateway.local_caller),
+        bind_bytes: 4096u64,
+        bind_steps: 65536u64,
+        authority: string.into_bytes("localhost"),
+        submit: runner.client.transact_entry(code.describe(submit_entry)),
+        decide: runner.client.transact_entry(code.describe(decide_entry)),
+        settle: None,
+        keys: result.unwrap(runner.client.entry_keys(code.describe(place))),
+        socket: clone(wire().socket),
+        agent: "scripted",
+        narrow: All,
+        preview: None,
+        tasks: tasks,
+        clock: clock,
+        random: random,
+        net: n,
+        tail_lines: 64u64,
+        within_ms: 2500u64,
+        beat_ms: 200u64,
+        conn_bytes: 4194304u64,
+        conns_max: 4u64,
+        head_max: 512u64,
+        body_max: 64u64,
+    )
+    let served = lash.gateway_http.serve(door, take front, take listener)
+    let (short_listener, short_at) = result.unwrap(host.listen(n, std.net.localhost(0u16), 16u16))
+    let short_front = lash.gateway_http.Front(
+        bind: code.describe(lash.gateway.local_caller),
+        bind_bytes: 4096u64,
+        bind_steps: 65536u64,
+        authority: string.into_bytes("localhost"),
+        submit: runner.client.transact_entry(code.describe(submit_entry)),
+        decide: runner.client.transact_entry(code.describe(decide_entry)),
+        settle: None,
+        keys: result.unwrap(runner.client.entry_keys(code.describe(place))),
+        socket: clone(wire().socket),
+        agent: "scripted",
+        narrow: All,
+        preview: None,
+        tasks: tasks,
+        clock: clock,
+        random: random,
+        net: n,
+        tail_lines: 64u64,
+        within_ms: 150u64,
+        beat_ms: 50u64,
+        conn_bytes: 4194304u64,
+        conns_max: 2u64,
+        head_max: 512u64,
+        body_max: 64u64,
+    )
+    let short_served = lash.gateway_http.serve(door, take short_front, take short_listener)
+
+    let me = lash.gateway.local_credential(random)
+    let auth = bearer_line(me)
+    let mut err: Option[String] = None
+
+    // 1. Split head + split Content-Length body across CRLFCRLF boundary.
+    let (
+        s1,
+        c1,
+        b1,
+    ) = raw_exchange(
+        n,
+        clock,
+        at.port,
+        [
+            string.into_bytes("POST /sess"),
+            string.into_bytes("ions HTTP/1.1\r\nHost: 127.0.0.1\r\n\(auth)\r\n"),
+            string.into_bytes("Content-Length: 8\r\n\r\n"),
+            string.into_bytes("split"),
+            string.into_bytes("_01"),
+        ],
+        20u64,
+        false,
+    )
+    if s1 != 201u16 || c1 || b1 != b"0" {
+        err = Some("split head+body expected 201/uncommitted/0, got \(s1) committed=\(c1)")
+    }
+
+    // 2. Split chunked request across head, chunks, and 0-terminator.
+    if option.is_none(err) {
+        let (
+            s2,
+            c2,
+            b2,
+        ) = raw_exchange(
+            n,
+            clock,
+            at.port,
+            [
+                string.into_bytes(
+                    "POST /sessions HTTP/1.1\r\nHost: 127.0.0.1\r\n\(auth)\r\nTransfer-Encoding: chunked\r\n\r\n",
+                ),
+                string.into_bytes("4\r\nchun\r\n"),
+                string.into_bytes("4\r\nk_02\r\n"),
+                string.into_bytes("0\r\n\r\n"),
+            ],
+            20u64,
+            false,
+        )
+        if s2 != 201u16 || c2 || b2 != b"1" {
+            err = Some("split chunked expected 201/uncommitted/1, got \(s2)")
+        }
+    }
+
+    // 3. Exact body_max cap (64 B) with Content-Length and with chunked encoding.
+    if option.is_none(err) {
+        let exact_cl = repeat_char("a", 64u64)
+        let (
+            s3,
+            _,
+            b3,
+        ) = raw_exchange(
+            n,
+            clock,
+            at.port,
+            [
+                string.into_bytes(
+                    "POST /sessions HTTP/1.1\r\nHost: 127.0.0.1\r\n\(auth)\r\nContent-Length: 64\r\n\r\n",
+                ),
+                string.into_bytes(take exact_cl),
+            ],
+            20u64,
+            false,
+        )
+        let exact_ch = repeat_char("b", 64u64)
+        let (
+            s4,
+            _,
+            b4,
+        ) = raw_exchange(
+            n,
+            clock,
+            at.port,
+            [
+                string.into_bytes(
+                    "POST /sessions HTTP/1.1\r\nHost: 127.0.0.1\r\n\(auth)\r\nTransfer-Encoding: chunked\r\n\r\n",
+                ),
+                string.into_bytes("40\r\n\(exact_ch)\r\n"),
+                string.into_bytes("0\r\n\r\n"),
+            ],
+            20u64,
+            false,
+        )
+        if s3 != 201u16 || b3 != b"2" || s4 != 201u16 || b4 != b"3" {
+            err = Some("exact-cap end expected 201/2 and 201/3, got \(s3) and \(s4)")
+        }
+    }
+
+    // 4. Over-cap: Content-Length > body_max (413), chunked > body_max (413), head > head_max (431).
+    if option.is_none(err) {
+        let over_cl = repeat_char("c", 65u64)
+        let (
+            s5,
+            c5,
+            _,
+        ) = raw_exchange(
+            n,
+            clock,
+            at.port,
+            [
+                string.into_bytes(
+                    "POST /sessions HTTP/1.1\r\nHost: 127.0.0.1\r\n\(auth)\r\nContent-Length: 65\r\n\r\n\(over_cl)",
+                ),
+            ],
+            0u64,
+            false,
+        )
+        let over_ch = repeat_char("d", 65u64)
+        let (
+            s6,
+            c6,
+            _,
+        ) = raw_exchange(
+            n,
+            clock,
+            at.port,
+            [
+                string.into_bytes(
+                    "POST /sessions HTTP/1.1\r\nHost: 127.0.0.1\r\n\(auth)\r\nTransfer-Encoding: chunked\r\n\r\n41\r\n\(over_ch)\r\n0\r\n\r\n",
+                ),
+            ],
+            0u64,
+            false,
+        )
+        let big_hdr = repeat_char("x", 600u64)
+        let (
+            s7,
+            c7,
+            _,
+        ) = raw_exchange(
+            n,
+            clock,
+            at.port,
+            [
+                string.into_bytes(
+                    "GET /sessions HTTP/1.1\r\nHost: 127.0.0.1\r\nX-Pad: \(big_hdr)\r\n\r\n",
+                ),
+            ],
+            0u64,
+            false,
+        )
+        if s5 != 413u16 || c5 || s6 != 413u16 || c6 || s7 != 431u16 || c7 {
+            err = Some("over-cap expected 413/413/431 uncommitted, got \(s5)/\(s6)/\(s7)")
+        }
+    }
+
+    // 5. Premature EOF mid-head, mid-body (Content-Length), and mid-chunked -> 400 uncommitted.
+    if option.is_none(err) {
+        let (
+            e1,
+            ce1,
+            _,
+        ) = raw_exchange(
+            n,
+            clock,
+            at.port,
+            [string.into_bytes("POST /sessions HTTP/1.1\r\nHost: 127.0.0.1\r\n")],
+            0u64,
+            true,
+        )
+        let (
+            e2,
+            ce2,
+            _,
+        ) = raw_exchange(
+            n,
+            clock,
+            at.port,
+            [
+                string.into_bytes(
+                    "POST /sessions HTTP/1.1\r\nHost: 127.0.0.1\r\n\(auth)\r\nContent-Length: 10\r\n\r\n1234",
+                ),
+            ],
+            0u64,
+            true,
+        )
+        let (
+            e3,
+            ce3,
+            _,
+        ) = raw_exchange(
+            n,
+            clock,
+            at.port,
+            [
+                string.into_bytes(
+                    "POST /sessions HTTP/1.1\r\nHost: 127.0.0.1\r\n\(auth)\r\nTransfer-Encoding: chunked\r\n\r\n4\r\nabcd\r\n",
+                ),
+            ],
+            0u64,
+            true,
+        )
+        if e1 != 400u16 || ce1 || e2 != 400u16 || ce2 || e3 != 400u16 || ce3 {
+            err = Some("premature EOF expected 400/400/400 uncommitted, got \(e1)/\(e2)/\(e3)")
+        }
+    }
+
+    // 6. Deadline expiry during head and during body -> 408 uncommitted.
+    if option.is_none(err) {
+        let (
+            t1,
+            ct1,
+            _,
+        ) = raw_exchange(
+            n,
+            clock,
+            short_at.port,
+            [string.into_bytes("POST /sessions HTTP/1.1\r\nHost: 127.0.0.1\r\n")],
+            0u64,
+            false,
+        )
+        let (
+            t2,
+            ct2,
+            _,
+        ) = raw_exchange(
+            n,
+            clock,
+            short_at.port,
+            [
+                string.into_bytes(
+                    "POST /sessions HTTP/1.1\r\nHost: 127.0.0.1\r\n\(auth)\r\nContent-Length: 10\r\n\r\n12",
+                ),
+            ],
+            0u64,
+            false,
+        )
+        if t1 != 408u16 || ct1 || t2 != 408u16 || ct2 {
+            err = Some("deadline expiry expected 408/408 uncommitted, got \(t1)/\(t2)")
+        }
+    }
+
+    // 7. Real caller inside lash: split chunked POST /sessions/0/messages -> 202 + committed.
+    //    Use normal JSON body_max on a fresh front after halting the small-cap fronts.
+    lash.gateway_http.halt(take short_served)
+    lash.gateway_http.halt(take served)
+    if option.is_none(err) {
+        let (msg_listener, msg_at) = result.unwrap(host.listen(n, std.net.localhost(0u16), 16u16))
+        let msg_front = lash.gateway_http.Front(
+            bind: code.describe(lash.gateway.local_caller),
+            bind_bytes: 4096u64,
+            bind_steps: 65536u64,
+            authority: string.into_bytes("localhost"),
+            submit: runner.client.transact_entry(code.describe(submit_entry)),
+            decide: runner.client.transact_entry(code.describe(decide_entry)),
+            settle: None,
+            keys: result.unwrap(runner.client.entry_keys(code.describe(place))),
+            socket: clone(wire().socket),
+            agent: "scripted",
+            narrow: All,
+            preview: None,
+            tasks: tasks,
+            clock: clock,
+            random: random,
+            net: n,
+            tail_lines: 64u64,
+            within_ms: WITHIN_MS,
+            beat_ms: 200u64,
+            conn_bytes: 4194304u64,
+            conns_max: 4u64,
+            head_max: 8192u64,
+            body_max: 65536u64,
+        )
+        let msg_served = lash.gateway_http.serve(door, take msg_front, take msg_listener)
+        let s = law_stream(clock, 70u64)
+        let idem = idempotency_line(s, 0u64)
+        let payload = "{\"client_key\":\"k1\",\"text\":\"hi\"}"
+        let p_len = string.byte_len(payload)
+        let (
+            sm,
+            cm,
+            mb,
+        ) = raw_exchange(
+            n,
+            clock,
+            msg_at.port,
+            [
+                string.into_bytes(
+                    "POST /sessions/0/messages HTTP/1.1\r\nHost: 127.0.0.1\r\n\(auth)\r\n\(idem)\r\nTransfer-Encoding: chunked\r\n\r\n",
+                ),
+                string.into_bytes("\(p_len:x)\r\n"),
+                string.into_bytes(take payload),
+                string.into_bytes("\r\n0\r\n\r\n"),
+            ],
+            20u64,
+            false,
+        )
+        if sm != 202u16 || !cm {
+            let preview = match string.from_utf8(clone(mb)) {
+                Ok(take t) => take t,
+                Error(_) => string.from("<non-utf8>"),
+            }
+            err = Some(
+                "chunked /messages expected 202 committed, got \(sm) committed=\(cm) len=\(list.len(mb)) body=\(preview)",
+            )
+        }
+        lash.gateway_http.halt(take msg_served)
+    }
+
+    let _ = lash.gateway.stop(take g)
+    let _ = task.join(take modelling)
+    let _ = task.join(take tallying)
+    result.unwrap(std.dir.remove_all(parent, name))
+    match take err {
+        Some(take msg) => Error(take msg),
+        None => Ok(()),
+    }
+}
+
+fn grant_reader_entry(
+    mut tx: store.Tx,
+    h: lash.Handles,
+    _caller: store.Caller,
+    take who: store.Caller,
+) -> Result[(), lash.Refused] {
+    lash.set_reader(mut tx, h, who, true)
+}
+
+fn faulting_submit_entry(
+    mut tx: store.Tx,
+    h: lash.Handles,
+    caller: store.Caller,
+    take m: lash.Submit,
+) -> Result[lash.Disposition, lash.Refused] {
+    if m.text == "raise fault" {
+        fail("synthetic committed fault")
+    }
+    submit_entry(mut tx, h, caller, take m)
+}
+
+fn receipt_entries(
+    mut r: runner.Registry[Grants, lash.Handles],
+) -> Result[(), runner.RegisterError] {
+    place(mut r)?
+    runner.transact_recovered(
+        mut r,
+        code.describe(grant_reader_entry),
+        BYTES,
+        runner.DEFAULT_STEPS,
+    )?
+    runner.transact_recovered(
+        mut r,
+        code.describe(faulting_submit_entry),
+        BYTES,
+        runner.DEFAULT_STEPS,
+    )
+}
+
+fn receipt_place(
+    take supplied: platform.local.Supplied,
+    s: Services,
+) -> Result[runner.PlaceConfig[Grants, lash.Handles, Services, ()], Capacity] {
+    let mut config = session_place(take supplied, s)?
+    config.place = code.describe(receipt_entries)
+    Ok(take config)
+}
+
+fn grant_receipt_reader(
+    door: lash.gateway.Door,
+    id: u64,
+    credential: Bytes,
+    who: store.Caller,
+    tasks: Tasks,
+    clock: Clock,
+    random: Random,
+    n: Net,
+) -> bool waits {
+    let Ok(take lease) = lash.gateway.route(door, id) else {
+        return false
+    }
+    let Some(dialer) = platform.local.dialer(lease) else {
+        return false
+    }
+    let Ok(keys) = runner.fixture.entry_keys(code.describe(receipt_entries)) else {
+        return false
+    }
+    let Ok(
+        take opened,
+    ) = runner.fixture.client_dial(
+        tasks,
+        runner.client.worker_cost(SocketWorkers),
+        dialer,
+        clock,
+        random,
+        keys,
+        clone(wire().socket),
+        Some(lash.gateway.bearer_token(credential)),
+        None,
+    ) else {
+        return false
+    }
+    let mut c = take opened
+    let entry = runner.fixture.transact_entry(code.describe(grant_reader_entry))
+    let reply = runner.fixture.call(mut c, entry, clone(who), int.truncate(WITHIN_MS))
+    runner.fixture.close(take c)
+    match take reply {
+        Ok(runner.fixture.Replied(answer: Returned(Ok(())), ..)) => true,
+        _ => false,
+    }
+}
+
+fn failing_place_entries(
+    mut _r: runner.Registry[Grants, lash.Handles],
+) -> Result[(), runner.RegisterError] {
+    Error(Bounds)
+}
+
+fn failing_wake_place(
+    take supplied: platform.local.Supplied,
+    s: Services,
+) -> Result[runner.PlaceConfig[Grants, lash.Handles, Services, ()], Capacity] {
+    let mut config = session_place(take supplied, s)?
+    config.place = code.describe(failing_place_entries)
+    Ok(take config)
+}
+
+@test
+fn test_front_stream_commit_receipts(
+    parent: Dir,
+    clock: Clock,
+    random: Random,
+    tasks: Tasks,
+    n: Net,
+    telemetry: Telemetry,
+) -> Result[(), String] waits {
+    let mut name = string.with_capacity(32u64)
+    let root = result.unwrap(host.mkdtemp(parent, mut name))
+    let (
+        asks,
+        inbox,
+    ): (Client[Client[()]], Inbox[Client[()]]) = result.unwrap(conn.new(8u64, bytes 0u64))
+    let modelling = task.spawn(tasks, bytes 1048576u64, take inbox, model_service)
+    let (
+        tallies,
+        tally_inbox,
+    ): (Client[Client[()]], Inbox[Client[()]]) = result.unwrap(conn.new(8u64, bytes 0u64))
+    let tallying = task.spawn(tasks, bytes 1048576u64, take tally_inbox, model_service)
+    let way: lash.gateway.Doorway = lash.gateway.doorway(lash.declare_tables)
+    let door = lash.gateway.door_of(way)
+    let seed = Services(
+        model: take asks,
+        tallies: take tallies,
+        subagents: None,
+        name: "",
+        tasks: tasks,
+        clock: clock,
+        random: random,
+        net: n,
+        preview: None,
+        chunks: 0u64,
+    )
+    let config = lash.gateway.GatewayConfig(
+        root: root,
+        options: runner.triggers.law_options(),
+        factory: platform.local.seeded_factory(receipt_place, copy_services),
+        max_sessions: 4u64,
+        idle_ms: IDLE_MS,
+        place_bytes: 67108864u64,
+        units: 1u64,
+        tasks: tasks,
+        clock: clock,
+        random: random,
+        net: n,
+        telemetry: telemetry,
+        seed: copy_services(seed),
+    )
+    let g = result.unwrap(lash.gateway.gateway(take way, take config))
+    let (listener, at) = result.unwrap(host.listen(n, std.net.localhost(0u16), 16u16))
+    let front = lash.gateway_http.Front(
+        bind: code.describe(lash.gateway.local_caller),
+        bind_bytes: 4096u64,
+        bind_steps: 65536u64,
+        authority: string.into_bytes("localhost"),
+        submit: runner.client.transact_entry(code.describe(faulting_submit_entry)),
+        decide: runner.client.transact_entry(code.describe(decide_entry)),
+        settle: None,
+        keys: result.unwrap(runner.client.entry_keys(code.describe(receipt_entries))),
+        socket: clone(wire().socket),
+        agent: "scripted",
+        narrow: All,
+        preview: None,
+        tasks: tasks,
+        clock: clock,
+        random: random,
+        net: n,
+        tail_lines: 64u64,
+        within_ms: WITHIN_MS,
+        beat_ms: 200u64,
+        conn_bytes: 4194304u64,
+        conns_max: 4u64,
+        head_max: 8192u64,
+        body_max: 65536u64,
+    )
+    let served = lash.gateway_http.serve(door, take front, take listener)
+
+    let owner = lash.gateway.local_credential(random)
+    let peer = lash.gateway.local_credential(random)
+    let peer_caller = result.unwrap(lash.gateway.local_identity(peer))
+    let stranger = lash.gateway.local_credential(random)
+    let s_owner = law_stream(clock, 80u64)
+    let s_peer = law_stream(clock, 81u64)
+    let s_stranger = law_stream(clock, 82u64)
+    let s_fault = law_stream(clock, 83u64)
+    let mut err: Option[String] = None
+
+    let (
+        c0,
+        _,
+        _,
+    ) = http_receipt(n, clock, at.port, "POST", "/sessions", person(owner), string.into_bytes("r0"))
+    if c0 != 201u16 {
+        err = Some("session create failed: \(c0)")
+    }
+
+    // 1. Pre-admission errors: bad JSON (400), missing key (400), unknown session (404),
+    //    stranger ACL (403) -> all MUST omit Idempotent-Outcome.
+    if option.is_none(err) {
+        let (
+            st_bad_json,
+            cm_bad_json,
+            _,
+        ) = http_receipt(
+            n,
+            clock,
+            at.port,
+            "POST",
+            "/sessions/0/messages",
+            posting(owner, s_owner, 0u64),
+            string.into_bytes("not-json"),
+        )
+        let (
+            st_no_key,
+            cm_no_key,
+            _,
+        ) = http_receipt(
+            n,
+            clock,
+            at.port,
+            "POST",
+            "/sessions/0/messages",
+            person(owner),
+            json(lash.Submit(client_key: "k0", text: "bump it")),
+        )
+        let (
+            st_404,
+            cm_404,
+            _,
+        ) = http_receipt(
+            n,
+            clock,
+            at.port,
+            "POST",
+            "/sessions/99/messages",
+            posting(owner, s_owner, 0u64),
+            json(lash.Submit(client_key: "k0", text: "bump it")),
+        )
+        let (
+            st_uncomm_403,
+            cm_uncomm_403,
+            _,
+        ) = http_receipt(
+            n,
+            clock,
+            at.port,
+            "POST",
+            "/sessions/0/decisions",
+            posting(stranger, s_stranger, 0u64),
+            json(lash.Decision(
+                run: 0u64,
+                round: 0u64,
+                ordinal: 0u64,
+                key: list.new(),
+                allow: true,
+            )),
+        )
+        if st_bad_json != 400u16
+            || cm_bad_json
+            || st_no_key != 400u16
+            || cm_no_key
+            || st_404 != 404u16
+            || cm_404
+            || st_uncomm_403 != 403u16
+            || cm_uncomm_403 {
+            err = Some(
+                "pre-admission checks failed: 400=\(st_bad_json)/\(cm_bad_json) nokey=\(st_no_key)/\(cm_no_key) 404=\(st_404)/\(cm_404) 403=\(st_uncomm_403)/\(cm_uncomm_403)",
+            )
+        }
+    }
+
+    // 2. Committed 202 /messages + replay (202 committed) + RequestMismatch (409 uncommitted).
+    let msg_body = json(lash.Submit(client_key: "k1", text: "bump it"))
+    if option.is_none(err) {
+        let (
+            st_ok,
+            cm_ok,
+            _,
+        ) = http_receipt(
+            n,
+            clock,
+            at.port,
+            "POST",
+            "/sessions/0/messages",
+            posting(owner, s_owner, 0u64),
+            clone(msg_body),
+        )
+        let (
+            st_rep,
+            cm_rep,
+            _,
+        ) = http_receipt(
+            n,
+            clock,
+            at.port,
+            "POST",
+            "/sessions/0/messages",
+            posting(owner, s_owner, 0u64),
+            clone(msg_body),
+        )
+        let (
+            st_mis,
+            cm_mis,
+            _,
+        ) = http_receipt(
+            n,
+            clock,
+            at.port,
+            "POST",
+            "/sessions/0/messages",
+            posting(owner, s_owner, 0u64),
+            json(lash.Submit(client_key: "k1", text: "different bytes")),
+        )
+        if st_ok != 202u16 || !cm_ok || st_rep != 202u16 || !cm_rep || st_mis != 409u16 || cm_mis {
+            err = Some(
+                "message receipt checks failed: ok=\(st_ok)/\(cm_ok) rep=\(st_rep)/\(cm_rep) mis=\(st_mis)/\(cm_mis)",
+            )
+        }
+    }
+
+    // 3. Committed 403 (peer is a reader, not the run owner -> Returned(Error(NotAllowed)))
+    //    vs committed 422 (bad approval key) vs committed 200 (owner approves) + replay.
+    if option.is_none(err) {
+        let mut stream = result.unwrap(browser_at(n, clock, at.port, owner, "/sessions/0/events"))
+        let mut decoder = std.sse.decoder(65536u64)
+        let mut rows: List[(u64, Bytes)] = list.new()
+        if !read_until(mut stream, mut decoder, mut rows, "waiting") {
+            err = Some("run did not reach waiting")
+        } else {
+            if !grant_receipt_reader(door, 0u64, owner, peer_caller, tasks, clock, random, n) {
+                err = Some("failed to grant peer reader")
+            }
+            if option.is_none(err) {
+                let good_key = lash.approval_key("bump", 1u64, Inline(string.into_bytes("{}")))
+                let (
+                    st_c403,
+                    cm_c403,
+                    _,
+                ) = http_receipt(
+                    n,
+                    clock,
+                    at.port,
+                    "POST",
+                    "/sessions/0/decisions",
+                    posting(peer, s_peer, 0u64),
+                    json(lash.Decision(
+                        run: 0u64,
+                        round: 0u64,
+                        ordinal: 0u64,
+                        key: clone(good_key),
+                        allow: true,
+                    )),
+                )
+                let (
+                    st_c422,
+                    cm_c422,
+                    _,
+                ) = http_receipt(
+                    n,
+                    clock,
+                    at.port,
+                    "POST",
+                    "/sessions/0/decisions",
+                    posting(owner, s_owner, 1u64),
+                    json(lash.Decision(
+                        run: 0u64,
+                        round: 0u64,
+                        ordinal: 0u64,
+                        key: string.into_bytes("wrong-key"),
+                        allow: true,
+                    )),
+                )
+                let decision_body = json(lash.Decision(
+                    run: 0u64,
+                    round: 0u64,
+                    ordinal: 0u64,
+                    key: take good_key,
+                    allow: true,
+                ))
+                let (
+                    st_c200,
+                    cm_c200,
+                    _,
+                ) = http_receipt(
+                    n,
+                    clock,
+                    at.port,
+                    "POST",
+                    "/sessions/0/decisions",
+                    posting(owner, s_owner, 2u64),
+                    clone(decision_body),
+                )
+                let (
+                    st_drep,
+                    cm_drep,
+                    _,
+                ) = http_receipt(
+                    n,
+                    clock,
+                    at.port,
+                    "POST",
+                    "/sessions/0/decisions",
+                    posting(owner, s_owner, 2u64),
+                    take decision_body,
+                )
+                if st_c403 != 403u16
+                    || !cm_c403
+                    || st_c422 != 422u16
+                    || !cm_c422
+                    || st_c200 != 200u16
+                    || !cm_c200
+                    || st_drep != 200u16
+                    || !cm_drep {
+                    err = Some(
+                        "decision receipt checks failed: c403=\(st_c403)/\(cm_c403) c422=\(st_c422)/\(cm_c422) c200=\(st_c200)/\(cm_c200) drep=\(st_drep)/\(cm_drep)",
+                    )
+                }
+            }
+        }
+        let _ = take stream
+    }
+
+    // 4. Committed Failed (500 WITH Idempotent-Outcome: committed) + replay.
+    if option.is_none(err) {
+        let fault_body = json(lash.Submit(client_key: "kf", text: "raise fault"))
+        let (
+            st_f500,
+            cm_f500,
+            _,
+        ) = http_receipt(
+            n,
+            clock,
+            at.port,
+            "POST",
+            "/sessions/0/messages",
+            posting(owner, s_fault, 0u64),
+            clone(fault_body),
+        )
+        let (
+            st_frep,
+            cm_frep,
+            _,
+        ) = http_receipt(
+            n,
+            clock,
+            at.port,
+            "POST",
+            "/sessions/0/messages",
+            posting(owner, s_fault, 0u64),
+            take fault_body,
+        )
+        if st_f500 != 500u16 || !cm_f500 || st_frep != 500u16 || !cm_frep {
+            err = Some(
+                "committed Failed checks failed: first=\(st_f500)/\(cm_f500) replay=\(st_frep)/\(cm_frep)",
+            )
+        }
+    }
+
+    lash.gateway_http.halt(take served)
+    let _ = lash.gateway.stop(take g)
+
+    // 5. Pre-admission failed wake (500 WITHOUT Idempotent-Outcome) on a fresh gateway.
+    if option.is_none(err) {
+        let mut bad_name = string.with_capacity(32u64)
+        let bad_root = result.unwrap(host.mkdtemp(parent, mut bad_name))
+        let bad_way: lash.gateway.Doorway = lash.gateway.doorway(lash.declare_tables)
+        let bad_door = lash.gateway.door_of(bad_way)
+        let bad_config = lash.gateway.GatewayConfig(
+            root: bad_root,
+            options: runner.triggers.law_options(),
+            factory: platform.local.seeded_factory(failing_wake_place, copy_services),
+            max_sessions: 2u64,
+            idle_ms: IDLE_MS,
+            place_bytes: 67108864u64,
+            units: 1u64,
+            tasks: tasks,
+            clock: clock,
+            random: random,
+            net: n,
+            telemetry: telemetry,
+            seed: take seed,
+        )
+        let bad_g = result.unwrap(lash.gateway.gateway(take bad_way, take bad_config))
+        let (bad_listener, bad_at) = result.unwrap(host.listen(n, std.net.localhost(0u16), 16u16))
+        let bad_front = lash.gateway_http.Front(
+            bind: code.describe(lash.gateway.local_caller),
+            bind_bytes: 4096u64,
+            bind_steps: 65536u64,
+            authority: string.into_bytes("localhost"),
+            submit: runner.client.transact_entry(code.describe(faulting_submit_entry)),
+            decide: runner.client.transact_entry(code.describe(decide_entry)),
+            settle: None,
+            keys: result.unwrap(runner.client.entry_keys(code.describe(receipt_entries))),
+            socket: clone(wire().socket),
+            agent: "scripted",
+            narrow: All,
+            preview: None,
+            tasks: tasks,
+            clock: clock,
+            random: random,
+            net: n,
+            tail_lines: 64u64,
+            within_ms: WITHIN_MS,
+            beat_ms: 200u64,
+            conn_bytes: 4194304u64,
+            conns_max: 2u64,
+            head_max: 8192u64,
+            body_max: 65536u64,
+        )
+        let bad_served = lash.gateway_http.serve(bad_door, take bad_front, take bad_listener)
+        let (
+            bc0,
+            _,
+            _,
+        ) = http_receipt(
+            n,
+            clock,
+            bad_at.port,
+            "POST",
+            "/sessions",
+            person(owner),
+            string.into_bytes("b0"),
+        )
+        let (
+            st_wake_500,
+            cm_wake_500,
+            _,
+        ) = http_receipt(
+            n,
+            clock,
+            bad_at.port,
+            "POST",
+            "/sessions/0/messages",
+            posting(owner, s_owner, 0u64),
+            json(lash.Submit(client_key: "k0", text: "bump it")),
+        )
+        if bc0 != 201u16 || st_wake_500 != 500u16 || cm_wake_500 {
+            err = Some(
+                "pre-admission failed wake expected 500/false, got \(bc0) / \(st_wake_500)/\(cm_wake_500)",
+            )
+        }
+        lash.gateway_http.halt(take bad_served)
+        let _ = lash.gateway.stop(take bad_g)
+        result.unwrap(std.dir.remove_all(parent, bad_name))
+    } else {
+        let _ = take seed
+    }
+    let _ = task.join(take modelling)
+    let _ = task.join(take tallying)
+    result.unwrap(std.dir.remove_all(parent, name))
+    match take err {
+        Some(take msg) => Error(take msg),
+        None => Ok(()),
+    }
+}

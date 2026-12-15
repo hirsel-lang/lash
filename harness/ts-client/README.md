@@ -12,9 +12,10 @@ What the client does:
   `Idempotency-Key: "<stream>.<position>"`. The client mints its stream (16 hex of
   the minting wall-clock milliseconds, then 16 random hex) and numbers its POSTs
   from 0. Positions are sequential per stream, so the client sends one POST at a
-  time. It resends a POST that got no answer, or a 503, with the same bytes at the
-  same position, and advances only once answered. Keep `stream` and `position`
-  beside the credential to continue after a reload.
+  time. It resends an ambiguous POST (network failure, 502, or uncommitted 503)
+  with the same bytes at the same position, and advances only when the response
+  carries `Idempotent-Outcome: committed`. Keep `stream` and `position` beside
+  the credential to continue after a reload.
 - **Image.** Rows are buffered until the `batch` event and then applied together. On
   each connection the first batch is the complete image and replaces everything held.
 - **Reset.** A dropped stream, a silent one (`staleMs`) or a preview delta that does

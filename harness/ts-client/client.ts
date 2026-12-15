@@ -7,8 +7,9 @@
 // mints its stream (16 hex of the minting wall-clock milliseconds, then 16 random hex) and
 // numbers its POSTs from 0 on it. Positions are sequential per stream across connections,
 // so the client sends one POST at a time, resends an unanswered one with the same bytes at
-// the same position, and moves on only after an answer. Keep `stream` and `position` with
-// the credential (for example in localStorage) to continue after a reload.
+// the same position, and moves on only when the reply carries `Idempotent-Outcome: committed`.
+// Keep `stream` and `position` with the credential (for example in localStorage) to continue
+// after a reload.
 
 export type CallEvent = { name: string; args: string };
 export type Usage = {
@@ -62,6 +63,15 @@ export type Options = {
 
 const bytes = (s: string) => new TextEncoder().encode(s).length;
 
+function isCommitted(headers: Headers): boolean {
+  return headers.get("idempotent-outcome")?.trim().toLowerCase() === "committed";
+}
+
+function parseBody(text: string): unknown {
+  if (!text) return null;
+  try { return JSON.parse(text); } catch { return text; }
+}
+
 const mint = () => {
   const n = crypto.getRandomValues(new Uint8Array(8));
   return Date.now().toString(16).padStart(16, "0") + Array.from(n, (b) => b.toString(16).padStart(2, "0")).join("");
@@ -80,6 +90,7 @@ export class Client {
   private following: AbortController | null = null;
   private eventError?: EventRefusal;
   private queue: Promise<unknown> = Promise.resolve();
+  private pending: { key: string; path: string; body: string } | null = null;
   private stopped = false;
 
   constructor(o: Options) { this.o = o; this.stream = o.stream ?? mint(); this.position = o.position ?? 0; }
@@ -149,21 +160,32 @@ export class Client {
     return r.json();
   }
 
-  private post(path: string, body: string): Promise<{ status: number; body: unknown }> {
+  private post(path: string, body: string): Promise<{ status: number; body: unknown; committed: boolean }> {
     const run = async () => {
+      const key = `"${this.stream}.${this.position}"`;
+      if (this.pending && (this.pending.key !== key || this.pending.path !== path || this.pending.body !== body)) {
+        throw new Error(`pending position ${this.pending.key} is bound to an unresolved request`);
+      }
       const url = this.url(path);
-      const headers = { ...this.headers(), "Idempotency-Key": `"${this.stream}.${this.position}"`, "Content-Type": "application/json" };
+      const headers = { ...this.headers(), "Idempotency-Key": key, "Content-Type": "application/json" };
       for (let wait = 50; ; wait = Math.min(wait * 2, 2000)) {
-        let answer: { status: number; text: string } | undefined;
+        this.pending = { key, path, body };
+        let answer: { status: number; text: string; committed: boolean } | undefined;
         try {
           const r = await fetch(url, { method: "POST", body, headers });
-          if (r.status === 503) await r.body?.cancel();
-          else answer = { status: r.status, text: await r.text() };
-        } catch { /* an incomplete reply leaves the request at the same position */ }
+          const committed = isCommitted(r.headers);
+          if ((r.status === 503 || r.status === 502) && !committed) await r.body?.cancel();
+          else answer = { status: r.status, text: await r.text(), committed };
+        } catch { /* an incomplete reply leaves the request bound at the same position */ }
         if (answer) {
-          const { status, text } = answer;
-          if (status !== 401 && status !== 403) this.position += 1;
-          return { status, body: text ? JSON.parse(text) : null };
+          const { status, text, committed } = answer;
+          if (committed) {
+            this.position += 1;
+            this.pending = null;
+          } else if (status !== 408 && status !== 504) {
+            this.pending = null;
+          }
+          return { status, body: parseBody(text), committed };
         }
         if (this.stopped) throw new Error("client stopped");
         await new Promise((ok) => setTimeout(ok, wait));
