@@ -2,7 +2,7 @@
 fn test_class_session_lifecycle(class: places.Places) -> Result[(), String] waits {
     let a = lash.SessionIdentity(tenant: b"a", session: b"same")
     let b = lash.SessionIdentity(tenant: b"a\x00nested", session: b"same")
-    let seed = lash.ClassSessionSeed(model: "scripted", narrow: All, reader: alice())
+    let seed = lash.ClassSessionSeed(model: "scripted", narrow: All, reader: alice(), profile: "a")
     let Ok(Created(first)) = lash.ensure_class_session(class, a, seed) else {
         return Error("first registration")
     }
@@ -15,11 +15,28 @@ fn test_class_session_lifecycle(class: places.Places) -> Result[(), String] wait
     if replay.place != first.place || other.place == first.place {
         return Error("class child identity")
     }
-    let changed = lash.ClassSessionSeed(model: "replacement", narrow: All, reader: alice())
+    let changed = lash.ClassSessionSeed(
+        model: "replacement",
+        narrow: All,
+        reader: alice(),
+        profile: "a",
+    )
     if let Error(Conflict) = lash.ensure_class_session(class, a, changed) {
         ()
     } else {
         return Error("different seed replaced child")
+    }
+    // A child's profile is a one-time assignment: a conflicting one never rebinds it.
+    let rebound = lash.ClassSessionSeed(
+        model: "scripted",
+        narrow: All,
+        reader: alice(),
+        profile: "b",
+    )
+    if let Error(Conflict) = lash.ensure_class_session(class, a, rebound) {
+        ()
+    } else {
+        return Error("different profile replaced child")
     }
     let listed = lash.list_class_sessions(class, a.tenant, None, 4u32) ?=> |_| "tenant listing"
     if list.len(listed) != 1u64 || listed[0u64].reach.place != first.place {

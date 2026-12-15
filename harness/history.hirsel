@@ -793,6 +793,7 @@ fn expand_compact_effect_tx(
                 dispatches: 0u64,
                 stream: stream,
                 reserve: int.widen(reserve),
+                job: None,
             ))
         },
         SealedTool(tpl, tail, deadline, tver, tidx, asst_pos, ord) => {
@@ -818,6 +819,7 @@ fn expand_compact_effect_tx(
                 dispatches: 0u64,
                 stream: true,
                 reserve: 0u64,
+                job: None,
             ))
         },
         SettledModel(tpl, tail, tver, tidx, at, dispatches) => {
@@ -842,6 +844,7 @@ fn expand_compact_effect_tx(
                 dispatches: int.widen(dispatches),
                 stream: true,
                 reserve: 0u64,
+                job: None,
             ))
         },
         SettledTool(tpl, tail, tver, tidx, at, dispatches, asst_pos, ord) => {
@@ -867,6 +870,7 @@ fn expand_compact_effect_tx(
                 dispatches: int.widen(dispatches),
                 stream: true,
                 reserve: 0u64,
+                job: None,
             ))
         },
     }
@@ -907,6 +911,7 @@ fn expand_compact_effect_at(
                 dispatches: 0u64,
                 stream: stream,
                 reserve: int.widen(reserve),
+                job: None,
             ))
         },
         SealedTool(tpl, tail, deadline, tver, tidx, asst_pos, ord) => {
@@ -932,6 +937,7 @@ fn expand_compact_effect_at(
                 dispatches: 0u64,
                 stream: true,
                 reserve: 0u64,
+                job: None,
             ))
         },
         SettledModel(tpl, tail, tver, tidx, at, dispatches) => {
@@ -956,6 +962,7 @@ fn expand_compact_effect_at(
                 dispatches: int.widen(dispatches),
                 stream: true,
                 reserve: 0u64,
+                job: None,
             ))
         },
         SettledTool(tpl, tail, tver, tidx, at, dispatches, asst_pos, ord) => {
@@ -981,6 +988,7 @@ fn expand_compact_effect_at(
                 dispatches: int.widen(dispatches),
                 stream: true,
                 reserve: 0u64,
+                job: None,
             ))
         },
     }
@@ -1104,7 +1112,8 @@ fn try_put_compact_sealed(
         || e.cutoff.policy > AUTO_COMPACT
         || e.cutoff.tail_pos > 4294967295u64
         || e.reserve > 4294967295u64
-        || e.dispatches != 0u64 {
+        || e.dispatches != 0u64
+        || option.is_some(e.job) {
         return Ok(false)
     }
     let Once = e.repeat else {

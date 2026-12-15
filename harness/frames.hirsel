@@ -449,6 +449,7 @@ fn start_summary[G: send, App: inert + send](
             dispatches: 0u64,
             stream: true,
             reserve: a.limits.model_reserve,
+            job: None,
         ),
         None,
         AfterCommit,

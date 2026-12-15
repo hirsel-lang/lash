@@ -1,0 +1,1162 @@
+// Background model jobs (DESIGN.md section 4) against a fake job peer that
+// outlives the place. The peer speaks over the tool channel: a codec JobCall
+// in, a codec JobWire out, and a journal of every call it took. Oracles are
+// the peer's own journal and spend derived by hand from its script: the answer
+// costs 10+5 tokens, a cancelled job reports 4+3, the model reserve is 4096.
+
+type JobCall: codec + send = CallCreate | CallGet(String) | CallStop(String)
+
+type JobWire: codec + send =
+    WirePending(String)
+    | WireDone(String, lash.Answer)
+    | WireFailed(String, String, Option[lash.Usage])
+
+const JOB_ID: String = "job-1"
+
+const NEVER: u64 = 18446744073709551615u64
+
+// `pending` GETs answer Pending before the answer `text`; each GET first
+// waits `hold_ms`. A stop after the answer exists returns the answer, as a
+// provider's cancel of a finished job does; before it, the job is cancelled
+// with a 4+3 charge.
+type JobPeer: send {
+    inbox: Receiver[ToolAsk],
+    clock: Clock,
+    pending: u64,
+    text: String,
+    hold_ms: u64
+}
+
+fn cancel_usage() -> lash.Usage {
+    lash.Usage(
+        input: 4u64,
+        output: 3u64,
+        cache_read: 0u64,
+        cache_write: 0u64,
+        reasoning: 0u64,
+        input_excludes_cache: false,
+    )
+}
+
+fn job_answer(text: String) -> lash.Answer {
+    lash.Answer(text: clone(text), calls: list.new(), stop: "end", usage: usage())
+}
+
+fn job_peer(take seed: JobPeer) -> () waits {
+    let JobPeer(inbox: take inbox, clock, pending, text: take text, hold_ms) = take seed
+    let calls: std.codec.Codec[JobCall] = std.codec.of()
+    let wires: std.codec.Codec[JobWire] = std.codec.of()
+    let mut gets = 0u64
+    let mut journal: List[Bytes] = list.new()
+    while let Ok(take request) = channel.receive(inbox) {
+        match take request {
+            Run(raw, take reply) => {
+                let wire = match std.codec.decode(calls, raw) {
+                    Ok(CallCreate) => {
+                        list.push(mut journal, [0u8])
+                        WirePending(JOB_ID)
+                    },
+                    Ok(CallGet(id)) => {
+                        list.push(mut journal, [1u8])
+                        gets += 1u64
+                        if hold_ms > 0u64 {
+                            std.clock.sleep_ns(clock, hold_ms * 1000000u64)
+                        }
+                        if gets <= pending {
+                            WirePending(clone(id))
+                        } else {
+                            WireDone(clone(id), job_answer(text))
+                        }
+                    },
+                    Ok(CallStop(id)) => {
+                        list.push(mut journal, [2u8])
+                        if gets > pending {
+                            WireDone(clone(id), job_answer(text))
+                        } else {
+                            WireFailed(clone(id), "cancelled", Some(cancel_usage()))
+                        }
+                    },
+                    Error(_) => fail("job peer: undecodable call"),
+                }
+                let mut out: Bytes = list.new()
+                result.unwrap(std.codec.encode(wires, mut out, wire))
+                let _ = channel.send(reply, take out)
+            },
+            Ran(reply) => {
+                let _ = channel.send(reply, gets)
+            },
+            Mutations(reply) => {
+                let _ = channel.send(reply, clone(journal))
+            },
+        }
+    }
+}
+
+fn job_call(g: Grants, take call: JobCall) -> Result[provider.JobStatus, lash.ModelFault] waits {
+    let calls: std.codec.Codec[JobCall] = std.codec.of()
+    let wires: std.codec.Codec[JobWire] = std.codec.of()
+    let mut raw: Bytes = list.new()
+    if let Error(_) = std.codec.encode(calls, mut raw, call) {
+        return Error(Rejected("job call did not encode"))
+    }
+    let (reply, replied): (Sender[Bytes], Receiver[Bytes]) = channel.new(1u64)
+    if let Error(_) = channel.send(g.tool, Run(take raw, take reply)) {
+        return Error(Transient("job peer unavailable", 0u64))
+    }
+    let Ok(out) = channel.receive(replied) else {
+        return Error(Transient("job peer unavailable", 0u64))
+    }
+    match std.codec.decode(wires, out) {
+        Ok(WirePending(id)) => Ok(PendingJob(clone(id))),
+        Ok(WireDone(id, answer)) => Ok(CompleteJob(clone(id), clone(answer))),
+        Ok(WireFailed(id, why, used)) => Ok(FailedJob(clone(id), clone(why), clone(used))),
+        Error(_) => Error(Rejected("job reply did not decode")),
+    }
+}
+
+fn job_create(
+    g: Grants,
+    take r: lash.Request,
+) -> Result[provider.JobStatus, lash.ModelFault] waits {
+    let _ = take r
+    job_call(g, CallCreate)
+}
+
+fn job_retrieve(g: Grants, id: String) -> Result[provider.JobStatus, lash.ModelFault] waits {
+    job_call(g, CallGet(clone(id)))
+}
+
+fn job_cancel(g: Grants, id: String) -> Result[provider.JobStatus, lash.ModelFault] waits {
+    job_call(g, CallStop(clone(id)))
+}
+
+type Ledger {
+    creates: u64,
+    gets: u64,
+    stops: u64
+}
+
+fn ledger(s: Services) -> Ledger waits {
+    let mut l = Ledger(creates: 0u64, gets: 0u64, stops: 0u64)
+    for call in peer_mutations(s) {
+        match call[0] {
+            0u8 => {
+                l.creates += 1u64
+            },
+            1u8 => {
+                l.gets += 1u64
+            },
+            _ => {
+                l.stops += 1u64
+            },
+        }
+    }
+    take l
+}
+
+// ---- two background agents and their entries ----
+// `bg` polls every 1-4 ms at most 3 times within the default 30 min deadline.
+// `late` has a 400 ms deadline and polls every 20-40 ms.
+fn background_of(account: String) -> lash.Background[Grants] {
+    let mut bg = lash.background(
+        "fake",
+        clone(account),
+        code.describe(job_create),
+        code.describe(job_retrieve),
+        code.describe(job_cancel),
+    )
+    bg.first_poll_ms = 1u64
+    bg.max_poll_ms = 4u64
+    bg.polls = 3u64
+    take bg
+}
+
+fn bg_agent_on(account: String) -> lash.Agent[Grants, ()] {
+    let mut a = lash.agent("job", "scripted", code.describe(scripted_model), ())
+    a.background = Some(background_of(account))
+    a
+}
+
+fn bg_agent() -> lash.Agent[Grants, ()] {
+    bg_agent_on("acct")
+}
+
+fn late_agent() -> lash.Agent[Grants, ()] {
+    let mut a = lash.agent("job", "scripted", code.describe(scripted_model), ())
+    let mut bg = background_of("acct")
+    bg.deadline_ms = 400u64
+    bg.first_poll_ms = 20u64
+    bg.max_poll_ms = 40u64
+    bg.polls = 512u64
+    a.background = Some(take bg)
+    a
+}
+
+fn bg_wired() -> Result[lash.Wiring, lash.Refused] {
+    lash.wiring(code.describe(bg_advance), code.describe(bg_effect))
+}
+
+fn bg_advance(
+    mut tx: store.Tx,
+    h: lash.Handles,
+    caller: store.Caller,
+    take wake: runner.park.ParkId,
+) -> Result[(), lash.Refused] {
+    let w = bg_wired()?
+    lash.advance_park(mut tx, h, bg_agent(), w, take wake)
+}
+
+fn bg_effect(
+    g: Grants,
+    caller: store.Caller,
+    take key: lash.EffectKey,
+) -> Result[lash.Worked, Capacity] waits {
+    let Some(ctx) = view g.context else {
+        fail("only an attempt's G reaches an effect; a bind's G has no trigger context")
+    }
+    lash.effect(ctx, g.handles, g, take key, bg_agent(), code.describe(bg_settle), None)
+}
+
+fn bg_settle(
+    mut tx: store.Tx,
+    h: lash.Handles,
+    a: runner.triggers.Attempt,
+    take m: lash.Settle,
+) -> Result[lash.Filed, store.Error] {
+    let Ok(w) = bg_wired() else {
+        return Error(Missing("harness: wiring"))
+    }
+    lash.settle(mut tx, h, bg_agent(), w, a, take m)
+}
+
+// The worker holds a whole answer; a settle commit holds BYTES.
+const JOB_WORKER_BYTES: u64 = 4194304u64
+
+fn bg_place(mut r: runner.Registry[Grants, lash.Handles]) -> Result[(), runner.RegisterError] {
+    lash.register_standard(
+        mut r,
+        code.describe(bg_advance),
+        code.describe(bg_effect),
+        code.describe(bg_settle),
+        lash.select_handles,
+        BYTES,
+        JOB_WORKER_BYTES,
+    )
+}
+
+fn late_wired() -> Result[lash.Wiring, lash.Refused] {
+    lash.wiring(code.describe(late_advance), code.describe(late_effect))
+}
+
+fn late_advance(
+    mut tx: store.Tx,
+    h: lash.Handles,
+    caller: store.Caller,
+    take wake: runner.park.ParkId,
+) -> Result[(), lash.Refused] {
+    let w = late_wired()?
+    lash.advance_park(mut tx, h, late_agent(), w, take wake)
+}
+
+fn late_effect(
+    g: Grants,
+    caller: store.Caller,
+    take key: lash.EffectKey,
+) -> Result[lash.Worked, Capacity] waits {
+    let Some(ctx) = view g.context else {
+        fail("only an attempt's G reaches an effect; a bind's G has no trigger context")
+    }
+    lash.effect(ctx, g.handles, g, take key, late_agent(), code.describe(late_settle), None)
+}
+
+fn late_settle(
+    mut tx: store.Tx,
+    h: lash.Handles,
+    a: runner.triggers.Attempt,
+    take m: lash.Settle,
+) -> Result[lash.Filed, store.Error] {
+    let Ok(w) = late_wired() else {
+        return Error(Missing("harness: wiring"))
+    }
+    lash.settle(mut tx, h, late_agent(), w, a, take m)
+}
+
+fn late_place(mut r: runner.Registry[Grants, lash.Handles]) -> Result[(), runner.RegisterError] {
+    lash.register_standard(
+        mut r,
+        code.describe(late_advance),
+        code.describe(late_effect),
+        code.describe(late_settle),
+        lash.select_handles,
+        BYTES,
+        BYTES,
+    )
+}
+
+// ---- what a finished session holds ----
+type JobEnd {
+    ledger: Ledger,
+    asked: u64,
+    finish: Option[lash.Finish],
+    spend: lash.Spend,
+    next_pos: u64,
+    said: Option[String],
+    dispatches: u64,
+    quiet: bool
+}
+
+fn model_key() -> lash.EffectKey {
+    lash.EffectKey(run: 0u64, round: 0u64, kind: lash.MODEL, ordinal: 0u64)
+}
+
+fn job_end(mut db: store.Db, s: Services) -> JobEnd waits {
+    let snap = store.snapshot(db)
+    let h = result.unwrap(store.bind_declaration(mut db, Open, lash.declare_tables))
+    let reader = result.unwrap(store.reader(db))
+    let session = option.unwrap(result.unwrap(store.get(reader, snap, h.session, 0u64)))
+    // A run still open has no finished row; every law reads that as a failure.
+    let (
+        finish,
+        spend,
+    ): (
+        Option[lash.Finish],
+        lash.Spend,
+    ) = match result.unwrap(store.get(reader, snap, h.runs, 0u64)) {
+        Some(run) => (
+            match run.phase {
+                Finished(f) => Some(clone(f)),
+                _ => None
+            },
+            clone(run.spend),
+        ),
+        None => (None, lash.Spend(known: 0u64, reserved: 0u64, unresolved: 0u64)),
+    }
+    let mut said: Option[String] = None
+    for pos in 0u64 .. session.next_pos {
+        if let Some(Assistant(a)) = result.unwrap(lash.read_entry(reader, snap, h, pos)) {
+            said = Some(clone(a.text))
+        }
+    }
+    let dispatches = match result.unwrap(lash.read_effect(reader, snap, h, model_key())) {
+        Some(e) => e.dispatches,
+        None => 0u64
+    }
+    JobEnd(
+        ledger: ledger(s),
+        asked: model_asked(s),
+        finish: take finish,
+        spend: take spend,
+        next_pos: session.next_pos,
+        said: take said,
+        dispatches: dispatches,
+        quiet: no_deadlines(db, h) && session.active_run == None,
+    )
+}
+
+fn job_services(
+    tasks: Tasks,
+    clock: Clock,
+    pending: u64,
+    text: String,
+    hold_ms: u64,
+) -> (Services, Task[()], Task[()]) {
+    let (model, model_in): (Sender[ModelAsk], Receiver[ModelAsk]) = channel.new(4u64)
+    let (tool, tool_in): (Sender[ToolAsk], Receiver[ToolAsk]) = channel.new(4u64)
+    let models = task.spawn(tasks, bytes 65536u64, take model_in, model_service)
+    let peers = task.spawn(
+        tasks,
+        bytes 4194304u64,
+        JobPeer(
+            inbox: take tool_in,
+            clock: clock,
+            pending: pending,
+            text: clone(text),
+            hold_ms: hold_ms,
+        ),
+        job_peer,
+    )
+    (Services(model: take model, tool: take tool, blobs: None), take models, take peers)
+}
+
+fn drop_services(take s: Services, take models: Task[()], take peers: Task[()]) -> () waits {
+    let Services(model: take m, tool: take t, ..) = take s
+    let _ = take m
+    let _ = take t
+    let _ = task.join(take models)
+    let _ = task.join(take peers)
+}
+
+// One session seeded with `seed` (which prepares the request and binds the
+// job), then run to idle by the `late` or `bg` place.
+fn job_case(
+    parent: Dir,
+    clock: Clock,
+    random: Random,
+    tasks: Tasks,
+    net: Net,
+    telemetry: Telemetry,
+    late: bool,
+    seed: lash.Agent[Grants, ()],
+    pending: u64,
+    text: String,
+    hold_ms: u64,
+) -> JobEnd waits {
+    let mut name = string.with_capacity(32u64)
+    let dir = result.unwrap(host.mkdtemp(parent, mut name))
+    let w = if late {
+        result.unwrap(late_wired())
+    } else {
+        result.unwrap(bg_wired())
+    }
+    seed_with(dir, clock, random, tasks, seed, w)
+    let (services, models, peers) = job_services(tasks, clock, pending, text, hold_ms)
+    let registered: Registered = if late {
+        code.describe(late_place)
+    } else {
+        code.describe(bg_place)
+    }
+    let config = settings_of(
+        registered,
+        lash.entries(w),
+        dir,
+        clock,
+        random,
+        tasks,
+        net,
+        telemetry,
+        copy_services(services),
+        Some(IDLE_MS),
+    )
+    let (life, _stop, _) = launch(tasks, take config)
+    if let Ok(Ok(Stopped(_))) = task.join(take life) {} else {
+        fail("background job: the place did not stop")
+    }
+    let mut db = result.unwrap(store.open(tasks, dir, clock, random, runner.triggers.law_options()))
+    let end = job_end(mut db, services)
+    result.unwrap(store.close(take db))
+    drop_services(take services, take models, take peers)
+    result.unwrap(std.dir.remove_all(parent, name))
+    take end
+}
+
+fn stopped_as(e: JobEnd, why: String) -> bool {
+    match e.finish {
+        Some(Stopped(w)) => w == why,
+        _ => false
+    }
+}
+
+fn spent(e: JobEnd, known: u64, unresolved: u64) -> bool {
+    e.spend.known == known && e.spend.reserved == 0u64 && e.spend.unresolved == unresolved
+}
+
+// Law J1 (capacity): an answer too large for the settle commit is never
+// fetched by a second create. Each poll's answer misses the budget, so the
+// worker files a retryable poll fault instead. After three polls the run
+// ends in doubt, one cancel reports the finished job's 10+5 charge, and the
+// 4096 reserve moves from unresolved to that charge. The answer is never
+// recorded and the foreground model is never asked.
+@test
+fn test_background_job_answer_over_capacity_polls_and_never_recreates(
+    parent: Dir,
+    clock: Clock,
+    random: Random,
+    tasks: Tasks,
+    net: Net,
+    telemetry: Telemetry,
+) -> Result[(), String] waits {
+    let huge = repeated_text("over-the-settle-budget-", 8192u64)
+    let e = job_case(
+        parent,
+        clock,
+        random,
+        tasks,
+        net,
+        telemetry,
+        false,
+        bg_agent(),
+        0u64,
+        huge,
+        0u64,
+    )
+    if e.ledger.creates != 1u64 || e.ledger.gets != 3u64 || e.ledger.stops != 1u64 {
+        return Error("expected one create, three polls and one cancel")
+    }
+    if e.asked != 0u64 {
+        return Error("a background agent called the foreground model")
+    }
+    if !stopped_as(e, "model call in doubt") || e.next_pos != 2u64 || option.is_some(e.said) {
+        return Error("the oversized answer was recorded or the run did not end in doubt")
+    }
+    if !spent(e, 15u64, 0u64) {
+        return Error("cleanup did not reconcile the reserve to the reported charge")
+    }
+    if !e.quiet {
+        return Error("a trigger or wake outlived the reconciled job")
+    }
+    Ok(())
+}
+
+// Law J2 (deadline): a job that never finishes is polled until its 400 ms
+// model deadline. Each GET is held 150 ms, so a poll can be in flight when
+// the deadline fires. The run ends in doubt, the job turns to cleanup, one
+// cancel reports the 4+3 charge, and nothing a late poll returns is
+// recorded.
+@test
+fn test_background_job_deadline_turns_to_cleanup(
+    parent: Dir,
+    clock: Clock,
+    random: Random,
+    tasks: Tasks,
+    net: Net,
+    telemetry: Telemetry,
+) -> Result[(), String] waits {
+    let e = job_case(
+        parent,
+        clock,
+        random,
+        tasks,
+        net,
+        telemetry,
+        true,
+        late_agent(),
+        NEVER,
+        "late",
+        150u64,
+    )
+    if e.ledger.creates != 1u64 || e.ledger.gets == 0u64 || e.ledger.stops != 1u64 {
+        return Error("expected one create, some polls and one cancel")
+    }
+    if !stopped_as(e, "model call in doubt") || e.next_pos != 2u64 || option.is_some(e.said) {
+        return Error("the deadline did not end the run in doubt")
+    }
+    if !spent(e, 7u64, 0u64) {
+        return Error("cleanup did not reconcile the reserve to the cancel's charge")
+    }
+    if !e.quiet {
+        return Error("a trigger or wake outlived the cleanup")
+    }
+    Ok(())
+}
+
+// Law J3 (binding): a job prepared under account "acct-old" is never sent
+// by a place whose background account is "acct". The worker reports doubt
+// before the fence, so the call closes as not sent: no create, no charge,
+// nothing unresolved.
+@test
+fn test_background_job_changed_binding_sends_nothing(
+    parent: Dir,
+    clock: Clock,
+    random: Random,
+    tasks: Tasks,
+    net: Net,
+    telemetry: Telemetry,
+) -> Result[(), String] waits {
+    let e = job_case(
+        parent,
+        clock,
+        random,
+        tasks,
+        net,
+        telemetry,
+        false,
+        bg_agent_on("acct-old"),
+        0u64,
+        "OK",
+        0u64,
+    )
+    if e.ledger.creates + e.ledger.gets + e.ledger.stops != 0u64 || e.asked != 0u64 {
+        return Error("a job bound to another account reached a provider")
+    }
+    if !stopped_as(e, "model failed") || !spent(e, 0u64, 0u64) || e.next_pos != 2u64 {
+        return Error("an unsent create was charged or left in doubt")
+    }
+    if !e.quiet {
+        return Error("a trigger or wake outlived the unsent job")
+    }
+    Ok(())
+}
+
+// ---- the crash matrix ----
+// The peer answers its first GET Pending and its second "OK". Every
+// filesystem operation of a first life fails once with EIO, the image is cut,
+// and a second life finishes the session. Exactly two ends are allowed: the
+// answer, from exactly one create; or doubt with the 4096 reserve unresolved,
+// when the fence committed and the ticket did not. No case sends a second
+// create or a cancel. The sweep must see both ends and a poll resumed by the
+// second life of a job the first life created.
+type JobCut: send = JobReached(bool, bool, bool, bool) | JobBeyond
+
+fn job_matrix_case(
+    clock: Clock,
+    random: Random,
+    tasks: Tasks,
+    net: Net,
+    telemetry: Telemetry,
+    site: u64,
+    cut_seed: u64,
+) -> JobCut waits {
+    let (seed_dir, seed_server) = mount(tasks, clock, std.sim.fs.new(), std.sim.world.plan(0u64))
+    seed_with(seed_dir, clock, random, tasks, bg_agent(), result.unwrap(bg_wired()))
+    let (seeded, _) = unmount(take seed_dir, take seed_server)
+    let mut faults = std.sim.world.plan(site)
+    std.sim.world.script(mut faults, site, Eio)
+    let (services, models, peers) = job_services(tasks, clock, 1u64, "OK", 0u64)
+    let (first_dir, first_server) = mount(tasks, clock, take seeded, take faults)
+    let (
+        first,
+        _stop_first,
+        _,
+    ) = launch(
+        tasks,
+        settings_of(
+            code.describe(bg_place),
+            lash.entries(result.unwrap(bg_wired())),
+            first_dir,
+            clock,
+            random,
+            tasks,
+            net,
+            telemetry,
+            copy_services(services),
+            Some(MATRIX_IDLE_MS),
+        ),
+    )
+    let first_ended = match task.join(take first) {
+        Ok(_) => true,
+        _ => false
+    }
+    let (image, after) = unmount(take first_dir, take first_server)
+    let first_ledger = ledger(services)
+    let mut left = take after
+    let beyond = option.is_some(std.sim.world.take_fault(mut left, site))
+    let mut cut = take image
+    if !beyond {
+        let mut cutting = std.sim.world.plan(cut_seed)
+        std.sim.fs.crash(mut cut, mut cutting)
+    }
+    let (second_dir, second_server) = mount(tasks, clock, take cut, std.sim.world.plan(0u64))
+    let (
+        second,
+        _stop_second,
+        _,
+    ) = launch(
+        tasks,
+        settings_of(
+            code.describe(bg_place),
+            lash.entries(result.unwrap(bg_wired())),
+            second_dir,
+            clock,
+            random,
+            tasks,
+            net,
+            telemetry,
+            copy_services(services),
+            Some(MATRIX_IDLE_MS),
+        ),
+    )
+    let second_ended = match task.join(take second) {
+        Ok(Ok(Stopped(_))) => true,
+        _ => false
+    }
+    let (finished_image, _) = unmount(take second_dir, take second_server)
+    let (
+        check_dir,
+        check_server,
+    ) = mount(tasks, clock, take finished_image, std.sim.world.plan(0u64))
+    let mut db = result
+        .unwrap(store.open(tasks, check_dir, clock, random, runner.triggers.law_options()))
+    let e = job_end(mut db, services)
+    result.unwrap(store.close(take db))
+    let _ = unmount(take check_dir, take check_server)
+    drop_services(take services, take models, take peers)
+    let answered = match e.finish {
+        Some(
+            Answered,
+        ) => e.said == Some("OK")
+            && e.next_pos == 3u64
+            && spent(e, 15u64, 0u64)
+            && e.ledger.creates == 1u64
+            && e.dispatches == 1u64,
+        _ => false
+    }
+    let doubted = stopped_as(e, "model call in doubt")
+        && e.next_pos == 2u64
+        && spent(e, 0u64, 4096u64)
+        && e.ledger.creates == 1u64
+    let ok = first_ended
+        && second_ended
+        && (answered || doubted)
+        && e.ledger.creates <= 1u64
+        && e.ledger.stops == 0u64
+        && e.asked == 0u64
+        && e.quiet
+    // Past the last site the first life ran clean: it must have answered.
+    if beyond {
+        return if ok && answered {
+            JobBeyond
+        } else {
+            JobReached(false, false, false, false)
+        }
+    }
+    let resumed = answered && first_ledger.creates == 1u64 && e.ledger.gets > first_ledger.gets
+    JobReached(ok, answered, doubted, resumed)
+}
+
+type JobMatrixJob: send {
+    clock: Clock,
+    random: Random,
+    tasks: Tasks,
+    net: Net,
+    telemetry: Telemetry,
+    site: u64,
+    cut: u64
+}
+
+fn job_matrix_job(take job: JobMatrixJob) -> JobCut waits {
+    job_matrix_case(job.clock, job.random, job.tasks, job.net, job.telemetry, job.site, job.cut)
+}
+
+@test
+fn test_background_job_crash_matrix(
+    clock: Clock,
+    random: Random,
+    tasks: Tasks,
+    net: Net,
+    telemetry: Telemetry,
+) -> Result[(), String] waits {
+    let mut site = 0u64
+    let mut answers = 0u64
+    let mut doubts = 0u64
+    let mut resumes = 0u64
+    loop {
+        let job = JobMatrixJob(clock, random, tasks, net, telemetry, site: site, cut: site + 1u64)
+        match result
+            .unwrap(task
+            .join(task.spawn(tasks, bytes MATRIX_CASE_BYTES, take job, job_matrix_job))) {
+            JobBeyond => break,
+            JobReached(false, _, _, _) => {
+                let mut why = string.from("background job crash matrix: filesystem operation ")
+                string.push(mut why, "\(site)")
+                return Error(take why)
+            },
+            JobReached(true, answered, doubted, resumed) => {
+                if answered {
+                    answers += 1u64
+                }
+                if doubted {
+                    doubts += 1u64
+                }
+                if resumed {
+                    resumes += 1u64
+                }
+            },
+        }
+        site += 1u64
+    }
+    if site < 20u64 {
+        return Error("background job crash matrix: the faults never reached the run's writes")
+    }
+    if answers == 0u64 || doubts == 0u64 || resumes == 0u64 {
+        return Error(
+            "background job crash matrix missed a side of the ticket commit or a resumed poll",
+        )
+    }
+    Ok(())
+}
+
+// ---- stepped races against the fence and settle entries ----
+fn bg_cancelling(
+    mut db: store.Db,
+    h: lash.Handles,
+    who: store.Caller,
+) -> Result[lash.Finish, lash.Refused] waits {
+    let w = bg_wired()?
+    let ran = store.run(
+        mut db,
+        None,
+        (store.copy_env(h), store.copy_env(who), store.copy_env(w)),
+        fn(mut tx, call_env) -> Result[lash.Finish, lash.Refused] {
+            lash.cancel(mut tx, call_env.0, call_env.2, call_env.1, 0u64)
+        },
+    )
+    match take ran {
+        Ok(Committed(done)) => {
+            result.unwrap(store.durable(mut db, done.ticket))
+            Ok(clone(done.value))
+        },
+        Ok(Aborted(store.Undone(value: take why, ..))) => Error(take why),
+        _ => fail("cancel: transaction failed"),
+    }
+}
+
+// The model effect's current trigger, which a place would start next.
+fn effect_trigger(mut db: store.Db, h: lash.Handles) -> runner.triggers.Pending waits {
+    let ran = store.run(
+        mut db,
+        None,
+        store.copy_env(h),
+        fn(mut tx, call_env) -> Result[runner.triggers.Pending, store.Error] {
+            let Some(e) = lash.test_fetch_effect(tx, call_env, model_key())? else {
+                fail("job race: no model effect")
+            }
+            let Some(t) = e.trigger else {
+                fail("job race: the model effect has no trigger")
+            }
+            let Some(p) = runner.triggers.fetch_pending(tx, call_env.triggers, t)? else {
+                fail("job race: the effect's trigger is not pending")
+            }
+            Ok(clone(p))
+        },
+    )
+    let Ok(Committed(found)) = take ran else {
+        fail("job race: the trigger read did not commit")
+    }
+    clone(found.value)
+}
+
+// Starts an attempt of `p` once it is due; polls are due 1-5 ms out.
+fn begin(
+    mut db: store.Db,
+    h: lash.Handles,
+    clock: Clock,
+    p: runner.triggers.Pending,
+) -> runner.triggers.Attempt waits {
+    std.clock.sleep_ns(clock, 20000000u64)
+    let ran = store.run(
+        mut db,
+        None,
+        (store.copy_env(h), store.copy_env(p)),
+        fn(mut tx, call_env) -> Result[runner.triggers.Attempt, runner.triggers.Error] {
+            let Body(
+                attempt,
+            ) = runner.triggers.start(mut tx, call_env.0.triggers, call_env.1, list.new())? else {
+                fail("job race: no granted attempt")
+            }
+            Ok(attempt)
+        },
+    )
+    let Ok(Committed(started)) = take ran else {
+        fail("job race: the start did not commit")
+    }
+    result.unwrap(store.durable(mut db, started.ticket))
+    clone(started.value)
+}
+
+fn bound_ask() -> lash.JobAsk {
+    lash.JobAsk(
+        key: model_key(),
+        adapter: "fake",
+        account: "acct",
+        route: "scripted",
+        fingerprint: list.new(),
+    )
+}
+
+fn gate(
+    mut db: store.Db,
+    h: lash.Handles,
+    attempt: runner.triggers.Attempt,
+    take ask: lash.JobAsk,
+) -> Option[lash.Permit] waits {
+    let mut reg: runner.Registry[Grants, lash.Handles] = runner.registry()
+    result.unwrap(bg_place(mut reg))
+    let c: std.codec.Codec[lash.JobAsk] = std.codec.of()
+    let r: std.codec.Codec[lash.Permit] = std.codec.of()
+    let key = result.unwrap(runner.attempt_key(code.describe(lash.job_gate), c, r))
+    let mut raw: Bytes = list.new()
+    result.unwrap(std.codec.encode(c, mut raw, ask))
+    let who = store.Caller(issuer: 1u8, subject: list.new())
+    match runner.apply_attempt(mut db, reg, h, h.triggers, who, attempt, key, raw) {
+        Ok(Committed(done)) => {
+            result.unwrap(store.durable(mut db, done.ticket))
+            match done.value {
+                Returned(out) => match std.codec.decode(r, out) {
+                    Ok(p) => Some(clone(p)),
+                    Error(_) => None,
+                },
+                _ => None,
+            }
+        },
+        _ => None,
+    }
+}
+
+fn granted(p: Option[lash.Permit]) -> bool {
+    match p {
+        Some(Go(_)) => true,
+        _ => false
+    }
+}
+
+fn doubting(p: Option[lash.Permit]) -> bool {
+    match p {
+        Some(Doubt) => true,
+        _ => false
+    }
+}
+
+// Applies one settle; true when it committed and recorded.
+fn report(
+    mut db: store.Db,
+    h: lash.Handles,
+    attempt: runner.triggers.Attempt,
+    take rep: lash.Report,
+) -> bool waits {
+    let mut reg: runner.Registry[Grants, lash.Handles] = runner.registry()
+    result.unwrap(bg_place(mut reg))
+    let c: std.codec.Codec[lash.Settle] = std.codec.of()
+    let r: std.codec.Codec[lash.Filed] = std.codec.of()
+    let key = result.unwrap(runner.attempt_key(code.describe(bg_settle), c, r))
+    let mut raw: Bytes = list.new()
+    result.unwrap(std.codec.encode(c, mut raw, lash.Settle(key: model_key(), report: take rep)))
+    let who = store.Caller(issuer: 1u8, subject: list.new())
+    match runner.apply_attempt(mut db, reg, h, h.triggers, who, attempt, key, raw) {
+        Ok(Committed(done)) => {
+            result.unwrap(store.durable(mut db, done.ticket))
+            match done.value {
+                Returned(out) => match std.codec.decode(r, out) {
+                    Ok(Recorded) => true,
+                    _ => false,
+                },
+                _ => false,
+            }
+        },
+        _ => false,
+    }
+}
+
+type Stepped {
+    spend: lash.Spend,
+    finish: Option[lash.Finish],
+    next_pos: u64
+}
+
+fn stepped(db: store.Db, h: lash.Handles) -> Stepped waits {
+    let reader = result.unwrap(store.reader(db))
+    let snap = store.snapshot(db)
+    let session = option.unwrap(result.unwrap(store.get(reader, snap, h.session, 0u64)))
+    // A run still open has no finished row.
+    let Some(run) = result.unwrap(store.get(reader, snap, h.runs, 0u64)) else {
+        return Stepped(
+            spend: lash.Spend(known: 0u64, reserved: 0u64, unresolved: 0u64),
+            finish: None,
+            next_pos: session.next_pos,
+        )
+    }
+    let finish = match run.phase {
+        Finished(f) => Some(clone(f)),
+        _ => None
+    }
+    Stepped(spend: clone(run.spend), finish: take finish, next_pos: session.next_pos)
+}
+
+fn ended(f: Option[lash.Finish], why: String) -> bool {
+    match f {
+        Some(Stopped(w)) => w == why,
+        _ => false
+    }
+}
+
+fn ended_cancelled(f: Option[lash.Finish]) -> bool {
+    match f {
+        Some(Cancelled) => true,
+        _ => false
+    }
+}
+
+fn holds(s: Stepped, known: u64, unresolved: u64) -> bool {
+    s.spend.known == known && s.spend.reserved == 0u64 && s.spend.unresolved == unresolved
+}
+
+fn job_phase(db: store.Db, h: lash.Handles) -> lash.EffectPhase waits {
+    let e = option
+        .unwrap(result
+        .unwrap(lash.read_effect(
+        result.unwrap(store.reader(db)),
+        store.snapshot(db),
+        h,
+        model_key(),
+    )))
+    clone(e.phase)
+}
+
+type Race: key + send = RestartAfterFence | CancelBeforeId | CancelWhilePolling | ChangedRoute | LateCompletion
+
+fn job_race(
+    parent: Dir,
+    clock: Clock,
+    random: Random,
+    tasks: Tasks,
+    race: Race,
+) -> Result[(), String] waits {
+    let mut name = string.with_capacity(32u64)
+    let dir = result.unwrap(host.mkdtemp(parent, mut name))
+    let agent = if race == LateCompletion { late_agent() } else { bg_agent() }
+    seed_with(dir, clock, random, tasks, take agent, result.unwrap(bg_wired()))
+    let mut db = result.unwrap(store.open(tasks, dir, clock, random, runner.triggers.law_options()))
+    let h = result.unwrap(store.bind_declaration(mut db, Open, lash.declare_tables))
+    let who = store.Caller(issuer: 1u8, subject: list.new())
+    let create = effect_trigger(mut db, h)
+    let first = begin(mut db, h, clock, create)
+    let checked = match race {
+        LateCompletion => {
+            let go = granted(gate(mut db, h, first, bound_ask()))
+            let bound = report(mut db, h, first, FromJob(JobPending(JOB_ID)))
+            let pending = effect_trigger(mut db, h)
+            let poll = begin(mut db, h, clock, pending)
+            let sent = granted(gate(mut db, h, poll, bound_ask()))
+            std.clock.sleep_ns(clock, 450000000u64)
+            let recorded = report(mut db, h, poll, Got(Model(job_answer("late"))))
+            let again = report(mut db, h, poll, Got(Model(job_answer("late"))))
+            let s = stepped(db, h)
+            if !go || !bound || !sent || !recorded || again {
+                Error("late completion did not settle exactly once")
+            } else if s.next_pos != 2u64 || !ended(s.finish, "model failed") || !holds(s, 15u64, 0u64) {
+                Error("a late answer was published or its usage was lost")
+            } else {
+                Ok(())
+            }
+        },
+        // A worker restarted after the fence never sends a second create: the
+        // fence answers Doubt, and its doubt ends the run with the reserve
+        // unresolved at once rather than at the deadline.
+        RestartAfterFence => {
+            let go = granted(gate(mut db, h, first, bound_ask()))
+            let second = begin(mut db, h, clock, create)
+            let again = doubting(gate(mut db, h, second, bound_ask()))
+            let doubted = report(mut db, h, second, Unknown)
+            let s = stepped(db, h)
+            if !go || !again {
+                Error("the fence granted a second create")
+            } else if !doubted || !ended(s.finish, "model call in doubt") {
+                Error("a restarted create's doubt did not end the run")
+            } else if !holds(s, 0u64, 4096u64) || s.next_pos != 2u64 {
+                Error("a doubted create was not left unresolved")
+            } else {
+                Ok(())
+            }
+        },
+        // Cancel after the fence and before the job id: the run ends with the
+        // reserve unresolved, the late id turns the job to cleanup, and one
+        // cancel reconciles the 4+3 charge exactly once.
+        CancelBeforeId => {
+            let go = granted(gate(mut db, h, first, bound_ask()))
+            let cancelled = match bg_cancelling(mut db, h, who) {
+                Ok(Cancelled) => true,
+                _ => false
+            }
+            let held = stepped(db, h)
+            let late = report(mut db, h, first, FromJob(JobPending(JOB_ID)))
+            let cleaning = match job_phase(db, h) {
+                Cleaning(j) => j.id == JOB_ID,
+                _ => false
+            }
+            let cleanup = effect_trigger(mut db, h)
+            let stop = begin(mut db, h, clock, cleanup)
+            let go_stop = granted(gate(mut db, h, stop, bound_ask()))
+            let reconciled = report(
+                mut db,
+                h,
+                stop,
+                FromJob(JobFailed("cancelled", Some(cancel_usage()))),
+            )
+            let twice = report(
+                mut db,
+                h,
+                stop,
+                FromJob(JobFailed("cancelled", Some(cancel_usage()))),
+            )
+            let s = stepped(db, h)
+            if !go || !cancelled || !holds(held, 0u64, 4096u64) {
+                Error("cancel after the fence did not leave the reserve unresolved")
+            } else if !late || !cleaning || !go_stop {
+                Error("a job id that arrived after cancel did not reach cleanup")
+            } else if !reconciled || twice {
+                Error("cleanup did not reconcile exactly once")
+            } else if !holds(s, 7u64, 0u64) {
+                Error("cleanup did not move the reserve to the reported charge")
+            } else if !ended_cancelled(s.finish) || s.next_pos != 2u64 {
+                Error("cleanup changed the cancelled run")
+            } else {
+                Ok(())
+            }
+        },
+        // Cancel while polling: the poll trigger is retired at once, so its late
+        // answer is refused, and cleanup reconciles the charge.
+        CancelWhilePolling => {
+            let go = granted(gate(mut db, h, first, bound_ask()))
+            let ticket = report(mut db, h, first, FromJob(JobPending(JOB_ID)))
+            let polling = effect_trigger(mut db, h)
+            let poll = begin(mut db, h, clock, polling)
+            let go_poll = granted(gate(mut db, h, poll, bound_ask()))
+            let cancelled = match bg_cancelling(mut db, h, who) {
+                Ok(Cancelled) => true,
+                _ => false
+            }
+            let late_answer = report(mut db, h, poll, Got(Model(job_answer("OK"))))
+            let cleanup = effect_trigger(mut db, h)
+            let stop = begin(mut db, h, clock, cleanup)
+            let go_stop = granted(gate(mut db, h, stop, bound_ask()))
+            let reconciled = report(
+                mut db,
+                h,
+                stop,
+                FromJob(JobFailed("cancelled", Some(cancel_usage()))),
+            )
+            let s = stepped(db, h)
+            if !go || !ticket || !go_poll || !cancelled {
+                Error("the poll did not start before cancel")
+            } else if late_answer || s.next_pos != 2u64 {
+                Error("a poll answer after cancel was recorded")
+            } else if !go_stop || !reconciled {
+                Error("cancel while polling did not reach cleanup")
+            } else if !holds(s, 7u64, 0u64) {
+                Error("cleanup did not move the reserve to the reported charge")
+            } else if !ended_cancelled(s.finish) {
+                Error("the run did not stay cancelled")
+            } else {
+                Ok(())
+            }
+        },
+        // A worker whose route changed gets Doubt before any create, and the
+        // effect closes as not sent.
+        ChangedRoute => {
+            let mut ask = bound_ask()
+            ask.route = "elsewhere"
+            let refused = doubting(gate(mut db, h, first, take ask))
+            let unsent = match job_phase(db, h) {
+                Sealed => true,
+                _ => false
+            }
+            let closed = report(mut db, h, first, Unknown)
+            let s = stepped(db, h)
+            if !refused || !unsent {
+                Error("a changed route passed the fence")
+            } else if !closed || !ended(s.finish, "model failed") {
+                Error("an unsent create did not close as failed")
+            } else if !holds(s, 0u64, 0u64) {
+                Error("an unsent create was charged")
+            } else {
+                Ok(())
+            }
+        },
+    }
+    result.unwrap(store.close(take db))
+    result.unwrap(std.dir.remove_all(parent, name))
+    checked
+}
+
+@test
+fn test_background_job_races(
+    parent: Dir,
+    clock: Clock,
+    random: Random,
+    tasks: Tasks,
+) -> Result[(), String] waits {
+    job_race(parent, clock, random, tasks, RestartAfterFence)?
+    job_race(parent, clock, random, tasks, CancelBeforeId)?
+    job_race(parent, clock, random, tasks, CancelWhilePolling)?
+    job_race(parent, clock, random, tasks, LateCompletion)?
+    job_race(parent, clock, random, tasks, ChangedRoute)
+}

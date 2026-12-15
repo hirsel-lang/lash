@@ -186,12 +186,17 @@ fn listen(
     Ok(())
 }
 
-fn boot(h: Host, model: String, upstream: Option[(Addr, Secret)]) -> Result[(), Exit] waits {
+fn boot(
+    h: Host,
+    model: String,
+    upstream: Option[(Addr, Secret, Option[String])],
+) -> Result[(), Exit] waits {
     let hub = lash.preview.start(h.tasks, 1048576u64, 4096u64)
     let live = match upstream {
         Some(
-            (address, key),
+            (address, key, project),
         ) => Some(notes.main.Live(
+            project: clone(project),
             net: h.net,
             address: address,
             key: secret.share(key),
@@ -202,7 +207,14 @@ fn boot(h: Host, model: String, upstream: Option[(Addr, Secret)]) -> Result[(), 
         )),
         None => None,
     }
-    let ran = listen(h, hub, model, take live)
+    let session_model = match live {
+        Some(l) => match l.project {
+            Some(project) => notes.main.job_route(project, model),
+            None => string.from(model),
+        },
+        None => string.from(model),
+    }
+    let ran = listen(h, hub, session_model, take live)
     lash.preview.stop(take hub)
     take ran
 }
@@ -249,37 +261,86 @@ pub fn main(
         Ok(Some(name)) => string.from(name),
         _ => string.from(notes.main.LIVE_MODEL),
     }
-    let until: Until = At(clock, std.clock.deadline_after_ms(host.mono_ns(clock), 5000u64))
+    connect_provider(
+        Host(
+            out: out,
+            input: input,
+            data: data,
+            clock: clock,
+            random: random,
+            tasks: tasks,
+            net: network,
+            telemetry: telemetry,
+        ),
+        model,
+        None,
+        api_key,
+    )
+}
+
+pub fn responses(
+    out: Stdout,
+    input: Stdin,
+    data: Dir,
+    clock: Clock,
+    random: Random,
+    tasks: Tasks,
+    network: Net,
+    telemetry: Telemetry,
+    settings: Env,
+    api_key: Secret,
+) -> Result[(), Exit] waits {
+    let Ok(Some(scope)) = env.get(settings, "LASH_RESPONSES") else {
+        return notes.main.quit(out, "Missing project and model.")
+    }
+    let Some(at) = string.find(scope, 0u64, "/") else {
+        return notes.main.quit(out, "Expected a project and model.")
+    }
+    let project = string.slice(scope, 0u64, at)
+    let model = string.slice(scope, at + 1u64, string.byte_len(scope))
+    if !lash.provider.valid_project(project) || string.byte_len(model) == 0u64 {
+        return notes.main.quit(out, "Invalid project or model.")
+    }
+    connect_provider(
+        Host(
+            out: out,
+            input: input,
+            data: data,
+            clock: clock,
+            random: random,
+            tasks: tasks,
+            net: network,
+            telemetry: telemetry,
+        ),
+        model,
+        Some(string.from(project)),
+        api_key,
+    )
+}
+
+fn connect_provider(
+    h: Host,
+    model: String,
+    project: Option[String],
+    api_key: Secret,
+) -> Result[(), Exit] waits {
+    let authority = if project == None {
+        notes.main.OPENROUTER
+    } else {
+        notes.main.OPENAI
+    }
+    let until: Until = At(h.clock, std.clock.deadline_after_ms(host.mono_ns(h.clock), 5000u64))
     let mut ips: List[Ip] = list.new()
-    if let Error(_) = std.net.lookup(network, mut ips, notes.main.OPENROUTER, until) {
-        return notes.main.quit(
-            out,
-            "Could not resolve openrouter.ai. Check your network and restart the gateway.",
-        )
+    if let Error(_) = std.net.lookup(h.net, mut ips, authority, until) {
+        return notes.main.quit(h.out, "Could not resolve the model provider.")
     }
     for ip in ips {
         if let V4(_, _, _, _) = ip {
             let address = Addr(ip: ip, port: 443u16)
-            return boot(
-                Host(
-                    out: out,
-                    input: input,
-                    data: data,
-                    clock: clock,
-                    random: random,
-                    tasks: tasks,
-                    net: network,
-                    telemetry: telemetry,
-                ),
-                model,
-                Some((address, secret.share(api_key))),
-            )
+            return boot(h, model, Some((address, secret.share(api_key), clone(project))))
         }
     }
-    notes.main.quit(
-        out,
-        "openrouter.ai has no IPv4 address. Check your network and restart the gateway.",
-    )
+    notes.main.quit(h.out, "The model provider has no IPv4 address.")
 }
 
 fn controls(h: Host, d: lash.gateway.Door, f: lash.gateway_http.Front) -> () waits {
@@ -517,8 +578,9 @@ fn diff_pinned(
 ) -> Result[Bytes, String] waits {
     let handles = store.bind_snapshot(base, notes.main.schema)
         ?=> |_| "Could not read the fork's schema."
-    let live = notes.main.notes_agent(handles.tables)
-    let mut candidate = notes.main.notes_agent(handles.tables)
+    // The dev gateway's place binds the default profile at its first submit.
+    let live = notes.main.notes_agent(handles.tables, notes.main.default_profile())
+    let mut candidate = notes.main.notes_agent(handles.tables, notes.main.default_profile())
     list.push(
         mut candidate.sections,
         lash.Section(key: "release-preview", render: code.describe(candidate_section)),

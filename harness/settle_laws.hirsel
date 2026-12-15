@@ -1178,7 +1178,7 @@ fn cancel_model_race(
         .unwrap(std.codec.encode(
         c,
         mut raw,
-        lash.Settle(key: id, receipt: Some(Model(scripted_answer(true)))),
+        lash.Settle(key: id, report: Got(Model(scripted_answer(true)))),
     ))
     let reply = runner.apply_attempt(mut db, reg, h, h.triggers, who, dispatched.value, key, raw)
     let fenced = match take reply {

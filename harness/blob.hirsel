@@ -177,7 +177,7 @@ fn attempt_reply[F, A: codec, R: codec](
 }
 
 fn doubt[F](ctx: runner.TriggerContext, settle_entry: StaticFn[F], key: EffectKey) -> Worked waits {
-    let done: Option[Filed] = call_attempt(ctx, settle_entry, Settle(key: key, receipt: None))
+    let done: Option[Filed] = call_attempt(ctx, settle_entry, Settle(key: key, report: Unknown))
     match done {
         Some(_) => Doubted,
         None => Lost
@@ -285,7 +285,7 @@ pub fn effect[G: send, App: inert + send, F](
     if key.kind == CELL_DRIVER {
         let stepped: Option[
             Filed,
-        ] = call_attempt(ctx, settle_entry, Settle(key: key, receipt: None))
+        ] = call_attempt(ctx, settle_entry, Settle(key: key, report: Unknown))
         return Ok(
             match stepped {
                 Some(_) => Sent,
@@ -304,7 +304,23 @@ pub fn effect[G: send, App: inert + send, F](
     let Ok(is_active) = effect_active_at(initial_read, initial_snap, h, key) else {
         return Ok(Lost)
     }
-    if initial_e.trigger != Some(runner.triggers.run_id(attempt)) || !is_active {
+    if initial_e.trigger != Some(runner.triggers.run_id(attempt)) {
+        return Ok(Skipped)
+    }
+    if option.is_some(initial_e.job) {
+        return job_effect(
+            ctx,
+            h,
+            port,
+            key,
+            a,
+            settle_entry,
+            initial_read,
+            initial_snap,
+            take initial_e,
+        )
+    }
+    if !is_active {
         return Ok(Skipped)
     }
     let is_once = match initial_e.repeat {
@@ -413,13 +429,156 @@ pub fn effect[G: send, App: inert + send, F](
     let done: Result[
         Option[Filed],
         Capacity,
-    ] = attempt_reply(ctx, settle_entry, Settle(key: key, receipt: Some(take receipt)))
+    ] = attempt_reply(ctx, settle_entry, Settle(key: key, report: Got(take receipt)))
     match done {
         Ok(Some(_)) => Ok(Sent),
         Ok(None) => Ok(Lost),
         Error(cap) => {
             // The outside call already ran. Use its fence once more with
             // an empty receipt to close in doubt without replaying the call.
+            if let Doubted = doubt(ctx, settle_entry, key) {
+                Ok(Doubted)
+            } else {
+                Error(cap)
+            }
+        },
+    }
+}
+
+// The one place Lash reads the provider's job status. `expect` is the
+// ticket's id: a poll or cancel reply about another job is malformed.
+fn job_report(take status: provider.JobStatus, expect: Option[String]) -> Report {
+    let (id, report): (String, Report) = match take status {
+        PendingJob(take id) => (clone(id), FromJob(JobPending(take id))),
+        CompleteJob(take id, take answer) => (take id, Got(Model(take answer))),
+        FailedJob(take id, take reason, usage) => (take id, FromJob(JobFailed(take reason, usage))),
+    }
+    match view expect {
+        Some(want) if want != id => FromJob(JobFault(Rejected("job id mismatch"))),
+        _ => take report,
+    }
+}
+
+// A background model effect: one fenced create, then polls or a cleanup
+// cancel, each behind `job_gate`. An answer too large for the settle commit
+// is never fetched by a second create: the worker files the small step that
+// polls for it again.
+fn job_effect[G: send, App: inert + send, F](
+    ctx: runner.TriggerContext,
+    h: Handles,
+    port: G,
+    key: EffectKey,
+    a: Agent[G, App],
+    settle_entry: StaticFn[F],
+    read_handle: store.Reader,
+    snap: store.Snapshot,
+    take e: Effect,
+) -> Result[Worked, Capacity] waits {
+    let Some(bg) = view a.background else {
+        return Ok(doubt(ctx, settle_entry, key))
+    }
+    let Some(bind) = view e.job else {
+        return Ok(Skipped)
+    }
+    if bg.adapter != bind.adapter || bg.account != bind.account || a.route != e.cutoff.route {
+        return Ok(doubt(ctx, settle_entry, key))
+    }
+    let mut asked: Option[Request] = None
+    let mut fingerprint: Bytes = list.new()
+    if let Sealed = e.phase {
+        let Ok(take body) = request(read_handle, snap, h, key, e) else {
+            return Ok(Lost)
+        }
+        let Some(raw) = encoded(body) else {
+            return Ok(Lost)
+        }
+        fingerprint = digest(raw)
+        asked = Some(take body)
+    }
+    let permit: Option[
+        Permit,
+    ] = call_attempt(
+        ctx,
+        code.describe(job_gate),
+        JobAsk(
+            key: key,
+            adapter: clone(bg.adapter),
+            account: clone(bg.account),
+            route: clone(a.route),
+            fingerprint: take fingerprint,
+        ),
+    )
+    match permit {
+        Some(Go(_)) => (),
+        Some(Doubt) => return Ok(doubt(ctx, settle_entry, key)),
+        Some(Shut) => return Ok(Skipped),
+        None => return Ok(Lost),
+    }
+    let (report, fallback): (Report, Option[Report]) = match e.phase {
+        Sealed => {
+            let Some(take body) = take asked else {
+                return Ok(Lost)
+            }
+            let create = code.callable(bg.create)
+            match create(port, take body) {
+                Ok(take status) => {
+                    let again = match status {
+                        CompleteJob(id, _) => Some(FromJob(JobPending(clone(id)))),
+                        _ => None,
+                    }
+                    (job_report(take status, None), again)
+                },
+                Error(take fault) => (Got(ModelFailed(take fault)), None),
+            }
+        },
+        Retrieving(job) => {
+            let retrieve = code.callable(bg.retrieve)
+            match retrieve(port, job.id) {
+                Ok(
+                    take status,
+                ) => (
+                    job_report(take status, Some(clone(job.id))),
+                    Some(FromJob(JobFault(Transient("answer exceeded the settle budget", 0u64)))),
+                ),
+                Error(take fault) => (FromJob(JobFault(take fault)), None),
+            }
+        },
+        Cleaning(job) => {
+            let cancel = code.callable(bg.cancel)
+            // Cleanup reconciles the charge only; a late answer is never published.
+            let report = match cancel(port, job.id) {
+                Ok(take status) => match job_report(take status, Some(clone(job.id))) {
+                    Got(
+                        Model(answer),
+                    ) => FromJob(JobFailed(
+                        "job finished after its run ended",
+                        Some(clone(answer.usage)),
+                    )),
+                    other => other,
+                },
+                Error(take fault) => FromJob(JobFault(take fault)),
+            }
+            (take report, None)
+        },
+        _ => return Ok(Skipped),
+    }
+    let done: Result[
+        Option[Filed],
+        Capacity,
+    ] = attempt_reply(ctx, settle_entry, Settle(key: key, report: take report))
+    match done {
+        Ok(Some(_)) => Ok(Sent),
+        Ok(None) => Ok(Lost),
+        Error(cap) => {
+            if let Some(take small) = take fallback {
+                let again: Result[
+                    Option[Filed],
+                    Capacity,
+                ] = attempt_reply(ctx, settle_entry, Settle(key: key, report: take small))
+                if let Ok(Some(_)) = again {
+                    return Ok(Sent)
+                }
+            }
             if let Doubted = doubt(ctx, settle_entry, key) {
                 Ok(Doubted)
             } else {

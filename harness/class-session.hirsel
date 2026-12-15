@@ -3,10 +3,14 @@ pub type SessionIdentity: codec + send {
     session: Bytes
 }
 
+// `profile` names the application's compiled behavior profile. It is fixed at the
+// child's birth: Places answers a retry with the same seed `Exists` and a different one
+// `Conflict`, and the application binds it once in the child's Store.
 pub type ClassSessionSeed: codec + send {
     model: String,
     narrow: Narrow,
-    reader: store.Caller
+    reader: store.Caller,
+    profile: String
 }
 
 pub type ClassContext: codec + send {
@@ -43,10 +47,7 @@ pub fn ensure_class_session(
     id: SessionIdentity,
     seed: ClassSessionSeed,
 ) -> Result[places.Ensured, places.Refused] waits {
-    let Some(raw) = encoded(seed) else {
-        return Error(Denied)
-    }
-    places.ensure(class, class_key(id), raw)
+    ensure_class_session_with_context(class, id, seed, ClassContext(system: "", parent: None))
 }
 
 fn enrollment(seed: ClassSessionSeed, context: ClassContext) -> ClassEnrollment {
@@ -65,9 +66,6 @@ pub fn ensure_class_session_with_context(
 ) -> Result[places.Ensured, places.Refused] waits {
     if let Some(_) = context.parent {
         return Error(Denied)
-    }
-    if context.system == "" {
-        return ensure_class_session(class, id, seed)
     }
     let Some(raw) = encoded(enrollment(seed, context)) else {
         return Error(Denied)
@@ -92,6 +90,16 @@ pub fn fork_class_session(
     places.ensure_from(class, class_key(id), raw, class_key(parent), Version(version))
 }
 
+// The cut a fork of `parent` at `version` selects, resolved without pinning. Compare its
+// `places.cut_id_bytes` with each `Forked.cut` before submitting to any fork.
+pub fn resolve_class_cut(
+    class: places.Places,
+    parent: SessionIdentity,
+    version: u64,
+) -> Result[places.CutId, places.ForkRefused] waits {
+    places.resolve_cut(class, class_key(parent), Version(version), EvaluateOnly)
+}
+
 pub fn remove_class_session(
     class: places.Places,
     id: SessionIdentity,
@@ -113,14 +121,7 @@ pub fn list_class_sessions(
 pub fn class_session(seed: places.Seed) -> Result[ClassSession, Refused] {
     let raw = places.seed_bytes(seed)
     let c: std.codec.Codec[ClassEnrollment] = std.codec.of()
-    let config = match std.codec.decode(c, raw) {
-        Ok(take config) => take config,
-        Error(_) => {
-            let legacy: std.codec.Codec[ClassSessionSeed] = std.codec.of()
-            let initial = std.codec.decode(legacy, raw) ?=> |_| Malformed("class session seed")
-            enrollment(initial, ClassContext(system: "", parent: None))
-        },
-    }
+    let config = std.codec.decode(c, raw) ?=> |_| Malformed("class session seed")
     let key = places.seed_key(seed)
     let mut at = 0u64
     let tenant = std.codec.take_key_bytes(key, mut at) ?=> |_| Malformed("class session key")
@@ -247,4 +248,12 @@ pub fn class_model(child: ClassSession) -> String {
 
 pub fn class_reader(child: ClassSession) -> store.Caller {
     clone(child.enrollment.seed.reader)
+}
+
+pub fn class_profile(child: ClassSession) -> String {
+    clone(child.enrollment.seed.profile)
+}
+
+pub fn class_identity(child: ClassSession) -> SessionIdentity {
+    clone(child.identity)
 }

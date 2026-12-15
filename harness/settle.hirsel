@@ -1,7 +1,17 @@
 pub type Settle: codec + send {
     key: EffectKey,
-    receipt: Option[Receipt]
+    report: Report
 }
+
+// What a worker reports. Unknown closes the effect in doubt.
+pub type Report: codec + send = Unknown | Got(Receipt) | FromJob(JobReply)
+
+// A background job reply other than a finished answer, which arrives as
+// Got(Model). JobPending carries the id a create returned.
+pub type JobReply: codec + send =
+    JobPending(String)
+    | JobFailed(String, Option[Usage])
+    | JobFault(ModelFault)
 
 pub type Filed: codec + send = Recorded | Ignored
 
@@ -47,10 +57,9 @@ pub fn settle[G: send, App: inert + send](
     attempt: runner.triggers.Attempt,
     take m: Settle,
 ) -> Result[Filed, store.Error] {
-    let worked: Worked = if m.key.kind == CELL_DRIVER || option.is_some(m.receipt) {
-        Sent
-    } else {
-        Doubted
+    let worked: Worked = match m.report {
+        Unknown if m.key.kind != CELL_DRIVER => Doubted,
+        _ => Sent,
     }
     match settle_in(mut tx, h, a, w, attempt, take m) {
         Ok(Recorded) => match finish_settle_trigger(mut tx, h, attempt, worked) {
@@ -71,15 +80,26 @@ fn settle_in[G: send, App: inert + send](
     attempt: runner.triggers.Attempt,
     take m: Settle,
 ) -> Result[Filed, Refused] {
-    let Settle(key: key, receipt: take receipt) = take m
+    let Settle(key: key, report: take report) = take m
     if key.kind == CELL_DRIVER {
         return cell_step(mut tx, h, a, w, attempt, key)
+    }
+    let Some(take found) = kept(fetch_effect(tx, h, key))? else {
+        return Ok(Ignored)
+    }
+    // A background job outlives its run; its own steps come first.
+    if option.is_some(found.job) {
+        if let Some(filed) = job_step(mut tx, h, a, w, attempt, key, found, report)? {
+            return Ok(filed)
+        }
     }
     if !kept(effect_active(tx, h, key))? {
         return Ok(Ignored)
     }
-    let Some(take found) = kept(fetch_effect(tx, h, key))? else {
-        return Ok(Ignored)
+    let receipt = match take report {
+        Got(take r) => Some(take r),
+        Unknown => None,
+        FromJob(_) => return Ok(Ignored),
     }
     let mut e = take found
     let Some(t) = e.trigger else {
@@ -91,6 +111,8 @@ fn settle_in[G: send, App: inert + send](
     let dispatches = match e.phase {
         Dispatched(_) => e.dispatches,
         Sealed => e.dispatches + 1u64,
+        // A polled answer settles the one create; it is not another dispatch.
+        Retrieving(_) => e.dispatches,
         _ => return Ok(Ignored),
     }
     if key.kind == WARM {
@@ -350,4 +372,372 @@ fn settle_model_fault(
     e.phase = Settled(ModelFailed(take fault))
     kept(put_effect_full(mut tx, h, key, e))?
     model_closed(mut tx, h, w, key, reserve, dropped, false)
+}
+
+// ---- background jobs ----
+
+pub const MAX_JOB_ID: u64 = 256u64
+
+fn job_id_ok(id: String) -> bool {
+    string.byte_len(id) > 0u64 && string.byte_len(id) <= MAX_JOB_ID
+}
+
+fn job_retries(f: ModelFault) -> Option[u64] {
+    match f {
+        Throttled(_, seconds) => Some(seconds),
+        Transient(_, seconds) => Some(seconds),
+        StreamDropped(_) => Some(0u64),
+        _ => None,
+    }
+}
+
+fn job_origin(mut tx: store.Tx, b: JobBind) -> bool {
+    let origin = store.info(mut tx).id
+    origin.store.hi == b.store_hi && origin.store.lo == b.store_lo && origin.branch == b.branch
+}
+
+// Backoff doubles from the first poll delay to the ceiling, never below the
+// provider's retry hint, plus up to a quarter of jitter derived from the job id
+// and the try, so a replayed schedule is the same schedule.
+fn job_due[G: send](mut tx: store.Tx, bg: Background[G], job: Job, hint_s: u64) -> u64 {
+    let mut delay = order.max(bg.first_poll_ms, 1u64)
+    for _ in 0u64 .. order.min(job.tries, 64u64) {
+        delay = order.min(int.saturating_add(delay, delay), order.max(bg.max_poll_ms, 1u64))
+    }
+    delay = order.max(delay, order.min(hint_s, MAX_MODEL_BACKOFF_SECONDS) * 1000u64)
+    let mut spread = 0u64
+    if let Some(raw) = encoded((clone(job.id), job.tries)) {
+        let d = digest(raw)
+        for i in 0u64 .. 8u64 {
+            spread = (spread << 8u64) | int.widen(d[i])
+        }
+    }
+    let jitter = spread % (delay / 4u64 + 1u64)
+    int.saturating_add(now(mut tx), int.saturating_add(delay, jitter))
+}
+
+fn arm_job(
+    mut tx: store.Tx,
+    h: Handles,
+    w: Wiring,
+    key: EffectKey,
+    mut e: Effect,
+    take phase: EffectPhase,
+    due: runner.triggers.Due,
+) -> Result[(), Refused] {
+    let id = armed(runner.triggers.write_for(
+        mut tx,
+        h.triggers,
+        w.entries,
+        w.effect,
+        key,
+        due,
+        Obligation(list.new()),
+    ))?
+    e.trigger = Some(id)
+    e.phase = take phase
+    Ok(())
+}
+
+// The run's model call ends in doubt; its reservation becomes unresolved.
+fn job_doubt(
+    mut tx: store.Tx,
+    h: Handles,
+    w: Wiring,
+    key: EffectKey,
+    take saved: Effect,
+) -> Result[(), Refused] {
+    let mut e = take saved
+    let reserve = e.reserve
+    disarm_deadline(mut tx, h, key, e.phase)?
+    e.phase = Doubted
+    kept(put_effect_full(mut tx, h, key, e))?
+    model_closed(mut tx, h, w, key, reserve, true, false)
+}
+
+// The run's model call ends while the provider still holds the job. The
+// reservation becomes unresolved and the effect's trigger turns to cleanup,
+// which may later reconcile it. The caller has retired the old trigger.
+fn job_abandon(
+    mut tx: store.Tx,
+    h: Handles,
+    w: Wiring,
+    key: EffectKey,
+    take saved: Effect,
+    take job: Job,
+) -> Result[(), Refused] {
+    let mut e = take saved
+    let reserve = e.reserve
+    disarm_deadline(mut tx, h, key, e.phase)?
+    let Job(id: take id, dispatch: dispatch, attempt: attempt, tries: _) = take job
+    let fresh = Job(id: take id, dispatch: dispatch, attempt: attempt, tries: 0u64)
+    arm_job(mut tx, h, w, key, mut e, Cleaning(take fresh), AfterCommit)?
+    kept(put_effect_full(mut tx, h, key, e))?
+    model_closed(mut tx, h, w, key, reserve, true, false)
+}
+
+// A job the provider failed. Reported usage is the charge; without it the
+// reservation stays unresolved.
+fn job_failed(
+    mut tx: store.Tx,
+    h: Handles,
+    w: Wiring,
+    key: EffectKey,
+    take saved: Effect,
+    reason: String,
+    usage: Option[Usage],
+) -> Result[(), Refused] {
+    let mut e = take saved
+    let Some(take found) = kept(fetch_run(tx, h, key.run))? else {
+        return Ok(())
+    }
+    let mut run = take found
+    disarm_deadline(mut tx, h, key, e.phase)?
+    run.spend.reserved -= e.reserve
+    match usage {
+        Some(u) => {
+            meter_model(mut tx, h, u)?
+            run.spend.known += u.input + u.output
+        },
+        None => {
+            run.spend.unresolved += e.reserve
+        },
+    }
+    e.phase = Settled(ModelFailed(Rejected(clone(reason))))
+    kept(put_effect_full(mut tx, h, key, e))?
+    let mut s = session_of(tx, h)?
+    finish(mut tx, h, w, mut s, key.run, take run, Stopped("model failed"), None)
+}
+
+// The one reconciliation of a job whose run already ended in doubt: its
+// reservation moves from unresolved to the reported charge.
+fn job_reconcile(
+    mut tx: store.Tx,
+    h: Handles,
+    key: EffectKey,
+    take saved: Effect,
+    reason: String,
+    u: Usage,
+) -> Result[(), Refused] {
+    let mut e = take saved
+    meter_model(mut tx, h, u)?
+    if let Some(take found) = kept(store.fetch(tx, h.runs, key.run))? {
+        let mut run = take found
+        run.spend.unresolved -= order.min(e.reserve, run.spend.unresolved)
+        run.spend.known += u.input + u.output
+        kept(store.put(mut tx, h.runs, key.run, run))?
+    }
+    e.phase = Settled(ModelFailed(Rejected(clone(reason))))
+    e.trigger = None
+    kept(put_effect_full(mut tx, h, key, e))
+}
+
+// A poll that left the job running: poll again with backoff, or, with no
+// retry hint, the poll bound spent or the deadline near, end the run in doubt
+// and turn the job to cleanup. The caller has retired the poll's trigger.
+pub fn job_repoll[G: send, App: inert + send](
+    mut tx: store.Tx,
+    h: Handles,
+    a: Agent[G, App],
+    w: Wiring,
+    key: EffectKey,
+    take saved: Effect,
+    take job: Job,
+    hint: Option[u64],
+) -> Result[(), Refused] {
+    let Job(id: take id, dispatch: dispatch, attempt: attempt, tries: tries) = take job
+    let next = Job(id: take id, dispatch: dispatch, attempt: attempt, tries: tries + 1u64)
+    let (Some(seconds), Some(bg)) = (hint, view a.background) else {
+        return job_abandon(mut tx, h, w, key, take saved, take next)
+    }
+    let due = job_due(mut tx, bg, next, seconds)
+    if next.tries >= bg.polls || int.saturating_add(now(mut tx), 1u64) >= saved.deadline {
+        return job_abandon(mut tx, h, w, key, take saved, take next)
+    }
+    let mut polled = take saved
+    let when = order.min(due, polled.deadline - 1u64)
+    arm_job(mut tx, h, w, key, mut polled, Retrieving(take next), At(when))?
+    kept(put_effect_full(mut tx, h, key, polled))
+}
+
+// The trigger this attempt belongs to is the effect's, and the commit happens
+// in the Store the job was bound in. None hands the report to the ordinary
+// receipt path: a create's answer or failure, a polled answer, a doubt.
+fn job_step[G: send, App: inert + send](
+    mut tx: store.Tx,
+    h: Handles,
+    a: Agent[G, App],
+    w: Wiring,
+    attempt: runner.triggers.Attempt,
+    key: EffectKey,
+    saved: Effect,
+    report: Report,
+) -> Result[Option[Filed], Refused] {
+    let Some(bind) = view saved.job else {
+        return Ok(None)
+    }
+    if saved.trigger != Some(runner.triggers.run_id(attempt)) || !job_origin(mut tx, bind) {
+        return Ok(Some(Ignored))
+    }
+    let n = runner.triggers.number(attempt)
+    let completed = match saved.phase {
+        Dispatched(at) => at == n,
+        Retrieving(_) => true,
+        _ => false,
+    }
+    // A due trigger may still be queued when the provider replies.
+    if completed && now(mut tx) >= saved.deadline {
+        if let Got(Model(answer)) = report {
+            if !kept(effect_active(tx, h, key))? {
+                return Ok(Some(Ignored))
+            }
+            job_failed(mut tx, h, w, key, clone(saved), "model deadline", Some(clone(answer.usage)))?
+            return Ok(Some(Recorded))
+        }
+    }
+    let e = clone(saved)
+    match saved.phase {
+        // Only a worker that refused to send reports before the fence.
+        Sealed => {
+            if !kept(effect_active(tx, h, key))? {
+                return Ok(Some(Ignored))
+            }
+            let Unknown = report else {
+                return Ok(Some(Ignored))
+            }
+            let mut closed = clone(e)
+            let reserve = closed.reserve
+            disarm_deadline(mut tx, h, key, closed.phase)?
+            closed.phase = Settled(ModelFailed(Rejected("background binding changed")))
+            kept(put_effect_full(mut tx, h, key, closed))?
+            model_closed(mut tx, h, w, key, reserve, false, false)?
+            Ok(Some(Recorded))
+        },
+        Dispatched(at) => {
+            if !kept(effect_active(tx, h, key))? {
+                return Ok(Some(Ignored))
+            }
+            // A later attempt never sent anything; it can only report doubt.
+            if at != n {
+                return Ok(
+                    match report {
+                        Unknown => None,
+                        _ => Some(Ignored),
+                    },
+                )
+            }
+            match report {
+                FromJob(JobPending(id)) => {
+                    if !job_id_ok(id) {
+                        job_doubt(mut tx, h, w, key, clone(e))?
+                        return Ok(Some(Recorded))
+                    }
+                    let job = Job(
+                        id: clone(id),
+                        dispatch: runner.triggers.run_id(attempt),
+                        attempt: at,
+                        tries: 0u64,
+                    )
+                    let Some(bg) = view a.background else {
+                        job_abandon(mut tx, h, w, key, clone(e), take job)?
+                        return Ok(Some(Recorded))
+                    }
+                    let due = job_due(mut tx, bg, job, 0u64)
+                    if int.saturating_add(now(mut tx), 1u64) >= e.deadline {
+                        job_abandon(mut tx, h, w, key, clone(e), take job)?
+                        return Ok(Some(Recorded))
+                    }
+                    let mut next = clone(e)
+                    let when = order.min(due, e.deadline - 1u64)
+                    arm_job(mut tx, h, w, key, mut next, Retrieving(take job), At(when))?
+                    kept(put_effect_full(mut tx, h, key, next))?
+                    Ok(Some(Recorded))
+                },
+                FromJob(JobFailed(reason, usage)) => {
+                    job_failed(mut tx, h, w, key, clone(e), clone(reason), clone(usage))?
+                    Ok(Some(Recorded))
+                },
+                FromJob(JobFault(_)) => {
+                    job_doubt(mut tx, h, w, key, clone(e))?
+                    Ok(Some(Recorded))
+                },
+                _ => Ok(None),
+            }
+        },
+        Retrieving(job) => {
+            if !kept(effect_active(tx, h, key))? {
+                return Ok(Some(Ignored))
+            }
+            let hint = match report {
+                FromJob(JobPending(_)) => Some(0u64),
+                FromJob(JobFault(f)) => job_retries(f),
+                FromJob(JobFailed(reason, usage)) => {
+                    job_failed(mut tx, h, w, key, clone(e), clone(reason), clone(usage))?
+                    return Ok(Some(Recorded))
+                },
+                _ => return Ok(None),
+            }
+            job_repoll(mut tx, h, a, w, key, clone(e), clone(job), hint)?
+            Ok(Some(Recorded))
+        },
+        Cleaning(job) => {
+            let hint = match report {
+                FromJob(JobFailed(reason, Some(u))) => {
+                    job_reconcile(mut tx, h, key, clone(e), clone(reason), clone(u))?
+                    return Ok(Some(Recorded))
+                },
+                FromJob(JobPending(_)) => Some(0u64),
+                FromJob(JobFault(f)) => job_retries(f),
+                _ => None,
+            }
+            let next = Job(
+                id: clone(job.id),
+                dispatch: job.dispatch,
+                attempt: job.attempt,
+                tries: job.tries + 1u64,
+            )
+            let mut closed = clone(e)
+            match (hint, view a.background) {
+                (Some(seconds), Some(bg)) if next.tries < bg.cleanups => {
+                    let due = job_due(mut tx, bg, next, seconds)
+                    arm_job(mut tx, h, w, key, mut closed, Cleaning(take next), At(due))?
+                },
+                _ => {
+                    closed.phase = Doubted
+                    closed.trigger = None
+                },
+            }
+            kept(put_effect_full(mut tx, h, key, closed))?
+            Ok(Some(Recorded))
+        },
+        // A create that replies after its run ended in doubt.
+        Doubted => {
+            let mut late = clone(e)
+            match report {
+                FromJob(JobPending(id)) if job_id_ok(id) => {
+                    let job = Job(
+                        id: clone(id),
+                        dispatch: runner.triggers.run_id(attempt),
+                        attempt: n,
+                        tries: 0u64,
+                    )
+                    arm_job(mut tx, h, w, key, mut late, Cleaning(take job), AfterCommit)?
+                },
+                Got(Model(answer)) => {
+                    job_reconcile(mut tx, h, key, take late, "run closed", clone(answer.usage))?
+                    return Ok(Some(Recorded))
+                },
+                FromJob(JobFailed(reason, Some(u))) => {
+                    job_reconcile(mut tx, h, key, take late, clone(reason), clone(u))?
+                    return Ok(Some(Recorded))
+                },
+                _ => {
+                    late.trigger = None
+                },
+            }
+            kept(put_effect_full(mut tx, h, key, late))?
+            Ok(Some(Recorded))
+        },
+        _ => Ok(Some(Ignored)),
+    }
 }

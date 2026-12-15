@@ -826,7 +826,7 @@ fn reconcile_model(
 }
 
 fn other_receipt(key: lash.EffectKey) -> lash.Settle {
-    lash.Settle(key: key, receipt: Some(Tool(Failed("competing result"))))
+    lash.Settle(key: key, report: Got(Tool(Failed("competing result"))))
 }
 
 fn competing_settle(ctx: runner.TriggerContext, key: lash.EffectKey) -> bool waits {

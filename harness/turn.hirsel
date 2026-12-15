@@ -143,12 +143,10 @@ pub fn cancel(
             )?
         },
         AwaitingModel(round) => {
-            cancel_effect(
-                mut tx,
-                h,
-                EffectKey(run: id, round: round, kind: MODEL, ordinal: 0u64),
-                mut run.spend,
-            )?
+            let key = EffectKey(run: id, round: round, kind: MODEL, ordinal: 0u64)
+            if !cancel_job(mut tx, h, w, key, mut run.spend)? {
+                cancel_effect(mut tx, h, key, mut run.spend)?
+            }
         },
         AwaitingRound(round, n) => for i in 0u64 .. n {
             let key = EffectKey(run: id, round: round, kind: TOOL, ordinal: i)
@@ -239,6 +237,85 @@ fn cancel_effect(
         ))
     }
     kept(put_effect_full(mut tx, h, key, e))
+}
+
+// A background model call. Before the dispatch fence nothing was sent.
+// After it the create's trigger stays armed, so a job id that arrives late
+// still reaches cleanup; a polled job turns to cleanup at once.
+fn cancel_job(
+    mut tx: store.Tx,
+    h: Handles,
+    w: Wiring,
+    key: EffectKey,
+    mut spend: Spend,
+) -> Result[bool, Refused] {
+    let Some(take found) = kept(fetch_effect(tx, h, key))? else {
+        return Ok(false)
+    }
+    if option.is_none(found.job) {
+        return Ok(false)
+    }
+    let mut e = take found
+    let phase = clone(e.phase)
+    match phase {
+        Sealed => {
+            disarm_deadline(mut tx, h, key, e.phase)?
+            cancel_trigger(mut tx, h, e.trigger)?
+            spend.reserved -= e.reserve
+            e.phase = Settled(ModelFailed(Rejected("run cancelled")))
+        },
+        Dispatched(_) => {
+            disarm_deadline(mut tx, h, key, e.phase)?
+            spend.reserved -= e.reserve
+            spend.unresolved += e.reserve
+            e.phase = Doubted
+        },
+        Retrieving(job) => {
+            disarm_deadline(mut tx, h, key, e.phase)?
+            cancel_trigger(mut tx, h, e.trigger)?
+            spend.reserved -= e.reserve
+            spend.unresolved += e.reserve
+            let fresh = Job(
+                id: clone(job.id),
+                dispatch: job.dispatch,
+                attempt: job.attempt,
+                tries: 0u64,
+            )
+            arm_job(mut tx, h, w, key, mut e, Cleaning(take fresh), AfterCommit)?
+        },
+        _ => return Ok(true),
+    }
+    kept(put_effect_full(mut tx, h, key, e))?
+    Ok(true)
+}
+
+// The model deadline of a background call, with the same three cases.
+fn expire_job(
+    mut tx: store.Tx,
+    h: Handles,
+    w: Wiring,
+    key: EffectKey,
+    take saved: Effect,
+) -> Result[(), Refused] {
+    let mut e = take saved
+    let reserve = e.reserve
+    let phase = clone(e.phase)
+    match phase {
+        Sealed => {
+            disarm_deadline(mut tx, h, key, e.phase)?
+            cancel_trigger(mut tx, h, e.trigger)?
+            e.phase = Settled(ModelFailed(Rejected("model deadline")))
+            kept(put_effect_full(mut tx, h, key, e))?
+            model_closed(mut tx, h, w, key, reserve, false, false)
+        },
+        Dispatched(_) => job_doubt(mut tx, h, w, key, take e),
+        Retrieving(job) => {
+            cancel_trigger(mut tx, h, e.trigger)?
+            let held = clone(job)
+            job_abandon(mut tx, h, w, key, take e, take held)
+        },
+        _ => Ok(()),
+    }
 }
 
 fn cancel_trigger(
@@ -929,7 +1006,7 @@ fn seal_due(
 
 fn effect_deadline_open(phase: EffectPhase) -> bool {
     match phase {
-        Sealed | Dispatched(_) => true,
+        Sealed | Dispatched(_) | Retrieving(_) => true,
         _ => false,
     }
 }
@@ -1032,9 +1109,10 @@ pub fn advance[G: send, App: inert + send](
     advance_with(mut tx, h, a, w, take wake, false)
 }
 
-fn retry_sealed_effect(
+fn retry_sealed_effect[G: send, App: inert + send](
     mut tx: store.Tx,
     h: Handles,
+    a: Agent[G, App],
     w: Wiring,
     key: EffectKey,
     from_settle: bool,
@@ -1046,6 +1124,18 @@ fn retry_sealed_effect(
         if now(mut tx) < e.deadline && trigger_out_of_bytes(tx, h, e.trigger)? {
             let due = settle_due(mut tx, from_settle)
             return seal_due(mut tx, h, w, key, take e, None, due, None)
+        }
+    }
+    // A background worker that died after the fence never sends another
+    // create: a lost create reply is a doubt, a lost poll spends a poll.
+    if option.is_some(e.job)
+        && now(mut tx) < e.deadline
+        && trigger_out_of_bytes(tx, h, e.trigger)? {
+        let phase = clone(e.phase)
+        return match take phase {
+            Dispatched(_) => job_doubt(mut tx, h, w, key, take e),
+            Retrieving(take job) => job_repoll(mut tx, h, a, w, key, take e, take job, Some(0u64)),
+            _ => Ok(()),
         }
     }
     Ok(())
@@ -1099,6 +1189,7 @@ fn advance_with[G: send, App: inert + send](
         ) => retry_sealed_effect(
             mut tx,
             h,
+            a,
             w,
             EffectKey(run: id, round: round, kind: MODEL, ordinal: 0u64),
             from_settle,
@@ -1106,6 +1197,7 @@ fn advance_with[G: send, App: inert + send](
         Summarizing => retry_sealed_effect(
             mut tx,
             h,
+            a,
             w,
             EffectKey(run: id, round: run.round, kind: SUMMARY, ordinal: 0u64),
             from_settle,
@@ -1200,7 +1292,25 @@ fn prepare_request_with[G: send, App: inert + send](
     let omit = viewed(tx, h, a, s, id, run.round)?
     let key = EffectKey(run: id, round: run.round, kind: MODEL, ordinal: 0u64)
     let now_ms = now(mut tx)
-    let deadline = now_ms + a.limits.model_ms
+    let origin = store.info(mut tx).id
+    let job: Option[JobBind] = match a.background {
+        Some(
+            bg,
+        ) => Some(JobBind(
+            adapter: clone(bg.adapter),
+            account: clone(bg.account),
+            store_hi: origin.store.hi,
+            store_lo: origin.store.lo,
+            branch: origin.branch,
+            fingerprint: list.new(),
+        )),
+        None => None,
+    }
+    let model_ms = match a.background {
+        Some(bg) => bg.deadline_ms,
+        None => a.limits.model_ms,
+    }
+    let deadline = int.saturating_add(now_ms, model_ms)
     let cutoff = Cutoff(
         frame: s.frame,
         tail_pos: s.next_pos - 1u64,
@@ -1218,16 +1328,23 @@ fn prepare_request_with[G: send, App: inert + send](
         && frame_cut(tx, h, s, size.base)? {
         return start_summary(mut tx, h, a, w, s, id, take run, size.base, AUTO_COMPACT)
     }
+    // A background job sends its create once and never streams.
+    let background = option.is_some(job)
     let mut e = Effect(
         cutoff: take cutoff,
         call: None,
-        repeat: repeat_of(a.charge),
+        repeat: if background {
+            Once
+        } else {
+            repeat_of(a.charge)
+        },
         deadline: deadline,
         phase: Pending,
         trigger: None,
         dispatches: 0u64,
-        stream: true,
+        stream: !background,
         reserve: a.limits.model_reserve,
+        job: take job,
     )
     if size.request > hard {
         let why = "context window exceeded"
@@ -1235,7 +1352,7 @@ fn prepare_request_with[G: send, App: inert + send](
         kept(store.put(mut tx, h.effects, key, e))?
         return finish(mut tx, h, w, mut s, id, take run, Stopped(take why), None)
     }
-    let wake_due = if a.limits.tool_ms > 0u64 && a.limits.tool_ms < a.limits.model_ms {
+    let wake_due = if a.limits.tool_ms > 0u64 && a.limits.tool_ms < model_ms {
         Some(int.saturating_add(now_ms, a.limits.tool_ms))
     } else {
         None
@@ -1476,6 +1593,7 @@ fn admit_member[G: send, App: inert + send](
         dispatches: 0u64,
         stream: true,
         reserve: 0u64,
+        job: None,
     ))
 }
 
@@ -1867,6 +1985,9 @@ fn inspect[G: send, App: inert + send](
     if now(mut tx) < e.deadline {
         return Ok(())
     }
+    if option.is_some(e.job) {
+        return expire_job(mut tx, h, w, key, take e)
+    }
     let interrupted = kept(effect_interrupted(tx, h, e))?
     let dispatched = match e.phase {
         Dispatched(_) => true,
@@ -2044,6 +2165,82 @@ fn begin(
     Ok(Go(dispatches))
 }
 
+// What a background worker asks before each outside call: its current
+// adapter binding, and for a create the request fingerprint.
+pub type JobAsk: codec + send {
+    key: EffectKey,
+    adapter: String,
+    account: String,
+    route: String,
+    fingerprint: Bytes,
+}
+
+// The fence of a background effect, checked before every create, poll and
+// cancel in the Store the job was bound in. On a Sealed effect it commits
+// Dispatched and the fingerprint, so the create is sent at most once: a later
+// attempt that finds Dispatched gets Doubt. A changed adapter, account or
+// route, or another Store, gets Doubt and makes no outside call.
+pub fn job_gate(
+    mut tx: store.Tx,
+    h: Handles,
+    attempt: runner.triggers.Attempt,
+    take ask: JobAsk,
+) -> Result[Permit, store.Error] {
+    let Some(take found) = fetch_effect(tx, h, ask.key)? else {
+        return Ok(Shut)
+    }
+    let mut e = take found
+    if e.trigger != Some(runner.triggers.run_id(attempt)) {
+        return Ok(Shut)
+    }
+    let Some(take bind) = clone(e.job) else {
+        return Ok(Shut)
+    }
+    let origin = store.info(mut tx).id
+    let bound = origin.store.hi == bind.store_hi
+        && origin.store.lo == bind.store_lo
+        && origin.branch == bind.branch
+        && bind.adapter == ask.adapter
+        && bind.account == ask.account
+        && e.cutoff.route == ask.route
+    let n = runner.triggers.number(attempt)
+    match e.phase {
+        Sealed => {
+            if !effect_active(tx, h, ask.key)? || now(mut tx) >= e.deadline {
+                return Ok(Shut)
+            }
+            if !bound {
+                return Ok(Doubt)
+            }
+            let mut sealed = take bind
+            sealed.fingerprint = clone(ask.fingerprint)
+            e.job = Some(take sealed)
+            e.phase = Dispatched(n)
+            e.dispatches = 1u64
+            put_effect_full(mut tx, h, ask.key, e)?
+            Ok(Go(1u64))
+        },
+        Dispatched(prev) => if prev >= n {
+            Ok(Shut)
+        } else {
+            Ok(Doubt)
+        },
+        Retrieving(_) => if !effect_active(tx, h, ask.key)? || now(mut tx) >= e.deadline {
+            Ok(Shut)
+        } else if !bound {
+            Ok(Doubt)
+        } else {
+            Ok(Go(e.dispatches))
+        },
+        Cleaning(_) => if bound {
+            Ok(Go(e.dispatches))
+        } else {
+            Ok(Doubt)
+        },
+        _ => Ok(Shut),
+    }
+}
+
 // A resend: the earlier dispatch may have been charged and will never be
 // settled, so its reservation becomes unresolved; the reserved bound stays
 // held for the new dispatch.
@@ -2147,6 +2344,22 @@ fn register[G: send, H: shareable + inert + send](
             pick: fn(H) -> Handles,
         ) -> Result[Permit, store.Error] {
             begin(mut tx, pick(h), a, take key)
+        },
+        n,
+        steps,
+    )?
+    runner.register_attempt(
+        mut r,
+        code.describe(job_gate),
+        select,
+        fn(
+            mut tx: store.Tx,
+            h: H,
+            a: runner.triggers.Attempt,
+            take ask: JobAsk,
+            pick: fn(H) -> Handles,
+        ) -> Result[Permit, store.Error] {
+            job_gate(mut tx, pick(h), a, take ask)
         },
         n,
         steps,

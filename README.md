@@ -35,7 +35,12 @@ hirsel fetch . --frozen
 ```sh
 hirsel check --workspace . --frozen
 hirsel test harness --frozen --rerun
+hirsel test notes --frozen --rerun
 ```
+
+For reproducible paired trials, see [Comparing notes profiles](tests/PROFILES.md).
+The [Responses gateway](harness/README.md#recovering-an-accepted-model-request)
+can resume accepted background jobs under an explicitly bound OpenAI project.
 
 The same commands take `notes`, `harness/serve`, `harness/ts-client/gateway`,
 `lash_hub`, and `lash_session`. To exercise both Places on a local Fleet with the

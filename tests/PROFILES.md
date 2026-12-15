@@ -10,6 +10,31 @@ The Hub records the measured result. The grader runs outside both Places.
 A model saying it saved a note is insufficient. The saved rows must agree
 with the expected final rows, including the ones it was supposed to leave alone.
 
+The [screening fixture](paired_notes.json) includes 120 synthetic notes and
+12 tasks. Use `profile_trials.screening_tasks()` to load them. Each expected
+answer is exact, including punctuation. The delete task requires a held call
+with the correct parsed arguments and no change to the notes. Reserve a
+different, private set of tasks for confirmation.
+
+## Submit a pair
+
+Authenticate like the chat endpoint. Send the JSON from `paired_request` to
+`POST /v1/trials`, then read `GET /v1/trials/{trial}` as the same tenant.
+The Hub loads the fixture in a new root, forks two sessions at its recorded
+version and verifies both cut IDs, profiles and session scopes before submitting.
+It records the original body hash in `input_sha256` for the external grader.
+The separate `request` digest covers the parsed request and identifies
+idempotent retries. A conflicting request with the same trial ID returns 409.
+After interruption submit the same body again to resume. Keep the original
+body bytes for grading. A failed trial disqualifies the experiment.
+
+The observed scope fingerprint covers the caller, model and session tool
+narrowing. Independently record the actual deployment grants in the plan.
+Forks share external services and provider caches. Run trials on a dedicated
+deployment with scripted or isolated tools. The default `keep: false`
+requests child removal after recording the results. Class retention still
+applies to disk and the Hub retains trial records including prompts and notes.
+
 ## Freeze the trial
 
 Prepare an independent task corpus with a prompt, initial notes and expected

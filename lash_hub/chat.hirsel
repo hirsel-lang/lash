@@ -176,6 +176,7 @@ fn start_session(
             All
         },
         reader: take reader,
+        profile: notes.main.profile_id(notes.main.default_profile()),
     )
     let (take ensured, take context) = match view fork {
         Some((source, anchor)) => {

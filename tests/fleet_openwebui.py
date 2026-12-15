@@ -536,6 +536,72 @@ def law_auxiliary_task_retires_its_place(fleet):
             "an auxiliary task shared the chat's session Place")
 
 
+TRIAL_ARMS = ["notes.direct@1", "notes.batch@1"]
+
+
+def trial_fixture():
+    return [f"Invoice {n} for Acme totals {n * 7} dollars" if n % 5 == 0 else f"Meeting note {n}: agenda item {n}"
+            for n in range(40)]
+
+
+def post_trial(fleet, jwt, body):
+    headers = {**fleet.headers(jwt), "Content-Type": "application/json"}
+    with fleet.http("POST", "/v1/trials", headers, json.dumps(body).encode()) as response:
+        return response.status, json.load(response) if response.status == 202 else None
+
+
+def law_trial_compares_profiles_from_one_cut(fleet):
+    """Both profiles answer the same prompt from one fixture commit, each bound as asked."""
+    jwt = fleet.principal("trial")
+    notes = trial_fixture()
+    trial = f"trial-{fleet.run_id[:12]}"
+    request = {"trial": trial, "fixture": {"name": "acme", "notes": notes},
+               "prompt": "Trial find invoice 35", "arms": TRIAL_ARMS, "keep": False}
+    with fleet.http("POST", "/v1/trials", {"Content-Type": "application/json"}, json.dumps(request).encode()) as r:
+        require(r.status == 401, f"an unauthenticated trial returned {r.status}")
+    status, _ = post_trial(fleet, jwt, {**request, "arms": ["notes.direct@1", "notes.unknown@1"]})
+    require(status == 422, f"an unknown profile returned {status}")
+    status, accepted = post_trial(fleet, jwt, request)
+    require(status == 202 and accepted["trial"] == trial, f"trial submission returned {status}")
+
+    deadline = time.monotonic() + 300
+    while True:
+        record = fleet.get(f"/v1/trials/{trial}", jwt)
+        if record["state"] in {"done", "failed"}:
+            break
+        require(time.monotonic() < deadline, f"trial stuck in {record['state']}")
+        time.sleep(0.5)
+    require(record["state"] == "done" and record["failure"] == "", f"trial failed: {record['failure']}")
+    fixture = record["fixture"]
+    require(fixture["notes"] == 40 and fixture["version"] > 0 and len(fixture["digest"]) == 64,
+            "the record lacks the fixture's commit")
+    require(len(record["cut"]) > 0, "the record lacks the resolved cut")
+    expected = "35. Invoice 35 for Acme totals 245 dollars"
+    direct, batch = record["arms"]
+    for arm, profile in ((direct, TRIAL_ARMS[0]), (batch, TRIAL_ARMS[1])):
+        require(arm["profile"] == profile and arm["bound"] == profile, f"arm not bound to {profile}")
+        require(arm["cut"] == record["cut"], f"{profile} forked from another cut")
+        require([n["text"] for n in arm["notes"]] == notes and [n["id"] for n in arm["notes"]] == list(range(40)),
+                f"{profile} does not hold exactly the fixture")
+        require(arm["status"] == "answered" and arm["answer"] == expected,
+                f"{profile} ended {arm['status']!r} with {arm['answer']!r}")
+        require(arm["reads"] == 1 and arm["tool_calls"] == 1 and arm["held"] == [],
+                f"{profile} spent {arm['reads']} reads over {arm['tool_calls']} calls")
+        require(arm["submitted_ms"] > 0 and arm["finished_ms"] >= arm["submitted_ms"], f"{profile} lacks timing")
+    require(direct["digest"] != batch["digest"] and direct["code"] == batch["code"],
+            "the arms share a contract or ran different releases")
+    require(direct["inherited"] == "" and batch["inherited"] == TRIAL_ARMS[0],
+            "the batch arm does not record the default binding it replaced")
+    require(len({record["root"], direct["place"], batch["place"]}) == 3, "the arms share a Place")
+
+    status, again = post_trial(fleet, jwt, request)
+    require(status == 202 and again["state"] == "done", "a retried trial was not answered from its record")
+    require(fleet.get(f"/v1/trials/{trial}", jwt) == record, "a retried trial changed its record")
+    status, _ = post_trial(fleet, jwt, {**request, "prompt": "Trial find invoice 30"})
+    require(status == 409, f"a different request under a kept trial id returned {status}")
+    fleet.get(f"/v1/trials/{trial}", fleet.principal("other"), status=404)
+
+
 LAWS = {law.__name__: law for law in (
     law_openwebui_default_tools_accepted,
     law_multiturn_durable_session_and_restart,
@@ -548,6 +614,7 @@ LAWS = {law.__name__: law for law in (
     law_matched_profile_trials,
     law_resent_message_replays_its_turn,
     law_auxiliary_task_retires_its_place,
+    law_trial_compares_profiles_from_one_cut,
 )}
 
 

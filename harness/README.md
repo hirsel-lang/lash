@@ -1,6 +1,6 @@
 # Lash
 
-A Hirsel LLM lash. One Place holds one session: a model, a narrowed tool
+A durable agent harness written in Hirsel. One Place holds one session: a model, a narrowed tool
 set and an append-only list of entries. A turn is rows and short `store.Tx`
 transitions, and no code runs between effects, so a place that stops or dies
 at any point reopens and carries on from its rows.
@@ -16,7 +16,7 @@ You need Node.js 24 or later and an installed Hirsel toolchain (see
 below from the repository root.
 
 Run the offline check first. The script builds a debug gateway with
-a 512 MiB build root limit and starts it on loopback. The TypeScript client sends
+a 2 GiB build root limit and starts it on loopback. The TypeScript client sends
 a chat, forks it, pins the fork before submit, projects a cache diff, and settles
 a release proposal.
 
@@ -418,6 +418,48 @@ each response chunk to `provider.feed` and asks `provider.answer` at the end.
   non-streaming request. The key is a `Secret` sent as a protected header
   over verified TLS.
 
+Use `provider.wire_diff` to compare two Chat Completions or Anthropic
+requests offline. It returns the common prefix length, total byte lengths and
+first differing provider field and array index on either side. Indexes reflect
+provider grouping. The result contains no prompt or response text.
+
+## Recovering an accepted model request
+
+`harness/serve.sh --responses` starts the local notes gateway with the
+[Responses background API](https://developers.openai.com/api/docs/guides/background/).
+It requires a project-scoped `OPENAI_API_KEY`, `OPENAI_PROJECT` (a `proj_` ID),
+`OPENAI_MODEL` and a private persistent directory named by `LASH_DATA`.
+Use a model that supports nonstreaming background generation and stateless
+tool history. Each submitted turn can incur charges. The launcher binds the
+directory to that project and model, scopes the Secret to `api.openai.com`
+and sends the project header on every operation. Start it again with the same
+settings and directory to resume work. Keep the directory out of version control.
+
+**Data retention matters.** The provider receives the prompt, tool definitions
+and visible history with `background: true` and `store: true`. Use this only
+where provider-side storage under the project's retention policy is permitted.
+Lash does not issue a remote delete. Remote cancellation stops generation
+when possible and does not erase stored data. Removing local data loses the
+ability to reconcile outstanding calls. Use the ordinary gateway for workloads
+that cannot opt in to remote storage.
+
+An app enables this protocol with `Agent.background`. The [notes binding](../notes/jobs.hirsel)
+shows all three callbacks. Use a new binding when the account, model, route
+or protocol changes. Protect the create POST from retries in every intermediary.
+A local effect key alone gives no guarantee of remote deduplication.
+
+| Durable fact | Allowed work after restart |
+|---|---|
+| An attempt may have sent a create, but no receipt or job ID was committed | Keep the charge unresolved. Do not send another create. |
+| A job ID and its binding were committed | Retrieve that job. Pending responses schedule another bounded lookup. |
+| The run closed before the job | Attempt bounded cancellation and reconcile authoritative usage only. Never publish late output or run its tools. |
+| The result settled | Use the recorded answer and usage. |
+
+The protocol covers ordinary model effects only. A complete answer needs
+valid usage, readable output and valid function arguments. A failed, cancelled
+or incomplete job cannot produce a successful answer. An unobservable charge
+stays unresolved. The protocol cannot recover the interval between a remote
+acceptance and the commit of its ID.
 
 ## The gateway
 
@@ -588,8 +630,8 @@ M1 runs over `std.sim.fs` with a 64 KiB port room. A first life that neither end
 ## Class sessions and local usage
 
 A Hub uses `ensure_class_session` with its approved `Places` grant, an
-authenticated tenant key, a session key, and the initial model, tool narrowing
-and reader. `list_class_sessions` narrows the grant to one tenant.
+authenticated tenant key, a session key, and the initial model, tool narrowing,
+profile and reader. `list_class_sessions` narrows the grant to one tenant.
 `remove_class_session` takes the PlaceKey returned by ensure or list, so a delayed retry can retire only that birth of the session. The child reads
 its own launcher-issued grant with `class_session` and passes the result to
 `start_class_session` in its initialization transaction. Repeating startup

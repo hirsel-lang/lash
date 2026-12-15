@@ -1,0 +1,103 @@
+pub const OPENAI: String = "api.openai.com"
+
+const JOB_ROUTE: String = "responses@1/"
+
+pub fn job_route(project: String, model: String) -> String {
+    let mut scope: Bytes = list.new()
+    std.codec.encode_key(std.codec.key_string(), mut scope, project)
+    std.codec.encode_key(std.codec.key_string(), mut scope, model)
+    let id = lash.digest(scope)
+    "\(JOB_ROUTE)\(id:x)"
+}
+
+fn with_jobs(take a: lash.Agent[Grants, Tables], route: String) -> lash.Agent[Grants, Tables] {
+    let mut agent = take a
+    if string.starts_with(route, JOB_ROUTE) {
+        agent.route = string.from(route)
+        agent
+            .background = Some(lash.background(
+            "api.openai.com/v1/responses@1",
+            string.from(route),
+            code.describe(create_job),
+            code.describe(retrieve_job),
+            code.describe(cancel_job),
+        ))
+    }
+    take agent
+}
+
+fn job_provider(live: Live) -> lash.provider.Provider {
+    lash.provider.Provider(
+        model: lash.provider.Model(
+            dialect: OpenAi,
+            name: string.from(live.model),
+            max_tokens: 4096u64,
+            cache_control: Off,
+        ),
+        endpoint: lash.provider.Endpoint(
+            address: live.address,
+            authority: OPENAI,
+            prefix: "",
+            security: Https(OPENAI, System),
+        ),
+        key: secret.share(live.key),
+        bounds: lash.provider.bounds(),
+        deadline_ms: 45000u64,
+    )
+}
+
+fn create_job(
+    g: Grants,
+    take req: lash.Request,
+) -> Result[lash.provider.JobStatus, lash.ModelFault] waits {
+    let Some(live) = view g.live else {
+        return Error(Rejected("no live provider"))
+    }
+    let Some(project) = view live.project else {
+        return Error(Rejected("no Responses project"))
+    }
+    if req.route != job_route(project, live.model) {
+        return Error(Rejected("Responses binding changed"))
+    }
+    lash.provider.create_response(live.net, g.clock, job_provider(live), project, take req)
+}
+
+fn retrieve_job(g: Grants, id: String) -> Result[lash.provider.JobStatus, lash.ModelFault] waits {
+    let Some(live) = view g.live else {
+        return Error(Rejected("no live provider"))
+    }
+    let Some(project) = view live.project else {
+        return Error(Rejected("no Responses project"))
+    }
+    lash.provider.retrieve_response(live.net, g.clock, job_provider(live), project, id)
+}
+
+fn cancel_job(g: Grants, id: String) -> Result[lash.provider.JobStatus, lash.ModelFault] waits {
+    let Some(live) = view g.live else {
+        return Error(Rejected("no live provider"))
+    }
+    let Some(project) = view live.project else {
+        return Error(Rejected("no Responses project"))
+    }
+    lash.provider.cancel_response(live.net, g.clock, job_provider(live), project, id)
+}
+
+fn jobs_for_attempt(take a: lash.Agent[Grants, Tables], g: Grants) -> lash.Agent[Grants, Tables] {
+    if let Some(live) = view g.live {
+        if let Some(project) = view live.project {
+            return with_jobs(take a, job_route(project, live.model))
+        }
+    }
+    take a
+}
+
+fn session_jobs(
+    tx: store.Tx,
+    h: Handles,
+    take agent: lash.Agent[Grants, Tables],
+) -> Result[lash.Agent[Grants, Tables], lash.Refused] {
+    let Some(s) = store.fetch(tx, h.harness.session, 0u64) ?=> |_| Storage else {
+        return Error(Conflict)
+    }
+    Ok(with_jobs(take agent, s.model))
+}

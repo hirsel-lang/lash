@@ -117,7 +117,25 @@ fn place(mut reg: runner.Registry[Bytes, Tables]) -> Result[(), runner.RegisterE
         1048576u64,
         runner.DEFAULT_STEPS,
     )?
-    runner.transact_unrecovered(mut reg, code.describe(tree_at), 1048576u64, runner.DEFAULT_STEPS)
+    runner.transact_unrecovered(mut reg, code.describe(tree_at), 1048576u64, runner.DEFAULT_STEPS)?
+    runner.transact_unrecovered(
+        mut reg,
+        code.describe(create_trial),
+        TRIAL_RECORD_BYTES,
+        runner.DEFAULT_STEPS,
+    )?
+    runner.transact_unrecovered(
+        mut reg,
+        code.describe(save_trial),
+        TRIAL_RECORD_BYTES,
+        runner.DEFAULT_STEPS,
+    )?
+    runner.transact_unrecovered(
+        mut reg,
+        code.describe(load_trial),
+        TRIAL_RECORD_BYTES,
+        runner.DEFAULT_STEPS,
+    )
 }
 
 fn http(
@@ -166,6 +184,8 @@ fn http(
         "/sessions/{session}/waits",
         std.router.raw(native_route),
     ))
+    result.unwrap(std.router.add(mut raw, "POST", "/v1/trials", std.router.raw(trial_post)))
+    result.unwrap(std.router.add(mut raw, "GET", "/v1/trials/{trial}", std.router.raw(trial_get)))
     result
         .unwrap(std.router.add(
         mut raw,
@@ -332,6 +352,9 @@ fn serve(
             runner.local.callee(runner.client.unrecovered_entry(code.describe(read_chat))),
             runner.local.callee(runner.client.unrecovered_entry(code.describe(write_chat))),
             runner.local.callee(runner.client.unrecovered_entry(code.describe(tree_at))),
+            runner.local.callee(runner.client.unrecovered_entry(code.describe(create_trial))),
+            runner.local.callee(runner.client.unrecovered_entry(code.describe(save_trial))),
+            runner.local.callee(runner.client.unrecovered_entry(code.describe(load_trial))),
         ],
     )
     let app = App(

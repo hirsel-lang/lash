@@ -6,6 +6,8 @@ pkg_v1.Package(
     charge: ChargeV1,
     sources: [
         ("main.hirsel", "main"),
+        ("jobs.hirsel", "main"),
+        ("profile.hirsel", "main"),
     ],
     dependencies: [
         ("std", Toolchain(package: "std", major: 1, authority: [])),
@@ -15,4 +17,10 @@ pkg_v1.Package(
     ],
     build: Some(Build(root_limit: Some(268435456))),
     program: Some(Program(module: Some("main"), function: Some("main"))),
+    tests: Some(Tests(
+        sources: [("profile_laws.hirsel", "main")],
+        root_limit: Some(268435456),
+        grants: [Clock, Random, Tasks, Dir(".")],
+        runs: [],
+    )),
 )

@@ -275,6 +275,34 @@ pub type EffectPhase: codec + send =
     | ModelAt(u64)
     | SummaryAt(u64, Usage, String)
     | ToolAt(u64)
+    // An accepted background job: the effect's trigger only polls it.
+    | Retrieving(Job)
+    // A job whose run ended first: the trigger only asks the provider to
+    // cancel it and reconciles a charge the reply reports.
+    | Cleaning(Job)
+
+// Binds an opted-in model effect to the background adapter, account and Store
+// it was prepared in. A fork child, or an agent whose adapter, account or
+// route changed, never sends, polls or cancels through it. For a background
+// effect Sealed means the create has not been sent: the dispatch fence
+// commits Dispatched and the request fingerprint before the worker sends.
+pub type JobBind: codec + send {
+    adapter: String,
+    account: String,
+    store_hi: u64,
+    store_lo: u64,
+    branch: u32,
+    fingerprint: Bytes,
+}
+
+// The ticket of an accepted create: the provider's job id, the create
+// trigger and attempt that sent it, and the polls or cancels made since.
+pub type Job: codec + send {
+    id: String,
+    dispatch: runner.triggers.Id,
+    attempt: u64,
+    tries: u64,
+}
 
 pub type Effect: codec + send {
     cutoff: Cutoff,
@@ -286,6 +314,7 @@ pub type Effect: codec + send {
     dispatches: u64,
     stream: bool,
     reserve: u64,
+    job: Option[JobBind],
 }
 
 type EffectDeadline: codec + send {
@@ -734,6 +763,47 @@ pub type KeepWarm: send {
     requests: u64
 }
 
+// Sends the agent's model calls, never its summaries or warm-ups, as provider
+// background jobs. `create` sends the request once; `retrieve` and `cancel`
+// take the job id and may run any number of times. `adapter` and `account`
+// name the provider binding: a stored job is polled or cancelled only while
+// both, and the agent's route, are unchanged. A job's model deadline is
+// `deadline_ms`. Polls back off from `first_poll_ms` to `max_poll_ms`, at
+// most `polls` times; cleanup sends at most `cleanups` cancels.
+pub type Background[G: send]: send {
+    adapter: String,
+    account: String,
+    create: StaticFn[fn(G, take Request) -> Result[provider.JobStatus, ModelFault] waits],
+    retrieve: StaticFn[fn(G, String) -> Result[provider.JobStatus, ModelFault] waits],
+    cancel: StaticFn[fn(G, String) -> Result[provider.JobStatus, ModelFault] waits],
+    deadline_ms: u64,
+    first_poll_ms: u64,
+    max_poll_ms: u64,
+    polls: u64,
+    cleanups: u64,
+}
+
+pub fn background[G: send](
+    take adapter: String,
+    take account: String,
+    create: StaticFn[fn(G, take Request) -> Result[provider.JobStatus, ModelFault] waits],
+    retrieve: StaticFn[fn(G, String) -> Result[provider.JobStatus, ModelFault] waits],
+    cancel: StaticFn[fn(G, String) -> Result[provider.JobStatus, ModelFault] waits],
+) -> Background[G] {
+    Background(
+        adapter: take adapter,
+        account: take account,
+        create: create,
+        retrieve: retrieve,
+        cancel: cancel,
+        deadline_ms: 1800000u64,
+        first_poll_ms: 1000u64,
+        max_poll_ms: 30000u64,
+        polls: 512u64,
+        cleanups: 8u64,
+    )
+}
+
 pub type Agent[G: send, App: inert + send]: send {
     name: String,
     route: String,
@@ -777,6 +847,7 @@ pub type Agent[G: send, App: inert + send]: send {
     sections: List[Section[App]],
     reactions: List[After[App]],
     limits: Limits,
+    background: Option[Background[G]],
 }
 
 pub fn agent[G: send, App: inert + send](
@@ -822,6 +893,7 @@ pub fn agent[G: send, App: inert + send](
             ingress: 16u64,
             no_progress: Bounded(3u64),
         ),
+        background: None,
     )
 }
 

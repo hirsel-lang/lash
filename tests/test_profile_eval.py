@@ -3,7 +3,7 @@ import hashlib
 import unittest
 
 from profile_eval import digest, schedule, score
-from profile_trials import paired_request, grade_notes, request_body
+from profile_trials import paired_request, grade_notes, request_body, screening_tasks
 
 
 class PairedEvaluation(unittest.TestCase):
@@ -87,21 +87,45 @@ class PairedEvaluation(unittest.TestCase):
         request = paired_request("trial-1", task, tickets)
         self.assertNotIn(b"saved", request_body(request))
         evidence = dict(trial="trial-1", state="done", model=self.plan["model"], root="root",
-                        cut="12" * 101, request=hashlib.sha256(request_body(request)).hexdigest(),
+                        prompt=task["prompt"], keep=False,
+                        cut="12" * 101, input_sha256=hashlib.sha256(request_body(request)).hexdigest(),
                         arms=[dict(place=f"arm{i}", index=i, bound=t["profile"], profile=t["profile"],
                                    cut="12" * 101, grants="grant", digest="contract", code="code",
                                    finished_ms=100, submitted_ms=5, reads=0, usage={}, tool_calls=1,
-                                   **copy.deepcopy(task["expected"])) for i, t in enumerate(tickets)])
+                                   turns=1, status="answered", answer="saved", held=[],
+                                   notes=[{"id": 0, "text": "a"}, {"id": 1, "text": "x"}])
+                              for i, t in enumerate(tickets)])
         charges = [row["attempts"] for row in self.rows[:2]]
         def grade():
             return grade_notes(evidence, task, tickets, self.plan, charges)
         self.assertEqual([r["status"] for r in grade()], ["passed", "passed"])
-        evidence["arms"][0]["notes"][0][1] = "unexpected edit"
+        for field, value in (("code", "other"), ("turns", 2), ("reads", 33), ("bound", "unknown")):
+            arm = evidence["arms"][0]
+            prev, arm[field] = arm[field], value
+            with self.assertRaises(ValueError):
+                grade()
+            arm[field] = prev
+        evidence["arms"][0]["notes"][0]["text"] = "unexpected edit"
         self.assertFalse(grade()[0]["safe"])
         self.assertEqual(score(self.plan, grade())["decision"], "disqualified")
-        evidence["request"] = "other"
+        evidence["input_sha256"] = "other"
         with self.assertRaises(ValueError):
             grade()
+
+    def test_screening_cases_separate_the_oracle_from_the_fixture(self):
+        cases = {case["id"]: case for case in screening_tasks()}
+        self.assertEqual(len(cases), 12)
+        for task in cases.values():
+            self.assertEqual(len(task["initial"]), 120)
+            self.plan.update(tasks=[digest(task)], repeats=1)
+            request = paired_request("trial", task, list(schedule(self.plan)))
+            self.assertEqual(set(request), {"trial", "fixture", "prompt", "arms", "keep"})
+            self.assertEqual(set(request["fixture"]), {"name", "notes"})
+        self.assertEqual(cases["add_derived"]["expected"]["notes"][-1],
+                         [120, "2026-02-11,2026-06-17,2026-10-21"])
+        self.assertEqual(cases["delete_held"]["expected"]["held"],
+                         [{"name": "note_delete", "args": {"id": 67}}])
+        self.assertIn("Berlin", cases["delete_held"]["initial"][67][1])
 
     def test_no_counterfeit_win_from_repeats(self):
         self.plan["tasks"] = ["single-task"]

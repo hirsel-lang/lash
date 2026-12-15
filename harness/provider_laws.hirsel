@@ -983,7 +983,7 @@ fn file_fault(
                 call_env.0,
                 call_env.5,
                 attempt,
-                lash.Settle(key: call_env.3, receipt: Some(ModelFailed(clone(call_env.1)))),
+                lash.Settle(key: call_env.3, report: Got(ModelFailed(clone(call_env.1)))),
             )
         },
     )
@@ -1295,7 +1295,7 @@ fn warm_answer(
                 warm_agent(),
                 call_env.2,
                 attempt,
-                lash.Settle(key: call_env.1, receipt: Some(Model(take answer))),
+                lash.Settle(key: call_env.1, report: Got(Model(take answer))),
             )?
             match runner.triggers.finish(mut tx, call_env.0.triggers, attempt, Returned(b"")) {
                 Ok(()) | Error(StaleAttempt) => (),

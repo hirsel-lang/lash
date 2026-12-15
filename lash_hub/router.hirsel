@@ -31,9 +31,13 @@ type StoreRequest: send =
     Load(Bytes, Sender[Result[Option[Chat], u16]])
     | Save(Bytes, Chat, Sender[Result[(), u16]])
     | Tree(Bytes, Sender[Result[List[ForkEdge], u16]])
+    | TrialCreate(Bytes, TrialRecord, Sender[Result[TrialRecord, u16]])
+    | TrialSave(Bytes, TrialRecord, Sender[Result[(), u16]])
+    | TrialLoad(Bytes, Sender[Result[Option[TrialRecord], u16]])
 
 type RouterRequest: send =
     Queue(ChatJob)
+    | Trial(TrialJob)
     | Store(StoreRequest)
     | StoreReady(Sender[StoreRequest])
     | StopRouter
@@ -58,18 +62,31 @@ fn stop_router(take router: Router) -> () waits {
 type Tables: shareable + send {
     chats: store.Table[Bytes, Chat],
     trees: store.Table[Bytes, Bytes],
+    trials: store.Table[Bytes, TrialRecord],
 }
 
 fn declare_chats(mut d: store.Declare) -> Result[Tables, store.Error] {
     let chats: store.TableDecl[Bytes, Chat] = store.declare_table(mut d, "openai.chats")?
     let trees: store.TableDecl[Bytes, Bytes] = store.declare_table(mut d, "openai.trees")?
+    let trials: store.TableDecl[Bytes, TrialRecord] = store.declare_table(mut d, "hub.trials")?
     let chats = store.finish(mut d, take chats)?
-    Ok(Tables(chats: take chats, trees: store.finish(mut d, take trees)?))
+    let trees = store.finish(mut d, take trees)?
+    Ok(Tables(chats: take chats, trees: take trees, trials: store.finish(mut d, take trials)?))
+}
+
+// A chat holds its chat's key; a trial holds its tenant's trial lane.
+type Job: send = ChatWork(ChatJob) | TrialWork(TrialJob)
+
+fn job_key(job: Job) -> Bytes {
+    match job {
+        ChatWork(j) => clone(j.key),
+        TrialWork(j) => clone(j.lane),
+    }
 }
 
 type Active {
     task: Task[()],
-    waiting: List[ChatJob],
+    waiting: List[Job],
 }
 
 fn run_router(take state: (Clock, Tasks, Receiver[RouterRequest])) -> () waits {
@@ -86,20 +103,8 @@ fn run_router(take state: (Clock, Tasks, Receiver[RouterRequest])) -> () waits {
             },
         )
         match take event {
-            Ok(Queue(take job)) => {
-                let key = clone(job.key)
-                if let Some(take held) = map.remove(mut active, key) {
-                    let mut held = take held
-                    list.push(mut held.waiting, take job)
-                    map.insert(mut active, take key, take held)
-                } else if let Some(take running) = start_chat(tasks, clock, endpoint, take job) {
-                    map.insert(
-                        mut active,
-                        take key,
-                        Active(task: take running, waiting: list.new()),
-                    )
-                }
-            },
+            Ok(Queue(take job)) => enqueue(tasks, clock, endpoint, mut active, ChatWork(take job)),
+            Ok(Trial(take job)) => enqueue(tasks, clock, endpoint, mut active, TrialWork(take job)),
             Ok(Store(take request)) => dispatch_store(endpoint, take request),
             Ok(StoreReady(take store)) => {
                 endpoint = Some(take store)
@@ -108,6 +113,40 @@ fn run_router(take state: (Clock, Tasks, Receiver[RouterRequest])) -> () waits {
             Error(_) => (),
         }
         reap_chats(tasks, clock, endpoint, mut active)
+    }
+}
+
+fn enqueue(
+    tasks: Tasks,
+    clock: Clock,
+    endpoint: Option[Sender[StoreRequest]],
+    mut active: Map[Bytes, Active],
+    take job: Job,
+) waits {
+    let key = job_key(job)
+    if let Some(take held) = map.remove(mut active, key) {
+        let mut held = take held
+        list.push(mut held.waiting, take job)
+        map.insert(mut active, take key, take held)
+    } else if let Some(take running) = start_job(tasks, clock, endpoint, take job) {
+        map.insert(mut active, take key, Active(task: take running, waiting: list.new()))
+    }
+}
+
+fn start_job(
+    tasks: Tasks,
+    clock: Clock,
+    endpoint: Option[Sender[StoreRequest]],
+    take job: Job,
+) -> Option[Task[()]] waits {
+    match take job {
+        ChatWork(take chat) => start_chat(tasks, clock, endpoint, take chat),
+        TrialWork(
+            take trial,
+        ) => match task.try_spawn(tasks, bytes 25165824u64, take trial, trial_worker) {
+            Ok(take running) => Some(take running),
+            Error(_) => None,
+        },
     }
 }
 
@@ -138,7 +177,7 @@ fn reap_chats(
                 list.swap(mut pending, i - 1u64, i)
             }
             let job = option.unwrap(list.pop(mut pending))
-            if let Some(take running) = start_chat(tasks, clock, endpoint, take job) {
+            if let Some(take running) = start_job(tasks, clock, endpoint, take job) {
                 map.insert(mut active, take key, Active(task: take running, waiting: take pending))
                 break
             }
@@ -163,6 +202,15 @@ fn dispatch_store(endpoint: Option[Sender[StoreRequest]], take request: StoreReq
             let _ = channel.send(to, Error(503u16))
         },
         Tree(_, take to) => {
+            let _ = channel.send(to, Error(503u16))
+        },
+        TrialCreate(_, _, take to) => {
+            let _ = channel.send(to, Error(503u16))
+        },
+        TrialSave(_, _, take to) => {
+            let _ = channel.send(to, Error(503u16))
+        },
+        TrialLoad(_, take to) => {
             let _ = channel.send(to, Error(503u16))
         },
     }
@@ -276,6 +324,33 @@ fn serve_store(
                     int.truncate(WITHIN_MS),
                 )
                 let _ = channel.send(to, store_answer(take tree))
+            },
+            TrialCreate(take key, take record, take to) => {
+                let created = runner.local.call(
+                    tx,
+                    runner.client.unrecovered_entry(code.describe(create_trial)),
+                    (take key, take record),
+                    int.truncate(WITHIN_MS),
+                )
+                let _ = channel.send(to, store_answer(take created))
+            },
+            TrialSave(take key, take record, take to) => {
+                let saved = runner.local.call(
+                    tx,
+                    runner.client.unrecovered_entry(code.describe(save_trial)),
+                    (take key, take record),
+                    int.truncate(WITHIN_MS),
+                )
+                let _ = channel.send(to, store_answer(take saved))
+            },
+            TrialLoad(take key, take to) => {
+                let loaded = runner.local.call(
+                    tx,
+                    runner.client.unrecovered_entry(code.describe(load_trial)),
+                    key,
+                    int.truncate(WITHIN_MS),
+                )
+                let _ = channel.send(to, store_answer(take loaded))
             },
         }
     }

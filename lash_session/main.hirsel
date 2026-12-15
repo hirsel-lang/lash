@@ -11,13 +11,17 @@ type Seed: send {
 
 pub type Turn = notes.main.ClassTurn
 
+// The harness genesis and the profile binding commit together.
 fn initialize(
     mut tx: store.Tx,
     h: notes.main.Handles,
     caller: runner.Caller,
     take opening: lash.ClassOpening,
 ) -> Result[(), lash.Refused] {
-    lash.initialize_class_session(mut tx, h.harness, caller, take opening)
+    let profile = clone(opening.seed.profile)
+    let fork = option.is_some(opening.context.parent)
+    lash.initialize_class_session(mut tx, h.harness, caller, take opening)?
+    notes.main.bind_profile(mut tx, h, profile, fork)
 }
 
 fn read_preview(
@@ -81,6 +85,18 @@ pub fn place(
         8388608u64,
         runner.DEFAULT_STEPS,
     )?
+    runner.transact_recovered(
+        mut reg,
+        code.describe(notes.main.fixture_entry),
+        2097152u64,
+        runner.DEFAULT_STEPS,
+    )?
+    runner.transact_unrecovered(
+        mut reg,
+        code.describe(notes.main.readout_entry),
+        2097152u64,
+        runner.DEFAULT_STEPS,
+    )?
     runner.granted(mut reg, code.describe(read_preview), PREVIEW_CALL_BYTES, runner.DEFAULT_STEPS)
 }
 
@@ -97,6 +113,20 @@ pub fn user_slice_entry() -> runner.client.Callee[
     Result[Option[lash.EntrySlice], lash.Refused],
 ] {
     runner.client.unrecovered_entry(code.describe(notes.main.class_user_slice_entry))
+}
+
+pub fn fixture_entry() -> runner.client.Callee[
+    notes.main.Fixture,
+    Result[notes.main.Loaded, lash.Refused],
+] {
+    runner.client.transact_entry(code.describe(notes.main.fixture_entry))
+}
+
+pub fn readout_entry() -> runner.client.Callee[
+    notes.main.ReadoutAsk,
+    Result[notes.main.Readout, lash.Refused],
+] {
+    runner.client.unrecovered_entry(code.describe(notes.main.readout_entry))
 }
 
 pub fn preview_entry() -> runner.client.Callee[(), Option[lash.preview.Draft]] {
@@ -213,6 +243,10 @@ fn serve(
     entry: places.ServingEntry,
 ) -> Result[(), Exit] waits {
     let child = lash.class_session(seed) ?=> |_| Exit(status: 1u8)
+    // A seed naming a profile this release does not compile is never served.
+    if !option.is_some(notes.main.profile_named(lash.class_profile(child))) {
+        return Error(Exit(status: 1u8))
+    }
     let group = string.from(places.key_text(places.seed_place(seed)))
     let model = lash.class_model(child)
     let address = if model == "scripted" {
@@ -262,6 +296,7 @@ fn serve(
         Some(
             a,
         ) => Some(notes.main.Live(
+            project: None,
             net,
             address: a,
             key: secret.share(api_key),

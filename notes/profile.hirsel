@@ -1,0 +1,824 @@
+// ---- behavior profiles: two compiled read interfaces over one read core ----
+// Both profiles offer the same notes capabilities and the same write surface. They differ
+// only in how the model asks for notes: one call per read (`notes.direct@1`) or one
+// bounded batch of reads per call (`notes.batch@1`). Every read op of either profile runs
+// through `read_op` and is charged against the same per-run budget, so neither profile can
+// see more of the notes than the other.
+//
+// A profile id names one fixed contract. Changing a profile's read tools, budgets or guide
+// means shipping a new id; a session bound under the old contract is refused, never
+// silently re-rendered.
+pub const DIRECT: String = "notes.direct@1"
+
+pub const BATCH: String = "notes.batch@1"
+
+// Read ops a run may perform, over all read tools of its profile.
+pub const READ_OPS: u64 = 32u64
+
+// Output bytes of one read op.
+pub const OP_BYTES: u64 = 2048u64
+
+pub const SEARCH_MAX: u64 = 16u64
+
+pub const LIST_MAX: u64 = 32u64
+
+// Ops one `notes_query` call may carry.
+pub const BATCH_OPS: u64 = 8u64
+
+// Bytes of note lines the `notes` section shows before its overflow marker.
+pub const SECTION_BYTES: u64 = 2048u64
+
+pub type Profile: codec + send = Direct | Batch
+
+pub fn profile_named(id: String) -> Option[Profile] {
+    if id == DIRECT {
+        Some(Direct)
+    } else if id == BATCH {
+        Some(Batch)
+    } else {
+        None
+    }
+}
+
+// The profile a session without a class seed binds at its first admission, and the one
+// the Hub's chat sessions are born with.
+pub fn default_profile() -> Profile {
+    Direct
+}
+
+pub fn profile_id(p: Profile) -> String {
+    match p {
+        Direct => DIRECT,
+        Batch => BATCH,
+    }
+}
+
+// What a profile id stands for: its read tools as the model sees them and the read core's
+// budgets. The shared surface is built by the same code for every profile and is covered
+// by the binding's `code` revision instead.
+type ProfileContract: codec + send {
+    id: String,
+    tools: List[lash.ToolDef],
+    read_ops: u64,
+    op_bytes: u64,
+    search_max: u64,
+    list_max: u64,
+    batch_ops: u64,
+    section_bytes: u64
+}
+
+fn read_tools(p: Profile) -> List[lash.Tool[Grants, Tables]] {
+    let mut tools: List[lash.Tool[Grants, Tables]] = list.new()
+    match p {
+        Direct => {
+            list.push(
+                mut tools,
+                lash.inside(
+                    "note_read",
+                    "reads one note by id",
+                    "{\"type\":\"object\",\"properties\":{\"id\":{\"type\":\"integer\"}},\"required\":[\"id\"]}",
+                    code.describe(note_read),
+                ),
+            )
+            list.push(
+                mut tools,
+                lash.inside(
+                    "note_search",
+                    "finds notes whose text contains the query, ignoring ASCII case (at most 16)",
+                    "{\"type\":\"object\",\"properties\":{\"query\":{\"type\":\"string\"}},\"required\":[\"query\"]}",
+                    code.describe(note_search),
+                ),
+            )
+            list.push(
+                mut tools,
+                lash.inside(
+                    "note_list",
+                    "lists up to count notes (at most 32) starting at id from",
+                    "{\"type\":\"object\",\"properties\":{\"from\":{\"type\":\"integer\"},\"count\":{\"type\":\"integer\"}},\"required\":[\"from\",\"count\"]}",
+                    code.describe(note_list),
+                ),
+            )
+        },
+        Batch => {
+            list.push(
+                mut tools,
+                lash.inside(
+                    "notes_query",
+                    "runs up to 8 note reads in order: {\"read\":id} reads one note, {\"search\":query} finds notes containing the query ignoring ASCII case (at most 16), {\"list\":[from,count]} lists up to 32 notes from an id",
+                    "{\"type\":\"object\",\"properties\":{\"ops\":{\"type\":\"array\",\"maxItems\":8,\"items\":{\"type\":\"object\",\"properties\":{\"read\":{\"type\":\"integer\"},\"search\":{\"type\":\"string\"},\"list\":{\"type\":\"array\",\"items\":{\"type\":\"integer\"},\"minItems\":2,\"maxItems\":2}}}}},\"required\":[\"ops\"]}",
+                    code.describe(notes_query),
+                ),
+            )
+        },
+    }
+    take tools
+}
+
+fn contract(p: Profile) -> ProfileContract {
+    let mut defs: List[lash.ToolDef] = list.new()
+    for t in read_tools(p) {
+        list.push(
+            mut defs,
+            lash.ToolDef(
+                name: clone(t.name),
+                about: clone(t.about),
+                input: clone(t.input),
+                rev: t.rev,
+                catalog: None,
+            ),
+        )
+    }
+    ProfileContract(
+        id: profile_id(p),
+        tools: take defs,
+        read_ops: READ_OPS,
+        op_bytes: OP_BYTES,
+        search_max: SEARCH_MAX,
+        list_max: LIST_MAX,
+        batch_ops: BATCH_OPS,
+        section_bytes: SECTION_BYTES,
+    )
+}
+
+// sha256 of the contract's canonical encoding.
+pub fn profile_digest(p: Profile) -> Bytes {
+    let c: std.codec.Codec[ProfileContract] = std.codec.of()
+    let mut raw: Bytes = list.new()
+    if let Error(_) = std.codec.encode(c, mut raw, contract(p)) {
+        fail("a profile contract always encodes")
+    }
+    lash.digest(raw)
+}
+
+// The PROG-9 revision of everything the agent builder reaches, recorded as provenance.
+pub fn profile_code() -> Bytes {
+    match code.revision(code.describe(notes_agent)) {
+        Some(r) => clone(r),
+        None => list.new(),
+    }
+}
+
+// ---- the binding: one row, written once per session ----
+// `used` turns true at the first admitted input; from then on the binding never changes.
+// `inherited` is the parent's profile when a fork child rebound an unused root.
+pub type ProfileBinding: codec + send {
+    profile: String,
+    digest: Bytes,
+    code: Bytes,
+    used: bool,
+    inherited: Option[String]
+}
+
+fn binding_for(p: Profile, used: bool, take inherited: Option[String]) -> ProfileBinding {
+    ProfileBinding(
+        profile: profile_id(p),
+        digest: profile_digest(p),
+        code: profile_code(),
+        used: used,
+        inherited: take inherited,
+    )
+}
+
+fn verified(b: ProfileBinding) -> Result[Profile, lash.Refused] {
+    let Some(p) = profile_named(b.profile) else {
+        return Error(Malformed("profile binding"))
+    }
+    if profile_digest(p) != b.digest || profile_code() != b.code {
+        return Error(Malformed("profile binding"))
+    }
+    Ok(p)
+}
+
+// The profile every wake and decision of this session runs under. A session that has not
+// been bound yet has admitted nothing, so it runs the default.
+pub fn bound_profile(tx: store.Tx, h: Handles) -> Result[Profile, lash.Refused] {
+    match store.fetch(tx, h.profile, 0u64) ?=> |_| Storage {
+        Some(b) => verified(b),
+        None => Ok(Direct),
+    }
+}
+
+pub fn bound_agent(tx: store.Tx, h: Handles) -> Result[lash.Agent[Grants, Tables], lash.Refused] {
+    session_jobs(tx, h, notes_agent(h.tables, bound_profile(tx, h)?))
+}
+
+// Admission seals the binding: an unbound session binds the default here.
+fn admitted_agent(
+    mut tx: store.Tx,
+    h: Handles,
+) -> Result[lash.Agent[Grants, Tables], lash.Refused] {
+    let p = match store.fetch(tx, h.profile, 0u64) ?=> |_| Storage {
+        Some(take b) => {
+            let p = verified(b)?
+            if !b.used {
+                let mut sealed = take b
+                sealed.used = true
+                store.put(mut tx, h.profile, 0u64, take sealed) ?=> |_| Storage
+            }
+            p
+        },
+        None => {
+            store.put(mut tx, h.profile, 0u64, binding_for(Direct, true, None)) ?=> |_| Storage
+            Direct
+        },
+    }
+    session_jobs(tx, h, notes_agent(h.tables, p))
+}
+
+// Binds a class child to its seed's profile in its initialization transaction. A retry of
+// the same binding is accepted. A fork child inherits its parent's binding; it may replace
+// it only while that binding has admitted nothing, so recorded turns are never read under
+// another profile.
+pub fn bind_profile(
+    mut tx: store.Tx,
+    h: Handles,
+    id: String,
+    fork: bool,
+) -> Result[(), lash.Refused] {
+    let Some(p) = profile_named(id) else {
+        return Error(Malformed("profile"))
+    }
+    let Some(take held) = store.fetch(tx, h.profile, 0u64) ?=> |_| Storage else {
+        store.put(mut tx, h.profile, 0u64, binding_for(p, false, None)) ?=> |_| Storage
+        return Ok(())
+    }
+    let current = verified(held)?
+    if profile_id(current) == id {
+        return Ok(())
+    }
+    if !fork || held.used {
+        return Error(Conflict)
+    }
+    store.put(mut tx, h.profile, 0u64, binding_for(p, false, Some(clone(held.profile))))
+        ?=> |_| Storage
+    Ok(())
+}
+
+pub fn profile_binding(tx: store.Tx, h: Handles) -> Result[Option[ProfileBinding], lash.Refused] {
+    Ok(store.fetch(tx, h.profile, 0u64) ?=> |_| Storage)
+}
+
+// The profile an effect runs: its class seed's, or the default for a place without one.
+// The child's initialization bound the same seed, and the process refuses to serve a seed
+// whose profile this release does not compile.
+fn effect_profile(g: Grants) -> Profile {
+    let Some(child) = view g.class_session else {
+        return Direct
+    }
+    match profile_named(lash.class_profile(child)) {
+        Some(p) => p,
+        None => fail("the session process refused an unknown profile before serving"),
+    }
+}
+
+// ---- the read core ----
+type ReadOp = OpRead(u64) | OpSearch(String) | OpList(u64, u64)
+
+fn charge_reads(mut tx: store.Tx, t: Tables, run: u64, n: u64) -> Result[(), lash.Fault] {
+    let Ok(used) = store.fetch(tx, t.reads, run) else {
+        return Error(Unavailable)
+    }
+    let spent = match used {
+        Some(k) => k,
+        None => 0u64,
+    }
+    if spent + n > READ_OPS {
+        return Error(BadArgs("read budget exhausted: \(READ_OPS) read ops per run, \(spent) used"))
+    }
+    let Ok(()) = store.put(mut tx, t.reads, run, spent + n) else {
+        return Error(Unavailable)
+    }
+    Ok(())
+}
+
+fn capped(take s: String) -> String {
+    if string.byte_len(s) <= OP_BYTES {
+        return take s
+    }
+    let mut out = take s
+    string.truncate_fit(mut out, OP_BYTES - 12u64)
+    string.push(mut out, "\n[truncated]")
+    take out
+}
+
+fn push_line(mut out: String, id: u64, line: String) {
+    string.push(mut out, "\n\(id). ")
+    string.push(mut out, line)
+}
+
+fn read_op(tx: store.Tx, t: Tables, op: ReadOp) -> Result[String, lash.Fault] {
+    let Ok(next) = stat(tx, t, NEXT_ID) else {
+        return Error(Unavailable)
+    }
+    let mut out = string.new()
+    match op {
+        OpRead(id) => {
+            match store.fetch(tx, t.notes, id) {
+                Ok(Some(line)) => {
+                    string.push(mut out, "\(id). ")
+                    string.push(mut out, line)
+                },
+                Ok(None) => string.push(mut out, "note \(id) does not exist"),
+                Error(_) => return Error(Unavailable),
+            }
+        },
+        OpSearch(query) => {
+            let mut needle = string.from(query)
+            string.make_ascii_lower(mut needle)
+            let mut found = 0u64
+            let mut more = false
+            string.push(mut out, "matches for \"")
+            string.push(mut out, query)
+            string.push(mut out, "\":")
+            for id in 0u64 .. next {
+                let Ok(row) = store.fetch(tx, t.notes, id) else {
+                    return Error(Unavailable)
+                }
+                if let Some(line) = view row {
+                    let mut hay = string.from(line)
+                    string.make_ascii_lower(mut hay)
+                    if string.contains(hay, needle) {
+                        if found == SEARCH_MAX {
+                            more = true
+                            break
+                        }
+                        push_line(mut out, id, line)
+                        found += 1u64
+                    }
+                }
+            }
+            if found == 0u64 {
+                string.push(mut out, "\nnone")
+            }
+            if more {
+                string.push(mut out, "\n[more matches not shown; narrow the query]")
+            }
+        },
+        OpList(from, count) => {
+            let want = order.min(count, LIST_MAX)
+            let mut shown = 0u64
+            let mut id = from
+            string.push(mut out, "notes from \(from):")
+            while id < next && shown < want {
+                let Ok(row) = store.fetch(tx, t.notes, id) else {
+                    return Error(Unavailable)
+                }
+                if let Some(line) = view row {
+                    push_line(mut out, id, line)
+                    shown += 1u64
+                }
+                id += 1u64
+            }
+            if shown == 0u64 {
+                string.push(mut out, "\nnone")
+            }
+            if id < next {
+                string.push(mut out, "\n[next from \(id)]")
+            }
+        },
+    }
+    Ok(capped(take out))
+}
+
+fn u64_field(raw: Bytes, pointer: String) -> Result[u64, lash.Fault] {
+    let Ok(take s) = string.from_utf8(clone(raw)) else {
+        return Error(BadArgs("arguments are not UTF-8"))
+    }
+    region r {
+        match std.json.parse(r, s) {
+            Ok(x) => match std.json.pointer(x, pointer) {
+                Some(v) => match std.json.as_u64(v) {
+                    Some(n) => Ok(n),
+                    None => Error(BadArgs("\(pointer) is not a non-negative integer")),
+                },
+                None => Error(BadArgs("\(pointer) is missing")),
+            },
+            Error(_) => Error(BadArgs("arguments are not JSON")),
+        }
+    }
+}
+
+// Each direct tool parses its one op; `run_direct` charges and runs it.
+fn read_args(raw: Bytes) -> Result[ReadOp, lash.Fault] {
+    Ok(OpRead(id_arg(raw)?))
+}
+
+fn search_args(raw: Bytes) -> Result[ReadOp, lash.Fault] {
+    let query = text_arg(raw, "query")?
+    if string.byte_len(query) == 0u64 {
+        return Error(BadArgs("query is empty"))
+    }
+    Ok(OpSearch(take query))
+}
+
+fn list_args(raw: Bytes) -> Result[ReadOp, lash.Fault] {
+    let from = u64_field(raw, "/from")?
+    let count = u64_field(raw, "/count")?
+    Ok(OpList(from, count))
+}
+
+fn run_direct(mut tx: store.Tx, t: Tables, run: u64, op: ReadOp) -> Result[String, lash.Fault] {
+    charge_reads(mut tx, t, run, 1u64)?
+    read_op(tx, t, op)
+}
+
+fn note_read(
+    mut tx: store.Tx,
+    h: lash.Handles,
+    t: Tables,
+    inv: lash.Invoke,
+) -> Result[lash.Reply, lash.Fault] {
+    let op = read_args(inv.args)?
+    Ok(Now(string.into_bytes(run_direct(mut tx, t, inv.key.run, op)?)))
+}
+
+fn note_search(
+    mut tx: store.Tx,
+    h: lash.Handles,
+    t: Tables,
+    inv: lash.Invoke,
+) -> Result[lash.Reply, lash.Fault] {
+    let op = search_args(inv.args)?
+    Ok(Now(string.into_bytes(run_direct(mut tx, t, inv.key.run, op)?)))
+}
+
+fn note_list(
+    mut tx: store.Tx,
+    h: lash.Handles,
+    t: Tables,
+    inv: lash.Invoke,
+) -> Result[lash.Reply, lash.Fault] {
+    let op = list_args(inv.args)?
+    Ok(Now(string.into_bytes(run_direct(mut tx, t, inv.key.run, op)?)))
+}
+
+fn batch_ops(raw: Bytes) -> Result[List[ReadOp], lash.Fault] {
+    let Ok(take s) = string.from_utf8(clone(raw)) else {
+        return Error(BadArgs("arguments are not UTF-8"))
+    }
+    let mut ops: List[ReadOp] = list.new()
+    region r {
+        let Ok(x) = std.json.parse(r, s) else {
+            return Error(BadArgs("arguments are not JSON"))
+        }
+        let Some(Arr(items)) = std.json.pointer(x, "/ops") else {
+            return Error(BadArgs("ops is missing or not an array"))
+        }
+        let n = seq.len(items)
+        if n == 0u64 || n > BATCH_OPS {
+            return Error(BadArgs("ops holds 1 to \(BATCH_OPS) reads"))
+        }
+        for i in 0u64 .. n {
+            let Some(item) = indexed.get(items, i) else {
+                return Error(BadArgs("ops[\(i)] is missing"))
+            }
+            let read = std.json.pointer(item, "/read")
+            let search = std.json.pointer(item, "/search")
+            let listed = std.json.pointer(item, "/list")
+            let mut kinds = 0u64
+            if option.is_some(read) {
+                kinds += 1u64
+            }
+            if option.is_some(search) {
+                kinds += 1u64
+            }
+            if option.is_some(listed) {
+                kinds += 1u64
+            }
+            if kinds != 1u64 {
+                return Error(BadArgs("ops[\(i)] needs exactly one of read, search, list"))
+            }
+            if let Some(v) = read {
+                let Some(id) = std.json.as_u64(v) else {
+                    return Error(BadArgs("ops[\(i)].read is not a non-negative integer"))
+                }
+                list.push(mut ops, OpRead(id))
+            } else if let Some(Str(q)) = search {
+                let query = string.from(text.as_string(q))
+                if string.byte_len(query) == 0u64 {
+                    return Error(BadArgs("ops[\(i)].search is empty"))
+                }
+                list.push(mut ops, OpSearch(take query))
+            } else if let Some(Arr(pair)) = listed {
+                if seq.len(pair) != 2u64 {
+                    return Error(BadArgs("ops[\(i)].list is [from, count]"))
+                }
+                let from = match indexed.get(pair, 0u64) {
+                    Some(v) => std.json.as_u64(v),
+                    None => None,
+                }
+                let count = match indexed.get(pair, 1u64) {
+                    Some(v) => std.json.as_u64(v),
+                    None => None,
+                }
+                let Some(from) = from else {
+                    return Error(BadArgs("ops[\(i)].list is [from, count]"))
+                }
+                let Some(count) = count else {
+                    return Error(BadArgs("ops[\(i)].list is [from, count]"))
+                }
+                list.push(mut ops, OpList(from, count))
+            } else {
+                return Error(BadArgs("ops[\(i)] has a value of the wrong type"))
+            }
+        }
+    }
+    Ok(take ops)
+}
+
+// A batch is charged whole before any op runs: one that would pass the budget runs none.
+fn run_batch(
+    mut tx: store.Tx,
+    t: Tables,
+    run: u64,
+    ops: List[ReadOp],
+) -> Result[String, lash.Fault] {
+    charge_reads(mut tx, t, run, list.len(ops))?
+    let mut out = string.new()
+    for i in 0u64 .. list.len(ops) {
+        if i > 0u64 {
+            string.push(mut out, "\n\n")
+        }
+        string.push(mut out, "[op \(i)] ")
+        string.push(mut out, read_op(tx, t, ops[i])?)
+    }
+    Ok(take out)
+}
+
+fn notes_query(
+    mut tx: store.Tx,
+    h: lash.Handles,
+    t: Tables,
+    inv: lash.Invoke,
+) -> Result[lash.Reply, lash.Fault] {
+    let ops = batch_ops(inv.args)?
+    Ok(Now(string.into_bytes(run_batch(mut tx, t, inv.key.run, ops)?)))
+}
+
+// The read ops a run has spent.
+pub fn reads_spent(tx: store.Tx, t: Tables, run: u64) -> Result[u64, store.Error] {
+    match store.fetch(tx, t.reads, run)? {
+        Some(n) => Ok(n),
+        None => Ok(0u64),
+    }
+}
+
+// ---- the agent ----
+// Every profile shares this agent, its write surface, gate, reaction and section; only the
+// read tools differ.
+pub fn notes_agent(tables: Tables, p: Profile) -> lash.Agent[Grants, Tables] {
+    let mut a: lash.Agent[
+        Grants,
+        Tables,
+    ] = lash.agent("notes", "notes", code.describe(model), clone(tables))
+    list.push(
+        mut a.tools,
+        lash.inside(
+            "note_add",
+            "saves a note",
+            "{\"type\":\"object\",\"properties\":{\"text\":{\"type\":\"string\"}},\"required\":[\"text\"]}",
+            code.describe(note_add),
+        ),
+    )
+    list.push(
+        mut a.tools,
+        lash.inside(
+            "note_delete",
+            "deletes a note by id",
+            "{\"type\":\"object\",\"properties\":{\"id\":{\"type\":\"integer\"}},\"required\":[\"id\"]}",
+            code.describe(note_delete),
+        ),
+    )
+    let reads = read_tools(p)
+    for take t in take reads {
+        list.push(mut a.tools, take t)
+    }
+    list.push(
+        mut a.tools,
+        lash.outside(
+            "clock",
+            "reads the wall clock",
+            "{\"type\":\"object\"}",
+            Repeatable(3u64),
+            code.describe(clock_tool),
+        ),
+    )
+    list.push(
+        mut a.tools,
+        lash.outside(
+            "summarize",
+            "asks a helper agent for a one-line summary",
+            "{\"type\":\"object\",\"properties\":{\"text\":{\"type\":\"string\"}},\"required\":[\"text\"]}",
+            Once,
+            code.describe(summarize),
+        ),
+    )
+    list.push(mut a.tools, lash.cell_tool())
+    lash.release.add_tools(mut a)
+    list.push(mut a.gates, lash.Gate(name: "confirm_delete", check: code.describe(confirm_delete)))
+    list.push(mut a.reactions, lash.After(name: "tally", run: code.describe(tally)))
+    list.push(mut a.sections, lash.Section(key: "notes", render: code.describe(notes_section)))
+    a
+}
+
+// The notes as the model sees them, rendered from rows before each request: id-ordered
+// lines up to SECTION_BYTES, then a marker that says how many are not shown.
+fn notes_section(tx: store.Tx, h: lash.Handles, t: Tables) -> Result[Option[String], store.Error] {
+    let mut out = string.from("Notes:")
+    let next = stat(tx, t, NEXT_ID)?
+    let mut shown = 0u64
+    let mut total = 0u64
+    let mut full = false
+    for id in 0u64 .. next {
+        if let Some(line) = store.fetch(tx, t.notes, id)? {
+            total += 1u64
+            if full {
+                continue
+            }
+            let mut row = string.from("\n\(id). ")
+            string.push(mut row, line)
+            if string.byte_len(out) + string.byte_len(row) > SECTION_BYTES {
+                full = true
+                continue
+            }
+            string.push(mut out, row)
+            shown += 1u64
+        }
+    }
+    if total > shown {
+        string.push(
+            mut out, "\n[\(total - shown) more notes not shown; \(total) notes in all; use the note read tools]",
+        )
+    }
+    Ok(Some(take out))
+}
+
+// ---- evaluation support: a fixture load and an arm's readout ----
+pub const FIXTURE_NOTES: u64 = 256u64
+
+pub const FIXTURE_NOTE_BYTES: u64 = 512u64
+
+pub type Fixture: codec + send {
+    name: String,
+    notes: List[String]
+}
+
+// The fixture's digest and the version of the commit that loaded it: the fork source.
+pub type Loaded: codec + send {
+    digest: Bytes,
+    version: u64
+}
+
+// Loads a fixture's notes as ids 0..n-1 into a fresh session in one commit labeled with
+// `store.mark_version`. Only the session's reader may load, and only into a session with no
+// notes whose binding has admitted nothing; a retry of the same fixture answers the same
+// commit.
+pub fn fixture_entry(
+    mut tx: store.Tx,
+    h: Handles,
+    caller: store.Caller,
+    take f: Fixture,
+) -> Result[Loaded, lash.Refused] {
+    if !(lash.reader_allowed(tx, h.harness, caller) ?=> |_| Storage) {
+        return Error(NotAllowed)
+    }
+    let n = list.len(f.notes)
+    if n > FIXTURE_NOTES {
+        return Error(TooLarge)
+    }
+    for line in f.notes {
+        if string.byte_len(line) > FIXTURE_NOTE_BYTES {
+            return Error(TooLarge)
+        }
+    }
+    let c: std.codec.Codec[Fixture] = std.codec.of()
+    let mut raw: Bytes = list.new()
+    std.codec.encode(c, mut raw, f) ?=> |_| TooLarge
+    let digest = lash.digest(raw)
+    if let Some(at) = store.fetch(tx, h.fixtures, clone(digest)) ?=> |_| Storage {
+        return Ok(Loaded(digest: take digest, version: at.version))
+    }
+    if stat(tx, h.tables, NEXT_ID) ?=> |_| Storage != 0u64 {
+        return Error(Conflict)
+    }
+    if let Some(b) = store.fetch(tx, h.profile, 0u64) ?=> |_| Storage {
+        if b.used {
+            return Error(Conflict)
+        }
+    }
+    for id in 0u64 .. n {
+        store.put(mut tx, h.tables.notes, id, clone(f.notes[id])) ?=> |_| Storage
+    }
+    store.put(mut tx, h.tables.stats, NEXT_ID, n) ?=> |_| Storage
+    store.mark_version(mut tx, h.fixtures, clone(digest)) ?=> |_| Storage
+    let Some(at) = store.fetch(tx, h.fixtures, clone(digest)) ?=> |_| Storage else {
+        return Error(Storage)
+    }
+    Ok(Loaded(digest: take digest, version: at.version))
+}
+
+// `turn` is the run to read, as its submission answered; None reads the arm before it.
+pub type ReadoutAsk: codec + send {
+    identity: lash.SessionIdentity,
+    turn: Option[ClassTurn]
+}
+
+pub type NoteRow: codec + send {
+    id: u64,
+    text: String
+}
+
+// One arm as its own Place records it.
+pub type Readout: codec + send {
+    grants: Bytes,
+    binding: Option[ProfileBinding],
+    status: String,
+    answer: String,
+    held: List[lash.PendingWait],
+    notes: List[NoteRow],
+    usage: lash.UsageTotals,
+    reads: u64,
+    rounds: u64,
+    tool_results: u64
+}
+
+// Bounds the transcript scan of one run.
+const READOUT_ENTRIES: u64 = 4096u64
+
+pub fn readout_entry(
+    mut tx: store.Tx,
+    h: Handles,
+    caller: store.Caller,
+    take ask: ReadoutAsk,
+) -> Result[Readout, lash.Refused] {
+    let usage = lash.local_usage(tx, h.harness, caller, ask.identity)?
+    let shown = lash.window(tx, h.harness, caller, Status) ?=> |_| Storage
+    let status = match shown.value {
+        Some(s) => clone(s),
+        None => return Error(NotAllowed),
+    }
+    let mut held: List[lash.PendingWait] = list.new()
+    let mut answer = string.new()
+    let mut rounds = 0u64
+    let mut tool_results = 0u64
+    let mut reads = 0u64
+    if let Some(turn) = view ask.turn {
+        let waiting = lash.pending_waits(tx, h.harness, caller, ()) ?=> |_| Storage
+        for w in waiting.value {
+            if w.run == turn.run {
+                list.push(mut held, clone(w))
+            }
+        }
+        reads = reads_spent(tx, h.tables, turn.run) ?=> |_| Storage
+        let mut at = turn.user_pos
+        while at < turn.user_pos + READOUT_ENTRIES {
+            let Some(e) = lash.entry_in(tx, h.harness, at) ?=> |_| Storage else {
+                break
+            }
+            match e {
+                Assistant(a) => {
+                    rounds += 1u64
+                    if string.byte_len(a.text) > 0u64 {
+                        answer = clone(a.text)
+                    }
+                },
+                ToolResult(_, _, _) => {
+                    tool_results += 1u64
+                },
+                User(_) => {
+                    if at > turn.user_pos {
+                        break
+                    }
+                },
+                _ => (),
+            }
+            at += 1u64
+        }
+    }
+    let mut notes: List[NoteRow] = list.new()
+    let next = stat(tx, h.tables, NEXT_ID) ?=> |_| Storage
+    for id in 0u64 .. next {
+        if let Some(line) = store.fetch(tx, h.tables.notes, id) ?=> |_| Storage {
+            list.push(mut notes, NoteRow(id: id, text: clone(line)))
+        }
+    }
+    let Some(s) = store.fetch(tx, h.harness.session, 0u64) ?=> |_| Storage else {
+        return Error(Conflict)
+    }
+    let scope: std.codec.Codec[(store.Caller, String, lash.Narrow)] = std.codec.of()
+    let mut raw: Bytes = list.new()
+    std.codec.encode(scope, mut raw, (clone(caller), clone(s.model), clone(s.tools_narrow)))
+        ?=> |_| TooLarge
+    Ok(Readout(
+        grants: lash.digest(raw),
+        binding: profile_binding(tx, h)?,
+        status: take status,
+        answer: take answer,
+        held: take held,
+        notes: take notes,
+        usage: take usage,
+        reads: reads,
+        rounds: rounds,
+        tool_results: tool_results,
+    ))
+}

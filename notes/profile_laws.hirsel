@@ -1,0 +1,523 @@
+// ---- profile laws ----
+// Expected values are derived by hand from the profile contract in profile.hirsel's header
+// and constants (READ_OPS 32, SEARCH_MAX 16, BATCH_OPS 8, SECTION_BYTES 2048), never from a
+// run of the code under test.
+
+fn law_db(parent: Dir, clock: Clock, random: Random, tasks: Tasks) -> (store.Db, Handles) waits {
+    let mut name = string.with_capacity(32u64)
+    let dir = result.unwrap(host.mkdtemp(parent, mut name))
+    let mut db = result.unwrap(store.open(tasks, dir, clock, random, runner.triggers.law_options()))
+    let h = result.unwrap(store.bind_declaration(mut db, Migrate, schema))
+    (take db, take h)
+}
+
+// Writes `lines` as notes 0.. and then deletes the ids in `gone`.
+fn fill(mut db: store.Db, h: Handles, lines: List[String], gone: List[u64]) waits {
+    let ran = store.run(
+        mut db,
+        None,
+        (store.copy_env(h), store.copy_env(lines), store.copy_env(gone)),
+        fn(mut tx, env) -> Result[(), store.Error] {
+            for i in 0u64 .. list.len(env.1) {
+                store.put(mut tx, env.0.tables.notes, i, clone(env.1[i]))?
+            }
+            store.put(mut tx, env.0.tables.stats, NEXT_ID, list.len(env.1))?
+            for id in env.2 {
+                let _ = store.delete(mut tx, env.0.tables.notes, id)?;
+            }
+            Ok(())
+        },
+    )
+    match take ran {
+        Ok(Committed(_)) => (),
+        _ => fail("fill: transaction failed"),
+    }
+}
+
+// One direct tool call (`note_read`, `note_search` or `note_list`) as its own transaction.
+fn direct(
+    mut db: store.Db,
+    h: Handles,
+    run: u64,
+    name: String,
+    args: String,
+) -> Result[String, lash.Fault] waits {
+    let ran = store.run(
+        mut db,
+        None,
+        (store.copy_env(h), store.copy_env(name), store.copy_env(args), store.copy_env(run)),
+        fn(mut tx, env) -> Result[String, lash.Fault] {
+            let raw = string.into_bytes(clone(env.2))
+            let op = if env.1 == "note_read" {
+                read_args(raw)?
+            } else if env.1 == "note_search" {
+                search_args(raw)?
+            } else {
+                list_args(raw)?
+            }
+            run_direct(mut tx, env.0.tables, env.3, op)
+        },
+    )
+    match take ran {
+        Ok(Committed(store.Done(value: take v, ..))) => Ok(take v),
+        Ok(Aborted(store.Undone(value: take why, ..))) => Error(take why),
+        _ => fail("direct: transaction failed"),
+    }
+}
+
+// One `notes_query` call as its own transaction.
+fn batch(mut db: store.Db, h: Handles, run: u64, args: String) -> Result[String, lash.Fault] waits {
+    let ran = store.run(
+        mut db,
+        None,
+        (store.copy_env(h), store.copy_env(args), store.copy_env(run)),
+        fn(mut tx, env) -> Result[String, lash.Fault] {
+            let ops = batch_ops(string.into_bytes(clone(env.1)))?
+            run_batch(mut tx, env.0.tables, env.2, ops)
+        },
+    )
+    match take ran {
+        Ok(Committed(store.Done(value: take v, ..))) => Ok(take v),
+        Ok(Aborted(store.Undone(value: take why, ..))) => Error(take why),
+        _ => fail("batch: transaction failed"),
+    }
+}
+
+fn spent(mut db: store.Db, h: Handles, run: u64) -> u64 waits {
+    let ran = store.run(
+        mut db,
+        None,
+        (store.copy_env(h), store.copy_env(run)),
+        fn(mut tx, env) -> Result[u64, store.Error] {
+            reads_spent(tx, env.0.tables, env.1)
+        },
+    )
+    match take ran {
+        Ok(Committed(store.Done(value: v, ..))) => v,
+        _ => fail("spent: transaction failed"),
+    }
+}
+
+fn over_budget(r: Result[String, lash.Fault]) -> bool {
+    match r {
+        Error(BadArgs(why)) => string.starts_with(why, "read budget exhausted"),
+        _ => false,
+    }
+}
+
+fn bad_args(r: Result[String, lash.Fault]) -> bool {
+    match r {
+        Error(BadArgs(_)) => true,
+        _ => false,
+    }
+}
+
+// 40 notes: even ids say "Apple pie recipe <id>", odd ids "pear <id>"; note 7 is deleted.
+fn orchard() -> List[String] {
+    let mut lines: List[String] = list.new()
+    for id in 0u64 .. 40u64 {
+        if id % 2u64 == 0u64 {
+            list.push(mut lines, "Apple pie recipe \(id)")
+        } else {
+            list.push(mut lines, "pear \(id)")
+        }
+    }
+    take lines
+}
+
+fn gone() -> List[u64] {
+    let mut ids: List[u64] = list.new()
+    list.push(mut ids, 7u64)
+    take ids
+}
+
+// Law P1: both profiles reach the same notes through the same read core. Each direct tool
+// and the matching batch op return the same text, derived by hand from the fixture: a read
+// shows one line, a search ignores ASCII case and stops at 16 matches with a marker, a list
+// skips deleted ids and names the next id when it stops early.
+pub fn law_profiles_read_alike(
+    parent: Dir,
+    clock: Clock,
+    random: Random,
+    tasks: Tasks,
+) -> Result[(), String] waits {
+    let (take db, take h) = law_db(parent, clock, random, tasks)
+    let mut db = take db
+    fill(mut db, h, orchard(), gone())
+
+    let read = "3. pear 3"
+    let missing = "note 7 does not exist"
+    let mut search = string.from("matches for \"APPLE\":")
+    for id in 0u64 .. 16u64 {
+        string.push(mut search, "\n\(id * 2u64). Apple pie recipe \(id * 2u64)")
+    }
+    string.push(mut search, "\n[more matches not shown; narrow the query]")
+    let listed =
+        "notes from 5:\n5. pear 5\n6. Apple pie recipe 6\n8. Apple pie recipe 8\n9. pear 9\n[next from 10]"
+    let tail =
+        "notes from 36:\n36. Apple pie recipe 36\n37. pear 37\n38. Apple pie recipe 38\n39. pear 39"
+
+    let d_read = direct(mut db, h, 1u64, "note_read", "{\"id\":3}") ?=> |_| "direct read"
+    let d_missing = direct(mut db, h, 1u64, "note_read", "{\"id\":7}") ?=> |_| "direct missing read"
+    let d_search = direct(mut db, h, 1u64, "note_search", "{\"query\":\"APPLE\"}")
+        ?=> |_| "direct search"
+    let d_list = direct(mut db, h, 1u64, "note_list", "{\"from\":5,\"count\":4}")
+        ?=> |_| "direct list"
+    let d_tail = direct(mut db, h, 1u64, "note_list", "{\"from\":36,\"count\":50}")
+        ?=> |_| "direct tail"
+    if d_read != read
+        || d_missing != missing
+        || d_search != search
+        || d_list != listed
+        || d_tail != tail {
+        return Error("a direct read differs from the hand-derived text")
+    }
+
+    let b = batch(
+        mut db,
+        h,
+        2u64,
+        "{\"ops\":[{\"read\":3},{\"read\":7},{\"search\":\"APPLE\"},{\"list\":[5,4]},{\"list\":[36,50]}]}",
+    )
+        ?=> |_| "batch"
+    let mut want = string.from("[op 0] ")
+    string.push(mut want, read)
+    string.push(mut want, "\n\n[op 1] ")
+    string.push(mut want, missing)
+    string.push(mut want, "\n\n[op 2] ")
+    string.push(mut want, search)
+    string.push(mut want, "\n\n[op 3] ")
+    string.push(mut want, listed)
+    string.push(mut want, "\n\n[op 4] ")
+    string.push(mut want, tail)
+    if b != want {
+        return Error("the batch differs from the same direct reads")
+    }
+    if spent(mut db, h, 1u64) != 5u64 || spent(mut db, h, 2u64) != 5u64 {
+        return Error("five reads were not charged five ops in each profile")
+    }
+    result.unwrap(store.close(take db))
+    Ok(())
+}
+
+// Law P2: one budget of 32 read ops per run, over every read tool. A batch is charged
+// whole or not at all, so it can neither pass the budget nor be cut short by it; a refused
+// or malformed batch spends nothing; another run's budget is untouched.
+pub fn law_read_budget(
+    parent: Dir,
+    clock: Clock,
+    random: Random,
+    tasks: Tasks,
+) -> Result[(), String] waits {
+    let (take db, take h) = law_db(parent, clock, random, tasks)
+    let mut db = take db
+    fill(mut db, h, orchard(), list.new())
+
+    for _ in 0u64 .. 29u64 {
+        let _ = direct(mut db, h, 9u64, "note_read", "{\"id\":0}") ?=> |_| "read within budget"
+    }
+    if !over_budget(batch(
+        mut db,
+        h,
+        9u64,
+        "{\"ops\":[{\"read\":1},{\"read\":2},{\"read\":3},{\"read\":4}]}",
+    )) {
+        return Error("a batch passed the budget")
+    }
+    let nine =
+        "{\"ops\":[{\"read\":1},{\"read\":1},{\"read\":1},{\"read\":1},{\"read\":1},{\"read\":1},{\"read\":1},{\"read\":1},{\"read\":1}]}"
+    if !bad_args(batch(mut db, h, 9u64, nine)) {
+        return Error("a batch of nine ops was accepted")
+    }
+    if !bad_args(batch(mut db, h, 9u64, "{\"ops\":[{\"read\":1,\"search\":\"pear\"}]}")) {
+        return Error("an op with two kinds was accepted")
+    }
+    if spent(mut db, h, 9u64) != 29u64 {
+        return Error("a refused batch spent ops")
+    }
+    let _ = batch(mut db, h, 9u64, "{\"ops\":[{\"read\":1},{\"read\":2},{\"read\":3}]}")
+        ?=> |_| "the last three ops"
+    if !over_budget(direct(mut db, h, 9u64, "note_search", "{\"query\":\"pear\"}")) {
+        return Error("a 33rd op ran")
+    }
+    let _ = direct(mut db, h, 10u64, "note_read", "{\"id\":0}") ?=> |_| "another run's budget"
+    if spent(mut db, h, 9u64) != 32u64 || spent(mut db, h, 10u64) != 1u64 {
+        return Error("budget accounting")
+    }
+    result.unwrap(store.close(take db))
+    Ok(())
+}
+
+fn bind(mut db: store.Db, h: Handles, id: String, fork: bool) -> Result[(), lash.Refused] waits {
+    let ran = store.run(
+        mut db,
+        None,
+        (store.copy_env(h), store.copy_env(id), store.copy_env(fork)),
+        fn(mut tx, env) -> Result[(), lash.Refused] {
+            bind_profile(mut tx, env.0, clone(env.1), env.2)
+        },
+    )
+    match take ran {
+        Ok(Committed(_)) => Ok(()),
+        Ok(Aborted(store.Undone(value: take why, ..))) => Error(take why),
+        _ => fail("bind: transaction failed"),
+    }
+}
+
+fn admit(mut db: store.Db, h: Handles) -> Result[(), lash.Refused] waits {
+    let ran = store.run(
+        mut db,
+        None,
+        store.copy_env(h),
+        fn(mut tx, env) -> Result[(), lash.Refused] {
+            lash.open_session(mut tx, env.harness, "scripted", All)?
+            let _ = admitted_agent(mut tx, env)?;
+            Ok(())
+        },
+    )
+    match take ran {
+        Ok(Committed(_)) => Ok(()),
+        Ok(Aborted(store.Undone(value: take why, ..))) => Error(take why),
+        _ => fail("admit: transaction failed"),
+    }
+}
+
+fn held(mut db: store.Db, h: Handles) -> Option[ProfileBinding] waits {
+    let ran = store.run(
+        mut db,
+        None,
+        store.copy_env(h),
+        fn(mut tx, env) -> Result[Option[ProfileBinding], lash.Refused] {
+            profile_binding(tx, env)
+        },
+    )
+    match take ran {
+        Ok(Committed(store.Done(value: take v, ..))) => take v,
+        _ => fail("held: transaction failed"),
+    }
+}
+
+fn conflict(r: Result[(), lash.Refused]) -> bool {
+    match r {
+        Error(Conflict) => true,
+        _ => false,
+    }
+}
+
+fn malformed(r: Result[(), lash.Refused]) -> bool {
+    match r {
+        Error(Malformed(_)) => true,
+        _ => false,
+    }
+}
+
+// Law P3: a session's profile is bound once. A retry of the same binding is accepted and
+// any other profile is refused, except that a fork child may replace a binding it
+// inherited while that binding has admitted nothing; after its first admission it never
+// changes. An unknown profile id and a binding whose digest is not its profile's contract
+// are refused, so a session is never run under a contract it was not bound to.
+pub fn law_binding_is_fixed(
+    parent: Dir,
+    clock: Clock,
+    random: Random,
+    tasks: Tasks,
+) -> Result[(), String] waits {
+    let (take db, take h) = law_db(parent, clock, random, tasks)
+    let mut db = take db
+    if !malformed(bind(mut db, h, "notes.unknown@1", false)) {
+        return Error("an unknown profile was bound")
+    }
+    bind(mut db, h, BATCH, false) ?=> |_| "first binding"
+    bind(mut db, h, BATCH, false) ?=> |_| "binding retry"
+    if !conflict(bind(mut db, h, DIRECT, false)) {
+        return Error("an unforked session was rebound")
+    }
+    bind(mut db, h, DIRECT, true) ?=> |_| "an unused inherited binding was not replaced"
+    let Some(b) = held(mut db, h) else {
+        return Error("no binding")
+    }
+    if b.profile != DIRECT || b.inherited != Some(BATCH) || b.used {
+        return Error("the fork's binding does not record what it replaced")
+    }
+    admit(mut db, h) ?=> |_| "admission"
+    let Some(sealed) = held(mut db, h) else {
+        return Error("admission lost the binding")
+    }
+    if !sealed.used || sealed.profile != DIRECT {
+        return Error("admission did not seal the binding")
+    }
+    if !conflict(bind(mut db, h, BATCH, true)) {
+        return Error("a used binding was replaced")
+    }
+
+    let tampered = ProfileBinding(
+        profile: BATCH,
+        digest: profile_digest(Direct),
+        code: profile_code(),
+        used: true,
+        inherited: None,
+    )
+    let ran = store.run(
+        mut db,
+        None,
+        (store.copy_env(h), store.copy_env(tampered)),
+        fn(mut tx, env) -> Result[(), lash.Refused] {
+            store.put(mut tx, env.0.profile, 0u64, clone(env.1)) ?=> |_| Storage
+            let _ = bound_profile(tx, env.0)?;
+            Ok(())
+        },
+    )
+    match take ran {
+        Ok(Aborted(store.Undone(value: Malformed(_), ..))) => (),
+        _ => return Error("a binding whose digest is another profile's was accepted"),
+    }
+    result.unwrap(store.close(take db))
+    Ok(())
+}
+
+fn tool_names(a: lash.Agent[Grants, Tables], reads: List[String]) -> List[String] {
+    let mut names: List[String] = list.new()
+    for t in a.tools {
+        if !list.contains(reads, t.name) {
+            list.push(mut names, clone(t.name))
+        }
+    }
+    take names
+}
+
+// Law P4: the profiles change how notes are read, never what the agent may do. Outside the
+// read tools both agents hold the same tools in the same order, the same gates (so a
+// delete is held for approval in either), reactions and sections.
+pub fn law_same_authority(
+    parent: Dir,
+    clock: Clock,
+    random: Random,
+    tasks: Tasks,
+) -> Result[(), String] waits {
+    let (take db, take h) = law_db(parent, clock, random, tasks)
+    let d = notes_agent(h.tables, Direct)
+    let b = notes_agent(h.tables, Batch)
+    let mut reads: List[String] = list.new()
+    list.push(mut reads, "note_read")
+    list.push(mut reads, "note_search")
+    list.push(mut reads, "note_list")
+    list.push(mut reads, "notes_query")
+    let dn = tool_names(d, reads)
+    let bn = tool_names(b, reads)
+    if dn != bn || !list.contains(dn, "note_delete") || !list.contains(dn, "note_add") {
+        return Error("the profiles offer different non-read tools")
+    }
+    if list.len(d.tools) != list.len(dn) + 3u64 || list.len(b.tools) != list.len(bn) + 1u64 {
+        return Error("a profile offers read tools of the other")
+    }
+    if list.len(d.gates) != list.len(b.gates)
+        || list.len(d.reactions) != list.len(b.reactions)
+        || list.len(d.sections) != list.len(b.sections) {
+        return Error("the profiles differ in gates, reactions or sections")
+    }
+    for i in 0u64 .. list.len(d.gates) {
+        if d.gates[i].name != b.gates[i].name {
+            return Error("the profiles differ in gates")
+        }
+    }
+    if profile_digest(Direct) == profile_digest(Batch) {
+        return Error("two contracts share a digest")
+    }
+    result.unwrap(store.close(take db))
+    Ok(())
+}
+
+// Law P5: the notes section stays bounded however many notes there are. 120 notes of 95
+// bytes: "Notes:" is 6 bytes, ids 0-9 add 98-byte lines and ids 10-99 99-byte lines, so 20
+// lines fit in 2048 bytes (6 + 980 + 990 = 1976; one more is 2075), and the rest are named.
+pub fn law_section_bounded(
+    parent: Dir,
+    clock: Clock,
+    random: Random,
+    tasks: Tasks,
+) -> Result[(), String] waits {
+    let (take db, take h) = law_db(parent, clock, random, tasks)
+    let mut db = take db
+    let mut body = string.new()
+    for _ in 0u64 .. 95u64 {
+        string.push(mut body, "x")
+    }
+    let mut lines: List[String] = list.new()
+    for _ in 0u64 .. 120u64 {
+        list.push(mut lines, clone(body))
+    }
+    fill(mut db, h, lines, list.new())
+    let mut want = string.from("Notes:")
+    for id in 0u64 .. 20u64 {
+        string.push(mut want, "\n\(id). ")
+        string.push(mut want, body)
+    }
+    string.push(mut want, "\n[100 more notes not shown; 120 notes in all; use the note read tools]")
+    let ran = store.run(
+        mut db,
+        None,
+        store.copy_env(h),
+        fn(mut tx, env) -> Result[Option[String], store.Error] {
+            notes_section(tx, env.harness, env.tables)
+        },
+    )
+    let shown = match take ran {
+        Ok(Committed(store.Done(value: take v, ..))) => take v,
+        _ => fail("section: transaction failed"),
+    }
+    if shown != Some(want) {
+        return Error("the section is not the first 20 lines and the overflow marker")
+    }
+    result.unwrap(store.close(take db))
+    Ok(())
+}
+
+@test
+fn test_profiles_read_alike(
+    parent: Dir,
+    clock: Clock,
+    random: Random,
+    tasks: Tasks,
+) -> Result[(), String] waits {
+    law_profiles_read_alike(parent, clock, random, tasks)
+}
+
+@test
+fn test_read_budget(
+    parent: Dir,
+    clock: Clock,
+    random: Random,
+    tasks: Tasks,
+) -> Result[(), String] waits {
+    law_read_budget(parent, clock, random, tasks)
+}
+
+@test
+fn test_binding_is_fixed(
+    parent: Dir,
+    clock: Clock,
+    random: Random,
+    tasks: Tasks,
+) -> Result[(), String] waits {
+    law_binding_is_fixed(parent, clock, random, tasks)
+}
+
+@test
+fn test_same_authority(
+    parent: Dir,
+    clock: Clock,
+    random: Random,
+    tasks: Tasks,
+) -> Result[(), String] waits {
+    law_same_authority(parent, clock, random, tasks)
+}
+
+@test
+fn test_section_bounded(
+    parent: Dir,
+    clock: Clock,
+    random: Random,
+    tasks: Tasks,
+) -> Result[(), String] waits {
+    law_section_bounded(parent, clock, random, tasks)
+}

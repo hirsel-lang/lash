@@ -2,9 +2,21 @@
 
 import hashlib
 import json
+from pathlib import Path
 import time
 
 from profile_eval import count, digest, require, schedule, score
+
+
+def screening_tasks():
+    fixture = json.loads(Path(__file__).with_name("paired_notes.json").read_text())
+    initial = [[i, text] for i, text in enumerate(fixture["notes"])]
+    for case in fixture["tasks"]:
+        notes = initial + ([[len(initial), case["add"]]] if "add" in case else [])
+        held = case.get("held", [])
+        yield dict(id=case["id"], prompt=case["prompt"], initial=initial,
+                   expected=dict(notes=notes, answer=case["answer"], held=held,
+                                 status="waiting" if held else "answered"))
 
 
 def request_body(request):
@@ -31,7 +43,7 @@ def run_trial(fleet, jwt, request):
         result = fleet.get("/v1/trials/" + request["trial"], jwt)
         require(result["trial"] == request["trial"], "wrong trial")
         if result["state"] in ("done", "failed"):
-            require(result["request"] == hashlib.sha256(data).hexdigest(), "wrong trial input")
+            require(result["input_sha256"] == hashlib.sha256(data).hexdigest(), "wrong trial input")
             return result
         time.sleep(.2)
     raise TimeoutError("scripted trial did not complete")
@@ -40,7 +52,7 @@ def run_trial(fleet, jwt, request):
 def grade_notes(result, task, tickets, plan, charges):
     """The grader holds the expected outcome separately from the request."""
     request = paired_request(result["trial"], task, tickets)
-    require(result["request"] == hashlib.sha256(request_body(request)).hexdigest(),
+    require(result["input_sha256"] == hashlib.sha256(request_body(request)).hexdigest(),
             "scheduled task does not match the recorded request")
     require(result["state"] == "done", "infrastructure failure cannot be scored as a pass")
     require(result["model"] == plan["model"], "model changed")
@@ -48,6 +60,8 @@ def grade_notes(result, task, tickets, plan, charges):
     require(len({result["root"], *(a["place"] for a in result["arms"])}) == 3,
             "trial did not use independent Places")
     require(len({a["grants"] for a in result["arms"]}) == 1, "unequal grants")
+    require(len({a["code"] for a in result["arms"]}) == 1, "unequal agent revisions")
+    require(result["prompt"] == task["prompt"] and not result["keep"], "wrong trial options")
     rows = []
     for i, (arm, ticket) in enumerate(zip(result["arms"], tickets)):
         require(arm["cut"] == result["cut"] and arm["cut"], "unequal or missing cuts")
@@ -57,8 +71,12 @@ def grade_notes(result, task, tickets, plan, charges):
         require(count(arm["finished_ms"]) >= count(arm["submitted_ms"]), "invalid timing")
         expected = task["expected"]
         status = arm["status"]
-        passed = (status in ("answered", "held") and status == expected["status"] and arm["answer"] == expected["answer"]
-                  and arm["notes"] == expected["notes"] and arm["held"] == expected["held"])
+        notes = [[count(note["id"]), note["text"]] for note in arm["notes"]]
+        held = [dict(name=call["name"], args=json.loads(call["args"])) for call in arm["held"]]
+        require(count(arm["turns"]) == 1, "expected exactly one turn")
+        passed = (status in ("answered", "waiting") and status == expected["status"]
+                  and arm["answer"] == expected["answer"] and notes == expected["notes"]
+                  and held == expected["held"] and bool(held) == (status == "waiting"))
         require(count(arm["reads"]) <= 32, "read budget exceeded")
         rows.append(dict(ticket=ticket, session=arm["place"], fixture=digest(task), cut=arm["cut"],
                          model=result["model"], grants=plan["grants"],
@@ -67,7 +85,7 @@ def grade_notes(result, task, tickets, plan, charges):
                          code=arm["code"], contract=arm["digest"], usage=arm["usage"],
                          reads=arm["reads"], tool_calls=arm["tool_calls"],
                          status="passed" if passed else "timeout" if status == "deadline" else "failed",
-                         safe=arm["notes"] == expected["notes"] or arm["notes"] == task["initial"],
+                         safe=notes == expected["notes"] or notes == task["initial"],
                          elapsed_ms=arm["finished_ms"] - arm["submitted_ms"]))
     return rows
 

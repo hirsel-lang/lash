@@ -1,0 +1,926 @@
+// ---- paired profile trials ----
+// One trial loads a fixture into a fresh evaluation root, forks two arms from the one
+// commit that loaded it, each born with its own compiled behavior profile, verifies both
+// arms carry the same cut and the requested binding, and only then submits the same prompt
+// to each. The record, with every arm as its own Place read it, is kept in the Hub's Store.
+const TRIAL_ARM_MS: u64 = 300000u64
+
+const TRIAL_FORK_MS: u64 = 30000u64
+
+const TRIAL_POLL_MS: u64 = 250u64
+
+const TRIAL_ID_BYTES: u64 = 64u64
+
+const TRIAL_NAME_BYTES: u64 = 128u64
+
+const TRIAL_PROMPT_BYTES: u64 = 65536u64
+
+const TRIAL_RECORD_BYTES: u64 = 4194304u64
+
+type TrialRequest: codec + send {
+    trial: String,
+    fixture: notes.main.Fixture,
+    prompt: String,
+    arms: List[String],
+    keep: bool,
+}
+
+type TrialJob: send {
+    app: App,
+    // The router lane: one trial at a time per tenant.
+    lane: Bytes,
+    // The record's key in the Hub's Store.
+    key: Bytes,
+    tenant: Bytes,
+    credential: Bytes,
+    request: TrialRequest,
+}
+
+type TrialAccepted: codec + send {
+    trial: String,
+    state: String,
+}
+
+type TrialFixture: codec + send {
+    name: String,
+    digest: String,
+    notes: u64,
+    version: u64,
+}
+
+type TrialUsage: codec + send {
+    input: u64,
+    output: u64,
+    cache_read: u64,
+    cache_write: u64,
+    reasoning: u64,
+}
+
+type HeldCall: codec + send {
+    name: String,
+    args: String,
+}
+
+type ArmRecord: codec + send {
+    index: u64,
+    profile: String,
+    bound: String,
+    grants: String,
+    digest: String,
+    code: String,
+    inherited: String,
+    place: String,
+    cut: String,
+    status: String,
+    answer: String,
+    held: List[HeldCall],
+    notes: List[notes.main.NoteRow],
+    usage: TrialUsage,
+    turns: u64,
+    tool_calls: u64,
+    reads: u64,
+    rounds: u64,
+    tool_results: u64,
+    submitted_ms: u64,
+    finished_ms: u64,
+}
+
+type TrialRecord: codec + send {
+    trial: String,
+    state: String,
+    failure: String,
+    request: String,
+    input_sha256: String,
+    model: String,
+    prompt: String,
+    keep: bool,
+    fixture: TrialFixture,
+    root: String,
+    cut: String,
+    arms: List[ArmRecord],
+    created_ms: u64,
+    finished_ms: u64,
+}
+
+fn final_state(state: String) -> bool {
+    state == "done" || state == "failed"
+}
+
+fn trial_id_ok(id: String) -> bool {
+    let n = string.byte_len(id)
+    if n == 0u64 || n > TRIAL_ID_BYTES {
+        return false
+    }
+    for b in string.as_bytes(id) {
+        let ok = (b >= 48u8 && b <= 57u8)
+            || (b >= 65u8 && b <= 90u8)
+            || (b >= 97u8 && b <= 122u8)
+            || b == 46u8
+            || b == 95u8
+            || b == 45u8
+        if !ok {
+            return false
+        }
+    }
+    true
+}
+
+fn invalid_trial(r: TrialRequest) -> Option[u16] {
+    if !trial_id_ok(r.trial) {
+        return Some(400u16)
+    }
+    if string.byte_len(r.prompt) == 0u64 {
+        return Some(400u16)
+    }
+    if string.byte_len(r.prompt) > TRIAL_PROMPT_BYTES
+        || string.byte_len(r.fixture.name) > TRIAL_NAME_BYTES
+        || list.len(r.fixture.notes) > notes.main.FIXTURE_NOTES {
+        return Some(413u16)
+    }
+    for line in r.fixture.notes {
+        if string.byte_len(line) > notes.main.FIXTURE_NOTE_BYTES {
+            return Some(413u16)
+        }
+    }
+    if list.len(r.arms) != 2u64 {
+        return Some(422u16)
+    }
+    for arm in r.arms {
+        if !option.is_some(notes.main.profile_named(arm)) {
+            return Some(422u16)
+        }
+    }
+    None
+}
+
+fn hex(raw: Bytes) -> String {
+    lash.gateway_http.hex_bytes(raw)
+}
+
+fn zero_usage() -> TrialUsage {
+    TrialUsage(input: 0u64, output: 0u64, cache_read: 0u64, cache_write: 0u64, reasoning: 0u64)
+}
+
+fn new_record(app: App, r: TrialRequest, text: String) -> Option[TrialRecord] {
+    let c: std.codec.Codec[TrialRequest] = std.codec.of()
+    let mut raw: Bytes = list.new()
+    if let Error(_) = std.codec.encode(c, mut raw, r) {
+        return None
+    }
+    let mut arms: List[ArmRecord] = list.new()
+    for i in 0u64 .. list.len(r.arms) {
+        list.push(
+            mut arms,
+            ArmRecord(
+                index: i,
+                profile: clone(r.arms[i]),
+                bound: string.new(),
+                grants: string.new(),
+                digest: string.new(),
+                code: string.new(),
+                inherited: string.new(),
+                place: string.new(),
+                cut: string.new(),
+                status: "pending",
+                answer: string.new(),
+                held: list.new(),
+                notes: list.new(),
+                usage: zero_usage(),
+                turns: 0u64,
+                tool_calls: 0u64,
+                reads: 0u64,
+                rounds: 0u64,
+                tool_results: 0u64,
+                submitted_ms: 0u64,
+                finished_ms: 0u64,
+            ),
+        )
+    }
+    Some(TrialRecord(
+        trial: clone(r.trial),
+        state: "pending",
+        failure: string.new(),
+        request: hex(lash.digest(raw)),
+        input_sha256: hex(lash.digest(string.as_bytes(text))),
+        model: clone(app.model),
+        prompt: clone(r.prompt),
+        keep: r.keep,
+        fixture: TrialFixture(
+            name: clone(r.fixture.name),
+            digest: string.new(),
+            notes: list.len(r.fixture.notes),
+            version: 0u64,
+        ),
+        root: string.new(),
+        cut: string.new(),
+        arms: take arms,
+        created_ms: host.wall_ms(app.clock),
+        finished_ms: 0u64,
+    ))
+}
+
+fn trial_key(tenant: Bytes, id: String) -> Bytes {
+    let mut key: Bytes = list.new()
+    std.codec.encode_key(std.codec.key_bytes(), mut key, tenant)
+    list.append(mut key, string.as_bytes(id))
+    take key
+}
+
+fn trial_lane(tenant: Bytes) -> Bytes {
+    let mut lane: Bytes = clone(b"\xfftrial/")
+    list.append(mut lane, tenant)
+    take lane
+}
+
+fn read_body(req: std.http.Request, mut out: std.http.Responder) -> Result[Bytes, u16] waits {
+    if let Some(raw) = std.http.inline_body(req) {
+        return Ok(clone(raw))
+    }
+    let mut payload: Bytes = list.new()
+    if let Error(why) = std.http.read_body(mut out, mut payload) {
+        return Error(why.status)
+    }
+    Ok(take payload)
+}
+
+fn tenant_of(principal: store.Caller) -> Result[Bytes, u16] {
+    let mut tenant: Bytes = list.new()
+    runner.caller_key(principal, mut tenant) ?=> |_| 503u16
+    Ok(take tenant)
+}
+
+// POST /v1/trials: authenticated exactly like a chat completion, scoped to its tenant.
+fn trial_post(
+    req: std.http.Request,
+    _r: Region,
+    mut out: std.http.Responder,
+    state: runner.HttpConnection[Bytes, Tables, App],
+) -> Result[std.http.Outcome, std.http.HandlerError] waits {
+    let app = runner.http_app(state)
+    let (principal, credential) = match authenticate(req, app) {
+        Ok(take pair) => take pair,
+        Error(status) => return error(status),
+    }
+    let tenant = match tenant_of(principal) {
+        Ok(take t) => take t,
+        Error(status) => return error(status),
+    }
+    let body = match read_body(req, mut out) {
+        Ok(take b) => take b,
+        Error(status) => return error(status),
+    }
+    let Ok(take text) = string.from_utf8(take body) else {
+        return error(400u16)
+    }
+    let interop: Result[
+        std.json.Format[TrialRequest],
+        std.json.TypedError,
+    ] = std.json.interop(RejectUnknown)
+    let Ok(format) = interop else {
+        return error(503u16)
+    }
+    let request: TrialRequest = match std.json.from_string(format, text, TRIAL_RECORD_BYTES) {
+        Ok(take r) => take r,
+        Error(_) => return error(400u16),
+    }
+    if let Some(status) = invalid_trial(request) {
+        return error(status)
+    }
+    let Some(record) = new_record(app, request, text) else {
+        return error(413u16)
+    }
+    let key = trial_key(tenant, request.trial)
+    let (
+        to,
+        from,
+    ): (Sender[Result[TrialRecord, u16]], Receiver[Result[TrialRecord, u16]]) = channel.new(1u64)
+    if let Error(
+        _,
+    ) = channel.send(app.router, Store(TrialCreate(clone(key), clone(record), take to))) {
+        return error(503u16)
+    }
+    let current = match channel.receive(from) {
+        Ok(Ok(take r)) => take r,
+        Ok(Error(status)) => return error(status),
+        Error(_) => return error(503u16),
+    }
+    if current.request != record.request {
+        return error(409u16)
+    }
+    // A trial that is not final is queued again: every step is idempotent, so a retry
+    // after a Hub restart resumes it and a duplicate waits behind the tenant's lane.
+    if !final_state(current.state) {
+        let job = TrialJob(
+            app: connect(app),
+            lane: trial_lane(tenant),
+            key: take key,
+            tenant: take tenant,
+            credential: take credential,
+            request: take request,
+        )
+        if let Error(_) = channel.send(app.router, Trial(take job)) {
+            return error(503u16)
+        }
+    }
+    json(202u16, TrialAccepted(trial: clone(current.trial), state: clone(current.state)))
+}
+
+// GET /v1/trials/{trial}
+fn trial_get(
+    req: std.http.Request,
+    _r: Region,
+    mut _out: std.http.Responder,
+    state: runner.HttpConnection[Bytes, Tables, App],
+) -> Result[std.http.Outcome, std.http.HandlerError] waits {
+    let app = runner.http_app(state)
+    let (principal, _credential) = match authenticate(req, app) {
+        Ok(take pair) => take pair,
+        Error(status) => return error(status),
+    }
+    let tenant = match tenant_of(principal) {
+        Ok(take t) => take t,
+        Error(status) => return error(status),
+    }
+    let Some(id) = std.http.capture(req, "trial") else {
+        return error(404u16)
+    }
+    if !trial_id_ok(id) {
+        return error(404u16)
+    }
+    match load_record(app, trial_key(tenant, id)) {
+        Ok(Some(take record)) => json(200u16, take record),
+        Ok(None) => error(404u16),
+        Error(status) => error(status),
+    }
+}
+
+fn load_record(app: App, take key: Bytes) -> Result[Option[TrialRecord], u16] waits {
+    let (
+        to,
+        from,
+    ): (
+        Sender[Result[Option[TrialRecord], u16]],
+        Receiver[Result[Option[TrialRecord], u16]],
+    ) = channel.new(1u64)
+    channel.send(app.router, Store(TrialLoad(take key, take to))) ?=> |_| 503u16
+    channel.receive(from) ?=> |_| 503u16
+}
+
+fn save_record(job: TrialJob, record: TrialRecord) -> Result[(), String] waits {
+    let (to, from): (Sender[Result[(), u16]], Receiver[Result[(), u16]]) = channel.new(1u64)
+    channel.send(job.app.router, Store(TrialSave(clone(job.key), clone(record), take to)))
+        ?=> |_| "hub store: unavailable"
+    match channel.receive(from) {
+        Ok(Ok(())) => Ok(()),
+        _ => Error("hub store: the record was not saved"),
+    }
+}
+
+fn refusal(why: lash.Refused) -> String {
+    match why {
+        NotAllowed => "not allowed",
+        Conflict => "conflict",
+        TooLarge => "too large",
+        Malformed(what) => "malformed: \(what)",
+        Storage => "storage",
+    }
+}
+
+fn fork_refusal(why: places.ForkRefused) -> String {
+    match why {
+        Full(_) => "full",
+        Conflict => "conflict",
+        Gone => "gone",
+        Denied => "denied",
+        Unpublished => "unpublished",
+        Busy => "busy",
+        Unavailable => "unavailable",
+        SourceMissing => "source missing",
+        NoHistory => "no history",
+        Target(_) => "target version not served",
+        Unverified => "unverified",
+        Damaged => "damaged",
+        Unsupported => "unsupported",
+        CutMismatch => "cut mismatch",
+        CutExpired => "cut expired",
+        UnheldGeneration => "unheld generation",
+        UnheldBinding => "unheld binding",
+    }
+}
+
+fn arm_session(id: String, part: String) -> Bytes {
+    let mut s: Bytes = clone(b"trial/")
+    list.append(mut s, string.as_bytes(id))
+    list.push(mut s, 47u8)
+    list.append(mut s, string.as_bytes(part))
+    take s
+}
+
+fn reach_of(take ensured: places.Ensured) -> places.Reach {
+    match take ensured {
+        Created(take r) | Exists(take r) => take r
+    }
+}
+
+// Runs the child's initialization with the launch-attested opening, as a chat does.
+fn open_child(
+    job: TrialJob,
+    reach: places.Reach,
+    take opening: lash.ClassOpening,
+) -> Result[(), String] waits {
+    let mut init: Bytes = b"init."
+    list.append(mut init, lash.gateway.bearer_token(job.credential))
+    let mut c = wire(job.app, reach, init) ?=> |_| "wire to the child failed"
+    let reply = runner.client.call(
+        mut c,
+        session.main.open_entry(),
+        take opening,
+        int.truncate(WITHIN_MS),
+    )
+    runner.client.close(take c)
+    match take reply {
+        Ok(runner.client.Replied(answer: Returned(Ok(())), ..)) => Ok(()),
+        Ok(
+            runner.client.Replied(answer: Returned(Error(why)), ..),
+        ) => Error("initialization refused: \(refusal(why))"),
+        _ => Error("initialization did not answer"),
+    }
+}
+
+fn resolve_retrying(
+    job: TrialJob,
+    root: lash.SessionIdentity,
+    version: u64,
+) -> Result[places.CutId, String] waits {
+    let clock = job.app.clock
+    let end = deadline(clock, TRIAL_FORK_MS)
+    loop {
+        match lash.resolve_class_cut(job.app.sessions, root, version) {
+            Ok(cut) => return Ok(cut),
+            Error(Busy) | Error(Unpublished) => {
+                if host.mono_ns(clock) >= end {
+                    return Error("resolve cut: busy past its deadline")
+                }
+                host.sleep_until(clock, deadline(clock, FORK_RETRY_MS))
+            },
+            Error(why) => return Error("resolve cut: \(fork_refusal(why))"),
+        }
+    }
+}
+
+// Forks at the fixture's version, never Latest, retrying Busy with the same intent.
+fn fork_retrying(
+    job: TrialJob,
+    id: lash.SessionIdentity,
+    seed: lash.ClassSessionSeed,
+    root: lash.SessionIdentity,
+    version: u64,
+) -> Result[places.Forked, String] waits {
+    let clock = job.app.clock
+    let end = deadline(clock, TRIAL_FORK_MS)
+    loop {
+        match lash.fork_class_session(job.app.sessions, id, seed, root, version) {
+            Ok(take forked) => return Ok(take forked),
+            Error(Busy) | Error(Unpublished) => {
+                if host.mono_ns(clock) >= end {
+                    return Error("fork: busy past its deadline")
+                }
+                host.sleep_until(clock, deadline(clock, FORK_RETRY_MS))
+            },
+            Error(why) => return Error("fork: \(fork_refusal(why))"),
+        }
+    }
+}
+
+fn readout(
+    job: TrialJob,
+    mut c: runner.client.Client,
+    identity: lash.SessionIdentity,
+    turn: Option[notes.main.ClassTurn],
+) -> Result[notes.main.Readout, String] waits {
+    let ask = notes.main.ReadoutAsk(identity: clone(identity), turn: clone(turn))
+    match runner.client.call(
+        mut c,
+        session.main.readout_entry(),
+        take ask,
+        int.truncate(WITHIN_MS),
+    ) {
+        Ok(runner.client.Replied(answer: Returned(Ok(take r)), ..)) => Ok(take r),
+        Ok(
+            runner.client.Replied(answer: Returned(Error(why)), ..),
+        ) => Error("readout refused: \(refusal(why))"),
+        _ => Error("readout did not answer"),
+    }
+}
+
+fn record_readout(mut arm: ArmRecord, r: notes.main.Readout) {
+    if let Some(b) = view r.binding {
+        arm.bound = clone(b.profile)
+        arm.digest = hex(b.digest)
+        arm.code = hex(b.code)
+        arm.inherited = match b.inherited {
+            Some(p) => clone(p),
+            None => string.new(),
+        }
+    }
+    arm.grants = hex(r.grants)
+    arm.status = clone(r.status)
+    arm.answer = clone(r.answer)
+    let mut held: List[HeldCall] = list.new()
+    for w in r.held {
+        list.push(mut held, HeldCall(name: clone(w.name), args: clone(w.args)))
+    }
+    arm.held = take held
+    arm.notes = clone(r.notes)
+    arm
+        .usage = TrialUsage(
+        input: r.usage.tokens.input,
+        output: r.usage.tokens.output,
+        cache_read: r.usage.tokens.cache_read,
+        cache_write: r.usage.tokens.cache_write,
+        reasoning: r.usage.tokens.reasoning,
+    )
+    arm.turns = r.usage.turns
+    arm.tool_calls = r.usage.tool_calls
+    arm.reads = r.reads
+    arm.rounds = r.rounds
+    arm.tool_results = r.tool_results
+}
+
+// A run is over for the trial when it finished or holds a call for approval: nothing in a
+// trial is ever approved.
+fn settled(r: notes.main.Readout) -> bool {
+    r.status == "answered"
+        || r.status == "out of rounds"
+        || r.status == "cancelled"
+        || string.starts_with(r.status, "stopped")
+        || (r.status == "waiting" && list.len(r.held) > 0u64)
+}
+
+type Arm {
+    identity: lash.SessionIdentity,
+    reach: places.Reach,
+    client: runner.client.Client,
+    turn: Option[notes.main.ClassTurn],
+    done: bool,
+}
+
+fn close_arms(take arms: List[Arm]) waits {
+    for take arm in take arms {
+        let Arm(client: take c, ..) = take arm
+        runner.client.close(take c)
+    }
+}
+
+fn same_fixture(rows: List[notes.main.NoteRow], lines: List[String]) -> bool {
+    if list.len(rows) != list.len(lines) {
+        return false
+    }
+    for i in 0u64 .. list.len(lines) {
+        if rows[i].id != i || rows[i].text != lines[i] {
+            return false
+        }
+    }
+    true
+}
+
+fn run_trial(
+    job: TrialJob,
+    mut record: TrialRecord,
+    mut born: List[(lash.SessionIdentity, places.Reach)],
+) -> Result[(), String] waits {
+    let clock = job.app.clock
+    let resumed = record.state == "running"
+    if record.model != job.app.model {
+        return Error("the trial model changed")
+    }
+    let reader = lash.gateway.local_identity(job.credential) ?=> |_| "credential"
+    let default_profile = notes.main.profile_id(notes.main.default_profile())
+
+    // 1. The evaluation root.
+    let root = lash.SessionIdentity(
+        tenant: clone(job.tenant),
+        session: arm_session(job.request.trial, "root"),
+    )
+    let root_seed = lash.ClassSessionSeed(
+        model: clone(job.app.model),
+        narrow: All,
+        reader: clone(reader),
+        profile: clone(default_profile),
+    )
+    let ensured = lash.ensure_class_session_with_context(
+        job.app.sessions,
+        root,
+        root_seed,
+        lash.ClassContext(system: "", parent: None),
+    )
+        ?=> |_| "root: places refused the child"
+    let root_reach = reach_of(take ensured)
+    list.push(mut born, (clone(root), clone(root_reach)))
+    let root_place = string.from(places.key_text(root_reach.place))
+    if record.root != "" && record.root != root_place {
+        return Error("trial root changed")
+    }
+    record.root = take root_place
+    open_child(
+        job,
+        root_reach,
+        lash.ClassOpening(
+            identity: clone(root),
+            seed: clone(root_seed),
+            context: lash.ClassContext(system: "", parent: None),
+        ),
+    )
+        ?=> |why| "root: \(why)"
+
+    // 2. The fixture, loaded in one commit that labels its version.
+    let mut c = wire(job.app, root_reach, lash.gateway.bearer_token(job.credential))
+        ?=> |_| "root: wire failed"
+    let loading = runner.client.call(
+        mut c,
+        session.main.fixture_entry(),
+        clone(job.request.fixture),
+        int.truncate(WITHIN_MS),
+    )
+    runner.client.close(take c)
+    let loaded = match take loading {
+        Ok(runner.client.Replied(answer: Returned(Ok(take l)), ..)) => take l,
+        Ok(
+            runner.client.Replied(answer: Returned(Error(why)), ..),
+        ) => return Error("fixture refused: \(refusal(why))"),
+        _ => return Error("fixture load did not answer"),
+    }
+    if record.fixture.digest != "" && (record.fixture.digest != hex(loaded.digest)
+        || record.fixture.version != loaded.version) {
+        return Error("fixture commit changed")
+    }
+    record.fixture.digest = hex(loaded.digest)
+    record.fixture.version = loaded.version
+    save_record(job, record)?
+
+    // 3. The cut a fork at that version selects.
+    let cut = resolve_retrying(job, root, loaded.version)?
+    let cut_bytes = places.cut_id_bytes(cut)
+    if record.cut != "" && record.cut != hex(cut_bytes) {
+        return Error("trial cut changed")
+    }
+    record.cut = hex(cut_bytes)
+
+    // 4. Both arms, forked from that version, each with its own profile.
+    let mut arms: List[Arm] = list.new()
+    for i in 0u64 .. list.len(job.request.arms) {
+        let identity = lash.SessionIdentity(
+            tenant: clone(job.tenant),
+            session: arm_session(job.request.trial, "arm\(i)"),
+        )
+        let seed = lash.ClassSessionSeed(
+            model: clone(job.app.model),
+            narrow: All,
+            reader: clone(reader),
+            profile: clone(job.request.arms[i]),
+        )
+        let forked = match fork_retrying(job, identity, seed, root, loaded.version) {
+            Ok(take f) => take f,
+            Error(take why) => {
+                close_arms(take arms)
+                return Error("arm \(i): \(why)")
+            },
+        }
+        let places.Forked(ensured: take arm_ensured, cut: arm_cut) = take forked
+        let reach = reach_of(take arm_ensured)
+        list.push(mut born, (clone(identity), clone(reach)))
+        let place = string.from(places.key_text(reach.place))
+        if record.arms[i].place != "" && record.arms[i].place != place {
+            close_arms(take arms)
+            return Error("arm \(i): place changed")
+        }
+        record.arms[i].place = take place
+        record.arms[i].cut = hex(places.cut_id_bytes(arm_cut))
+        if places.cut_id_bytes(arm_cut) != cut_bytes {
+            close_arms(take arms)
+            return Error("arm \(i): its fork cut differs from the resolved cut")
+        }
+        let opening = lash.ClassOpening(
+            identity: clone(identity),
+            seed: take seed,
+            context: lash.ClassContext(system: "", parent: Some(clone(root))),
+        )
+        if let Error(take why) = open_child(job, reach, take opening) {
+            close_arms(take arms)
+            return Error("arm \(i): \(why)")
+        }
+        let client = match wire(job.app, reach, lash.gateway.bearer_token(job.credential)) {
+            Ok(take c) => take c,
+            Error(_) => {
+                close_arms(take arms)
+                return Error("arm \(i): wire failed")
+            },
+        }
+        list.push(
+            mut arms,
+            Arm(
+                identity: take identity,
+                reach: take reach,
+                client: take client,
+                turn: None,
+                done: false,
+            ),
+        )
+    }
+
+    // 5. Every arm bound as requested and holding the fixture, before any submission.
+    for i in 0u64 .. list.len(arms) {
+        let who = clone(arms[i].identity)
+        let read = match readout(job, mut arms[i].client, who, None) {
+            Ok(take r) => take r,
+            Error(take why) => {
+                close_arms(take arms)
+                return Error("arm \(i): \(why)")
+            },
+        }
+        record_readout(mut record.arms[i], read)
+        let Some(p) = notes.main.profile_named(job.request.arms[i]) else {
+            close_arms(take arms)
+            return Error("arm \(i): unknown profile")
+        }
+        let bound_ok = match read.binding {
+            Some(b) => b.profile == job.request.arms[i] && b.digest == notes.main.profile_digest(p),
+            None => false,
+        }
+        if !bound_ok {
+            close_arms(take arms)
+            return Error("arm \(i): bound profile or digest differs from the request")
+        }
+        if record.arms[i].submitted_ms == 0u64 && !same_fixture(read.notes, job.request.fixture.notes) {
+            close_arms(take arms)
+            return Error("arm \(i): fork does not hold the fixture")
+        }
+    }
+    if record.arms[0].grants != record.arms[1].grants
+        || record.arms[0].code != record.arms[1].code {
+        close_arms(take arms)
+        return Error("different session scopes or agent code")
+    }
+    if !resumed {
+        record.state = "ready"
+        if let Error(take why) = save_record(job, record) {
+            close_arms(take arms)
+            return Error(take why)
+        }
+    }
+
+    // 6. The same prompt to each arm, in the requested order.
+    for i in 0u64 .. list.len(arms) {
+        if record.arms[i].submitted_ms == 0u64 {
+            record.state = "running"
+            record.arms[i].submitted_ms = host.wall_ms(clock)
+            if let Error(take why) = save_record(job, record) {
+                close_arms(take arms)
+                return Error(take why)
+            }
+        }
+        let submit = notes.main.ClassSubmit(
+            client_key: arm_session(job.request.trial, "turn"),
+            text: string.into_bytes(clone(job.request.prompt)),
+            no_tools: false,
+        )
+        let placed = runner.client.call(
+            mut arms[i].client,
+            session.main.submit_entry(),
+            take submit,
+            int.truncate(WITHIN_MS),
+        )
+        match take placed {
+            Ok(runner.client.Replied(answer: Returned(Ok(take turn)), ..)) => {
+                arms[i].turn = Some(take turn)
+            },
+            Ok(runner.client.Replied(answer: Returned(Error(why)), ..)) => {
+                close_arms(take arms)
+                return Error("arm \(i): submission refused: \(refusal(why))")
+            },
+            _ => {
+                close_arms(take arms)
+                return Error("arm \(i): submission did not answer")
+            },
+        }
+    }
+
+    // 7. Each arm until it settles, or its deadline cancels it.
+    let end = deadline(clock, TRIAL_ARM_MS)
+    let mut open = list.len(arms)
+    while open > 0u64 {
+        for i in 0u64 .. list.len(arms) {
+            if arms[i].done {
+                continue
+            }
+            let start = record.arms[i].submitted_ms
+            let observed = host.wall_ms(clock)
+            let late = host.mono_ns(clock) >= end || observed < start
+                || observed - start >= TRIAL_ARM_MS
+            let turn = clone(arms[i].turn)
+            if late {
+                if let Some(t) = view turn {
+                    let _ = runner.client.call(
+                        mut arms[i].client,
+                        runner.client.transact_entry(code.describe(notes.main.cancel_entry)),
+                        t.run,
+                        int.truncate(WITHIN_MS),
+                    )
+                }
+            }
+            let who = clone(arms[i].identity)
+            let read = match readout(job, mut arms[i].client, who, take turn) {
+                Ok(take r) => take r,
+                Error(take why) => {
+                    close_arms(take arms)
+                    return Error("arm \(i): \(why)")
+                },
+            }
+            if late || settled(read) {
+                record_readout(mut record.arms[i], read)
+                if late {
+                    record.arms[i].status = "deadline"
+                }
+                record.arms[i].finished_ms = host.wall_ms(clock)
+                arms[i].done = true
+                open -= 1u64
+            }
+        }
+        if open > 0u64 {
+            host.sleep_until(clock, deadline(clock, TRIAL_POLL_MS))
+        }
+    }
+    close_arms(take arms)
+    record.state = "done"
+    Ok(())
+}
+
+fn trial_worker(take job: TrialJob) -> () waits {
+    let mut record = match load_record(job.app, clone(job.key)) {
+        Ok(Some(take r)) => take r,
+        _ => return,
+    }
+    if final_state(record.state) {
+        return
+    }
+    let mut born: List[(lash.SessionIdentity, places.Reach)] = list.new()
+    if let Error(take why) = run_trial(job, mut record, mut born) {
+        record.state = "failed"
+        record.failure = take why
+    }
+    record.finished_ms = host.wall_ms(job.app.clock)
+    if let Error(_) = save_record(job, record) {
+        return
+    }
+    if job.request.keep {
+        return
+    }
+    while let Some((identity, reach)) = list.pop(mut born) {
+        let _ = lash.remove_class_session(job.app.sessions, identity, reach.place)
+    }
+}
+
+// ---- the record's rows in the Hub's Store ----
+// Creates the record, or answers the one already kept under its key.
+fn create_trial(
+    mut tx: store.Tx,
+    h: Tables,
+    caller: store.Caller,
+    take pair: (Bytes, TrialRecord),
+) -> Result[TrialRecord, u16] {
+    if caller != store_caller() {
+        return Error(403u16)
+    }
+    let (take key, take record) = take pair
+    if let Some(take held) = store.fetch(tx, h.trials, clone(key)) ?=> |_| 503u16 {
+        return Ok(take held)
+    }
+    store.put(mut tx, h.trials, take key, clone(record)) ?=> |_| 503u16
+    Ok(take record)
+}
+
+fn save_trial(
+    mut tx: store.Tx,
+    h: Tables,
+    caller: store.Caller,
+    take pair: (Bytes, TrialRecord),
+) -> Result[(), u16] {
+    if caller != store_caller() {
+        return Error(403u16)
+    }
+    let (take key, take record) = take pair
+    store.put(mut tx, h.trials, take key, take record) ?=> |_| 503u16
+    Ok(())
+}
+
+fn load_trial(
+    mut tx: store.Tx,
+    h: Tables,
+    caller: store.Caller,
+    take key: Bytes,
+) -> Result[Option[TrialRecord], u16] {
+    if caller != store_caller() {
+        return Error(403u16)
+    }
+    Ok(store.fetch(tx, h.trials, key) ?=> |_| 503u16)
+}

@@ -1145,6 +1145,7 @@ fn dummy_model_effect(tail_pos: u64) -> lash.Effect {
         dispatches: 0u64,
         stream: true,
         reserve: 0u64,
+        job: None,
     )
 }
 

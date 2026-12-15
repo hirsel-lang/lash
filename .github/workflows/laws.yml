@@ -56,20 +56,22 @@ jobs:
         env:
           BACKEND: ${{ matrix.backend }}
         run: |
-          laws="$RUNNER_TEMP/list.json"
-          results="$RUNNER_TEMP/results.json"
-          hirsel test harness --frozen --list --json > "$laws"
-          status=0
-          hirsel test harness --frozen --rerun --backend "$BACKEND" -j 2 --test-timeout 300 --json > "$results" || status=$?
-          jq -r '.result.tests[]? | select(.passed != true) | [.definition, .failure.kind, .status] | @tsv' "$results"
-          test "$status" -eq 0
-          jq -se --arg backend "$BACKEND" '
-            def ids: map([.definition, .seed]) | sort;
-            .[0].result.tests as $expected | .[1].result.tests as $actual |
-            ($expected | length > 0) and
-            ($expected | ids | unique) == ($actual | ids) and
-            all($actual[]; .engine == $backend and .source == "executed" and .passed)
-          ' "$laws" "$results"
+          for package in harness notes; do
+            laws="$RUNNER_TEMP/list.json"
+            results="$RUNNER_TEMP/results.json"
+            hirsel test "$package" --frozen --list --json > "$laws"
+            status=0
+            hirsel test "$package" --frozen --rerun --backend "$BACKEND" -j 2 --test-timeout 300 --json > "$results" || status=$?
+            jq -r '.result.tests[]? | select(.passed != true) | [.definition, .failure.kind, .status] | @tsv' "$results"
+            test "$status" -eq 0
+            jq -se --arg backend "$BACKEND" '
+              def ids: map([.definition, .seed]) | sort;
+              .[0].result.tests as $expected | .[1].result.tests as $actual |
+              ($expected | length > 0) and
+              ($expected | ids | unique) == ($actual | ids) and
+              all($actual[]; .engine == $backend and .source == "executed" and .passed)
+            ' "$laws" "$results"
+          done
 
   fleet-openwebui:
     runs-on: ubuntu-24.04
@@ -115,7 +117,7 @@ jobs:
         run: |
           out="$RUNNER_TEMP/ts-client"
           mkdir -p "$out/data"
-          hirsel build gateway --dir "$out/data" --grant Stdin --grant Stdout --grant Clock \
+          hirsel build gateway --frozen --dir "$out/data" --grant Stdin --grant Stdout --grant Clock \
               --grant Random --grant Tasks --grant Telemetry --grant 'Net=Listen 127.0.0.0/8 0-65535;Connect 127.0.0.0/8 0-65535' \
               -o "$out/gateway"
           node test.ts "$out/gateway"

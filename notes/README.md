@@ -10,9 +10,10 @@ that wires every part an app composes into one agent and runs it offline.
 | gate with approval | `confirm_delete` | holds `note_delete`; the program finds the open wait and approves it under the key of those exact arguments |
 | subagent | `summarize` (Once) | an Outside tool that asks a second place, with its own session and agent, and returns its final answer |
 | reaction | `tally` | counts tool results in the transaction that appends each one |
-| section | `notes` | the current notes, rendered from rows before each request |
+| section | `notes` | the current notes up to 2048 bytes, rendered from rows before each request, then a count of the notes not shown |
+| behavior profile | `notes.direct@1`, `notes.batch@1` | the read tools: `note_read`, `note_search`, `note_list`, or one batched `notes_query`; both run one read core with a budget of 32 read ops per run, and a session's profile is bound once (`profile.hirsel`) |
 
-The app's `schema` declares the Harness tables and the two Notes tables.
+The app's `schema` declares the Harness tables and the Notes, profile and fixture tables.
 Inside tools, reactions and sections receive the Notes handles from the place's
 declaration. Each place reserves its store's resident cache, pack buffer and
 journal group when it starts, so `options()` sizes them for one session
@@ -72,4 +73,5 @@ The spend is three model rounds of 10 input and 5 output tokens each.
 ## The model route
 
 `scripted_model` answers the default run. The [development gateway](../harness/README.md) runs the same notes agent with a
-scripted model or OpenRouter.
+scripted model, OpenRouter or explicitly configured OpenAI background requests.
+See [paired trials](../tests/PROFILES.md) to compare the two read interfaces.

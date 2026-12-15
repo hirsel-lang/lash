@@ -90,6 +90,7 @@ fn warm_wake[G: send, App: inert + send](
         dispatches: 0u64,
         stream: false,
         reserve: 0u64,
+        job: None,
     )
     seal(mut tx, h, w, key, take e)?
     s.warm_left -= 1u64

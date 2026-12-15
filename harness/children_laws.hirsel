@@ -410,6 +410,8 @@ fn show_effect(value: Option[lash.Effect]) -> String {
             Settled(Tool(Gone)) => "gone",
             Settled(_) | ModelAt(_) | SummaryAt(_, _, _) | ToolAt(_) => "settled",
             Doubted => "doubted",
+            Retrieving(_) => "retrieving",
+            Cleaning(_) => "cleaning",
         }
     } else {
         "absent"

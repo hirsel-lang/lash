@@ -2,7 +2,8 @@
 // app composes from: an Inside tool (`note_add`, `note_delete`), an Outside
 // tool (`clock`), a gate that holds a call for approval (`confirm_delete`), a
 // subagent (`summarize`, an Outside tool that asks another place), a
-// reaction (`tally`) and a system section (`notes`).
+// reaction (`tally`) and a system section (`notes`). Its read tools come from the
+// session's behavior profile (profile.hirsel).
 //
 // The default run uses a scripted model. See README.md.
 pub const BYTES: u64 = 131072u64
@@ -44,13 +45,18 @@ pub const RESULTS: u64 = 1u64
 
 pub type Tables: shareable + send {
     notes: store.Table[u64, String],
-    stats: store.Table[u64, u64]
+    stats: store.Table[u64, u64],
+    // Read ops each run has spent, keyed by run.
+    reads: store.Table[u64, u64]
 }
 
 pub type Handles: shareable + send {
     harness: lash.Handles,
     tables: Tables,
-    class_turns: store.Table[Bytes, ClassTurn]
+    class_turns: store.Table[Bytes, ClassTurn],
+    profile: store.Table[u64, ProfileBinding],
+    // The commit that loaded an evaluation fixture, keyed by the fixture's digest.
+    fixtures: store.Table[Bytes, store.Position]
 }
 
 pub fn schema(mut d: store.Declare) -> Result[Handles, store.Error] {
@@ -60,11 +66,22 @@ pub fn schema(mut d: store.Declare) -> Result[Handles, store.Error] {
     let notes_table = store.finish(mut d, take notes)?
     let stats: store.TableDecl[u64, u64] = store.declare_table(mut d, stats_name())?
     let stats_table = store.finish(mut d, take stats)?
+    let reads: store.TableDecl[u64, u64] = store.declare_table(mut d, "notes.reads")?
+    let reads_table = store.finish(mut d, take reads)?
     let turns: store.TableDecl[Bytes, ClassTurn] = store.declare_table(mut d, "notes.class_turns")?
+    let turns_table = store.finish(mut d, take turns)?
+    let profile: store.TableDecl[u64, ProfileBinding] = store.declare_table(mut d, "notes.profile")?
+    let profile_table = store.finish(mut d, take profile)?
+    let fixtures: store.TableDecl[
+        Bytes,
+        store.Position,
+    ] = store.declare_table(mut d, "notes.fixtures")?
     Ok(Handles(
         harness: take handles,
-        tables: Tables(notes: take notes_table, stats: take stats_table),
-        class_turns: store.finish(mut d, take turns)?,
+        tables: Tables(notes: take notes_table, stats: take stats_table, reads: take reads_table),
+        class_turns: take turns_table,
+        profile: take profile_table,
+        fixtures: store.finish(mut d, take fixtures)?,
     ))
 }
 
@@ -195,23 +212,9 @@ fn tally(
     Ok(())
 }
 
-// The notes as the model sees them, rendered from rows before each request.
-fn notes_section(tx: store.Tx, h: lash.Handles, t: Tables) -> Result[Option[String], store.Error] {
-    let mut out = string.from("Notes:")
-    let next = stat(tx, t, NEXT_ID)?
-    for id in 0u64 .. next {
-        if let Some(line) = store.fetch(tx, t.notes, id)? {
-            string.push(mut out, "\n")
-            string.push(mut out, "\(id)")
-            string.push(mut out, ". ")
-            string.push(mut out, line)
-        }
-    }
-    Ok(Some(take out))
-}
-
 // ---- grants: what Outside tools and the model are given ----
 pub type Live: cross {
+    project: Option[String],
     net: Net,
     address: Addr,
     key: Secret,
@@ -266,6 +269,7 @@ pub fn copy_stream(s: Option[Stream], group: String) -> Option[Stream] {
 
 pub fn copy_live(l: Live, group: String) -> Live {
     Live(
+        project: clone(l.project),
         net: l.net,
         address: l.address,
         key: secret.share(l.key),
@@ -430,7 +434,58 @@ fn script_note(r: lash.Request) -> String {
     "No note"
 }
 
+fn offers(r: lash.Request, name: String) -> bool {
+    for t in r.tools {
+        if t.name == name {
+            return true
+        }
+    }
+    false
+}
+
+fn second_line(s: String) -> String {
+    let Some((_, at)) = string.next_line(s, 0u64) else {
+        return "none"
+    }
+    match string.next_line(s, at) {
+        Some((line, _)) => string.from(line),
+        None => "none",
+    }
+}
+
+// An offline trial task: one search through whichever read surface the profile offers.
+fn trial_script(r: lash.Request, query: String, mut calls: List[lash.Call]) -> String {
+    match script_result(r, "trial") {
+        Some(true) => second_line(returned(r, "trial")),
+        Some(false) => "Tool did not complete",
+        None => {
+            let batch = offers(r, "notes_query")
+            let mut args = if batch {
+                string.from("{\"ops\":[{\"search\":\"")
+            } else {
+                string.from("{\"query\":\"")
+            }
+            string.push(mut args, query)
+            if batch {
+                string.push(mut args, "\"}]}")
+            } else {
+                string.push(mut args, "\"}")
+            }
+            let name = if batch {
+                "notes_query"
+            } else {
+                "note_search"
+            }
+            list.push(mut calls, call("trial", take name, take args))
+            string.new()
+        },
+    }
+}
+
 fn class_script(r: lash.Request, prompt: String, mut calls: List[lash.Call]) -> Option[String] {
+    if let Some(query) = string.strip_prefix(prompt, "Trial find ") {
+        return Some(trial_script(r, query, mut calls))
+    }
     let (name, args, success) = if prompt == "Remember Thursday" {
         ("note_add", "{\"text\":\"Thursday\"}", "Saved Thursday")
     } else if string.trim_ascii(prompt) == "Delete Thursday" {
@@ -746,6 +801,9 @@ fn model(
     mut draft: Option[lash.preview.Source],
 ) -> Result[lash.Answer, lash.ModelFault] waits {
     if let Some(live) = view g.live {
+        if option.is_some(live.project) {
+            return Error(Rejected("this project allows only background Responses"))
+        }
         return live_model(g, live, take request, mut draft)
     }
     if let Some(_) = view g.stream {
@@ -803,57 +861,6 @@ fn live_model(
     }
 }
 
-pub fn notes_agent(tables: Tables) -> lash.Agent[Grants, Tables] {
-    let mut a: lash.Agent[
-        Grants,
-        Tables,
-    ] = lash.agent("notes", "notes", code.describe(model), clone(tables))
-    list.push(
-        mut a.tools,
-        lash.inside(
-            "note_add",
-            "saves a note",
-            "{\"type\":\"object\",\"properties\":{\"text\":{\"type\":\"string\"}},\"required\":[\"text\"]}",
-            code.describe(note_add),
-        ),
-    )
-    list.push(
-        mut a.tools,
-        lash.inside(
-            "note_delete",
-            "deletes a note by id",
-            "{\"type\":\"object\",\"properties\":{\"id\":{\"type\":\"integer\"}},\"required\":[\"id\"]}",
-            code.describe(note_delete),
-        ),
-    )
-    list.push(
-        mut a.tools,
-        lash.outside(
-            "clock",
-            "reads the wall clock",
-            "{\"type\":\"object\"}",
-            Repeatable(3u64),
-            code.describe(clock_tool),
-        ),
-    )
-    list.push(
-        mut a.tools,
-        lash.outside(
-            "summarize",
-            "asks a helper agent for a one-line summary",
-            "{\"type\":\"object\",\"properties\":{\"text\":{\"type\":\"string\"}},\"required\":[\"text\"]}",
-            Once,
-            code.describe(summarize),
-        ),
-    )
-    list.push(mut a.tools, lash.cell_tool())
-    lash.release.add_tools(mut a)
-    list.push(mut a.gates, lash.Gate(name: "confirm_delete", check: code.describe(confirm_delete)))
-    list.push(mut a.reactions, lash.After(name: "tally", run: code.describe(tally)))
-    list.push(mut a.sections, lash.Section(key: "notes", render: code.describe(notes_section)))
-    a
-}
-
 // The four entries the place registers. Each rebuilds the agent from code,
 // so a trigger never carries the agent itself.
 pub fn wired() -> Result[lash.Wiring, lash.Refused] {
@@ -867,7 +874,8 @@ fn advance(
     take wake: runner.park.ParkId,
 ) -> Result[(), lash.Refused] {
     let w = wired()?
-    lash.advance_park(mut tx, h.harness, notes_agent(h.tables), w, take wake)
+    let agent = bound_agent(tx, h)?
+    lash.advance_park(mut tx, h.harness, agent, w, take wake)
 }
 
 fn effect(
@@ -890,7 +898,7 @@ fn effect(
         g.handles.harness,
         g,
         take key,
-        notes_agent(g.handles.tables),
+        jobs_for_attempt(notes_agent(g.handles.tables, effect_profile(g)), g),
         code.describe(settle),
         take target,
     )
@@ -905,7 +913,10 @@ fn settle(
     let Ok(w) = wired() else {
         return Error(Missing("harness: wiring"))
     }
-    lash.settle(mut tx, h.harness, notes_agent(h.tables), w, a, take m)
+    let Ok(agent) = bound_agent(tx, h) else {
+        return Error(Missing("notes: profile binding"))
+    }
+    lash.settle(mut tx, h.harness, agent, w, a, take m)
 }
 
 pub fn submit_entry(
@@ -915,7 +926,8 @@ pub fn submit_entry(
     take m: lash.Submit,
 ) -> Result[lash.Disposition, lash.Refused] {
     let w = wired()?
-    lash.submit(mut tx, h.harness, notes_agent(h.tables), w, caller, NextTurn, take m)
+    let agent = admitted_agent(mut tx, h)?
+    lash.submit(mut tx, h.harness, agent, w, caller, NextTurn, take m)
 }
 
 pub const PINNED_SUBMIT_BASE: u64 = 2u64
@@ -996,9 +1008,8 @@ pub fn class_submit_entry(
     }
     let before = store.info(mut tx).id.version - 1u64
     let pos = s.next_pos
-    let Placed(
-        run,
-    ) = lash.submit_chat(mut tx, h.harness, notes_agent(h.tables), wired()?, caller, take m)? else {
+    let agent = admitted_agent(mut tx, h)?
+    let Placed(run) = lash.submit_chat(mut tx, h.harness, agent, wired()?, caller, take m)? else {
         return Error(Conflict)
     }
     if let Some(take prior) = take seen {
@@ -1037,7 +1048,8 @@ pub fn decide_entry(
     take d: lash.Decision,
 ) -> Result[lash.Ruling, lash.Refused] {
     let w = wired()?
-    lash.decide(mut tx, h.harness, notes_agent(h.tables), w, caller, take d)
+    let agent = bound_agent(tx, h)?
+    lash.decide(mut tx, h.harness, agent, w, caller, take d)
 }
 
 pub fn settle_release_entry(
@@ -1046,7 +1058,8 @@ pub fn settle_release_entry(
     caller: store.Caller,
     take ask: lash.release.DevSettlement,
 ) -> Result[lash.Filed, lash.Refused] {
-    lash.release.dev_settle(mut tx, h.harness, caller, notes_agent(h.tables), wired()?, take ask)
+    let agent = bound_agent(tx, h)?
+    lash.release.dev_settle(mut tx, h.harness, caller, agent, wired()?, take ask)
 }
 
 pub fn place(mut r: runner.Registry[Grants, Handles]) -> Result[(), runner.RegisterError] {
@@ -1670,10 +1683,11 @@ fn seed_place(
             let Ok(()) = store.put(mut tx, t.stats, NEXT_ID, 1u64) else {
                 return Error(Storage)
             }
+            let agent = admitted_agent(mut tx, call_env.1)?
             lash.submit(
                 mut tx,
                 call_env.1.harness,
-                notes_agent(call_env.1.tables),
+                agent,
                 call_env.2,
                 you(),
                 NextTurn,
@@ -1750,14 +1764,8 @@ fn approve(
         None,
         (store.copy_env(h), store.copy_env(w), store.copy_env(d)),
         fn(mut tx, call_env) -> Result[lash.Ruling, lash.Refused] {
-            lash.decide(
-                mut tx,
-                call_env.0.harness,
-                notes_agent(call_env.0.tables),
-                call_env.1,
-                you(),
-                clone(call_env.2),
-            )
+            let agent = bound_agent(tx, call_env.0)?
+            lash.decide(mut tx, call_env.0.harness, agent, call_env.1, you(), clone(call_env.2))
         },
     )
     let Ok(Committed(done)) = take ran else {
