@@ -41,7 +41,15 @@ runs:
         python3 tools/buck2/prepare.py --local
         kit=$(.buck2/bin/buck2 build --show-simple-output "//:$HIRSEL_TARGET")
         test -x "$kit/hirsel"
-        cp -a "$(realpath "$kit")" "$RUNNER_TEMP/hirsel-kit"
+        root="$RUNNER_TEMP/hirsel-kit"
+        cp -a "$(realpath "$kit")" "$root"
+        if [[ "$HIRSEL_TARGET" == hirsel-toolchain-linux-dist-package-images ]]; then
+          places=$(.buck2/bin/buck2 build --show-simple-output '//:hirsel-toolchain-linux-dist-helpers[places_harness]')
+          pack=$(.buck2/bin/buck2 build --show-simple-output //:hirsel-cli-bin-hirsel-pack-host)
+          chmod u+w "$root" "$root/libexec" "$root/libexec/hirsel"
+          install -m755 "$places/places_harness" "$root/libexec/hirsel/places_harness"
+          install -m755 "$pack" "$root/libexec/hirsel/pack_host"
+        fi
     - name: Verify the workspace against the locked packages
       shell: bash
       run: |
