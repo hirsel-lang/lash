@@ -356,7 +356,6 @@ fn law_hedge_charge(
         HedgeServices,
         (),
     ] = runner.PlaceConfig(
-        startup: None,
         backing: runner.disk_backing(dir),
         sizes: take sizes,
         selection: Reopen,

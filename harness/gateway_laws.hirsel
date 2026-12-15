@@ -524,7 +524,6 @@ fn session_place(
         )),
     )
     Ok(runner.PlaceConfig(
-        startup: None,
         backing: runner.memory_backing(),
         sizes: store.default_settings(),
         selection: Reopen,

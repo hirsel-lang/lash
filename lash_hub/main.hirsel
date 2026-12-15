@@ -310,6 +310,7 @@ fn serve(
     gateway_token: Secret,
     jwt_secret: Secret,
     sessions: places.Places,
+    entry: places.ServingEntry,
 ) -> Result[(), Exit] waits {
     let router = start_router(clock, tasks)
     let service_token = lash.gateway.local_credential(random)
@@ -362,6 +363,7 @@ fn serve(
         )),
     )
     let serving = runner.serve_hosted(
+        entry,
         args,
         place_setup(
             data,

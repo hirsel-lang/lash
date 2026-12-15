@@ -65,7 +65,6 @@ fn pin_place(
         (),
     ] = runner.Grants(attempt: None, call: None, claim: None, bind: Some(take bind))
     Ok(runner.PlaceConfig(
-        startup: None,
         backing: runner.memory_backing(),
         sizes: store.default_settings(),
         selection: Reopen,

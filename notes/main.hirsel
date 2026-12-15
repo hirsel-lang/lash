@@ -1300,7 +1300,6 @@ fn helper_settings(
         bind: None,
     )
     runner.PlaceConfig(
-        startup: None,
         backing: runner.disk_backing(dir),
         sizes: sizes(),
         selection: Reopen,
@@ -1539,7 +1538,6 @@ fn place_settings(
         bind: take bind_mint,
     )
     runner.PlaceConfig(
-        startup: None,
         backing: take backing,
         sizes: sizes(),
         selection: Reopen,

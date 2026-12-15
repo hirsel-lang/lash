@@ -210,6 +210,7 @@ fn serve(
     telemetry: Telemetry,
     out: Stdout,
     api_key: Secret,
+    entry: places.ServingEntry,
 ) -> Result[(), Exit] waits {
     let child = lash.class_session(seed) ?=> |_| Exit(status: 1u8)
     let group = string.from(places.key_text(places.seed_place(seed)))
@@ -322,6 +323,7 @@ fn serve(
         )),
     )
     let ran = runner.serve_hosted(
+        entry,
         args,
         config(data, clock, random, tasks, args, Some(take grants))?,
     )

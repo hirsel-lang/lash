@@ -143,7 +143,6 @@ fn place_settings(
     let mut sizes = runner.triggers.law_options().settings
     sizes.checkpoint_bytes = Some(4194304u64)
     runner.PlaceConfig(
-        startup: None,
         backing: runner.disk_backing(dir),
         sizes: take sizes,
         selection: Reopen,
