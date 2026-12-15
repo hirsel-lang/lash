@@ -21,12 +21,12 @@ from that commit. To use your own build, put the output directory from
 `buck2 build --show-simple-output //:hirsel-toolchain-linux-dist` on PATH.
 
 From this workspace, import the [vendored libraries](vendor/README.md) once
-into a new cache directory. Keep XDG_CACHE_HOME set for subsequent commands.
+into a new cache directory. Keep HIRSEL_CACHE_DIR set for subsequent commands.
 No registry access is required for the frozen checks.
 
 ```sh
-export XDG_CACHE_HOME="$(mktemp -d)"
-hirsel vendor import . --archive vendor/lash.hpkg-set --package-store "$XDG_CACHE_HOME/hirsel/packages"
+export HIRSEL_CACHE_DIR="$(mktemp -d)"
+hirsel vendor import . --archive vendor/lash.hpkg-set --package-store "$HIRSEL_CACHE_DIR/packages"
 hirsel fetch . --frozen
 ```
 

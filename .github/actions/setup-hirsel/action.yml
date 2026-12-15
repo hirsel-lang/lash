@@ -47,10 +47,10 @@ runs:
       run: |
         set -euo pipefail
         root="$RUNNER_TEMP/hirsel-kit"
-        export XDG_CACHE_HOME="$RUNNER_TEMP/lash-cache"
+        export HIRSEL_CACHE_DIR="$RUNNER_TEMP/lash-cache"
         "$root/hirsel" --version
-        "$root/hirsel" vendor import . --archive vendor/lash.hpkg-set --package-store "$XDG_CACHE_HOME/hirsel/packages"
+        "$root/hirsel" vendor import . --archive vendor/lash.hpkg-set --package-store "$HIRSEL_CACHE_DIR/packages"
         "$root/hirsel" fetch . --frozen
         echo "$root" >> "$GITHUB_PATH"
         echo "HIRSEL_HOME=$root" >> "$GITHUB_ENV"
-        echo "XDG_CACHE_HOME=$XDG_CACHE_HOME" >> "$GITHUB_ENV"
+        echo "HIRSEL_CACHE_DIR=$HIRSEL_CACHE_DIR" >> "$GITHUB_ENV"
