@@ -82,6 +82,8 @@ jobs:
         with:
           persist-credentials: false
       - uses: ./.github/actions/setup-hirsel
+        with:
+          fleet: true
       - name: Run OpenWebUI laws on a local Fleet
         env:
           BACKEND: ${{ matrix.backend }}

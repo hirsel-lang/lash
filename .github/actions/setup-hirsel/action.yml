@@ -1,5 +1,9 @@
 name: Build the pinned Hirsel main toolchain
 description: Build the Linux toolchain from its exact source revision and verify the locked library closure.
+inputs:
+  fleet:
+    description: Include the Fleet host and deployment helpers
+    default: 'false'
 runs:
   using: composite
   steps:
@@ -9,12 +13,17 @@ runs:
         rev=$(cat hirsel.rev)
         [[ $rev =~ ^[0-9a-f]{40}$ ]]
         echo "HIRSEL_REV=$rev" >> "$GITHUB_ENV"
+        target=hirsel-toolchain-linux-dist-package-images
+        if [[ "$FLEET" == true ]]; then target=hirsel-toolchain-linux-dist; fi
+        echo "HIRSEL_TARGET=$target" >> "$GITHUB_ENV"
+      env:
+        FLEET: ${{ inputs.fleet }}
     - name: Restore the source build
       id: kit
       uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
       with:
         path: ${{ runner.temp }}/hirsel-kit
-        key: hirsel-linux-x64-${{ env.HIRSEL_REV }}-${{ hashFiles('.github/actions/setup-hirsel/action.yml') }}
+        key: ${{ env.HIRSEL_TARGET }}-x64-${{ env.HIRSEL_REV }}-${{ hashFiles('.github/actions/setup-hirsel/action.yml') }}
     - if: steps.kit.outputs.cache-hit != 'true'
       shell: bash
       run: |
@@ -30,7 +39,7 @@ runs:
         rustup toolchain install --no-self-update
         cargo fetch --locked
         python3 tools/buck2/prepare.py --local
-        kit=$(.buck2/bin/buck2 build --show-simple-output //:hirsel-toolchain-linux-dist)
+        kit=$(.buck2/bin/buck2 build --show-simple-output "//:$HIRSEL_TARGET")
         test -x "$kit/hirsel"
         cp -a "$(realpath "$kit")" "$RUNNER_TEMP/hirsel-kit"
     - name: Verify the workspace against the locked packages
