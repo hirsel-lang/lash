@@ -279,6 +279,7 @@ fn test_request_bodies_follow_wire_format() -> Result[(), u64] {
         name: "claude-x",
         max_tokens: 1024u64,
         cache_control: Off,
+        reasoning_enabled: None,
     )
     let Ok(take a) = provider.body(anth, request()) else {
         return Error(1u64)
@@ -327,6 +328,7 @@ fn test_request_bodies_follow_wire_format() -> Result[(), u64] {
         name: "gpt-x",
         max_tokens: 1024u64,
         cache_control: Off,
+        reasoning_enabled: None,
     )
     let Ok(take o) = provider.body(oai, request()) else {
         return Error(20u64)
@@ -477,7 +479,13 @@ fn route(d: provider.Dialect, at: Addr) -> provider.Provider {
     string.push(mut uses, PEER)
     string.push(mut uses, ")")
     provider.Provider(
-        model: provider.Model(dialect: d, name: "m", max_tokens: 64u64, cache_control: Off),
+        model: provider.Model(
+            dialect: d,
+            name: "m",
+            max_tokens: 64u64,
+            cache_control: Off,
+            reasoning_enabled: None,
+        ),
         endpoint: provider.Endpoint(
             address: at,
             authority: PEER,
@@ -884,6 +892,7 @@ fn law_cache_usage() -> bool {
         name: "claude-x",
         max_tokens: 32u64,
         cache_control: Off,
+        reasoning_enabled: None,
     )
     let mut req = request()
     list.push(
@@ -1211,6 +1220,7 @@ fn law_typed_retry(tasks: Tasks, random: Random, seed: u64) -> bool waits {
         name: "m",
         max_tokens: 64u64,
         cache_control: Off,
+        reasoning_enabled: None,
     )
     let again = reply_with(
         "200 OK",
@@ -1251,7 +1261,13 @@ fn law_blob_excerpt() -> bool {
     let mut req = simple_request()
     let shown = lash.worded(Returned(Blob(clone(ref))))
     list.push(mut req.messages, ToolResult("c", Returned(Blob(take ref)), take shown))
-    let m = provider.Model(dialect: OpenAi, name: "m", max_tokens: 64u64, cache_control: Off)
+    let m = provider.Model(
+        dialect: OpenAi,
+        name: "m",
+        max_tokens: 64u64,
+        cache_control: Off,
+        reasoning_enabled: None,
+    )
     let Ok(body) = provider.body(m, req) else {
         return false
     }
@@ -1473,6 +1489,7 @@ fn law_warm_bounds(tasks: Tasks, random: Random, seed: Option[u64]) -> Result[()
         name: "m",
         max_tokens: 64u64,
         cache_control: Ephemeral,
+        reasoning_enabled: None,
     )
     let mut due = answered + 4000u64
     if let Some(n) = seed {
@@ -1875,7 +1892,13 @@ fn test_fragmented_body_reaches_wire_whole(
     }
     let dialects: List[provider.Dialect] = [Anthropic, OpenAi]
     for d in dialects {
-        let m = provider.Model(dialect: d, name: "m", max_tokens: 64u64, cache_control: Off)
+        let m = provider.Model(
+            dialect: d,
+            name: "m",
+            max_tokens: 64u64,
+            cache_control: Off,
+            reasoning_enabled: None,
+        )
         let want = match provider.body(m, large_request()) {
             Ok(take b) => take b,
             Error(why) => return Error("provider.body refused: \(why)"),
@@ -2123,19 +2146,28 @@ fn test_encoder_matches_reference_writer(seed_grant: Env) -> Result[(), String] 
             name: "claude-x",
             max_tokens: 1024u64,
             cache_control: Off,
+            reasoning_enabled: None,
         ),
         provider.Model(
             dialect: Anthropic,
             name: "claude-\"q\"",
             max_tokens: 2048u64,
             cache_control: Ephemeral,
+            reasoning_enabled: None,
         ),
-        provider.Model(dialect: OpenAi, name: "gpt-x", max_tokens: 512u64, cache_control: Off),
+        provider.Model(
+            dialect: OpenAi,
+            name: "gpt-x",
+            max_tokens: 512u64,
+            cache_control: Off,
+            reasoning_enabled: None,
+        ),
         provider.Model(
             dialect: OpenAi,
             name: "gpt-y",
             max_tokens: 512u64,
             cache_control: Ephemeral,
+            reasoning_enabled: None,
         ),
     ]
     let mut seen_large = false
@@ -2167,6 +2199,44 @@ fn test_encoder_matches_reference_writer(seed_grant: Env) -> Result[(), String] 
     }
     if !(seen_large && seen_schema && seen_args && seen_warm) {
         return Error("the corpus from seed \(base) missed an outcome")
+    }
+    Ok(())
+}
+
+@test
+fn test_chat_reasoning_is_opt_in() -> Result[(), String] {
+    let mut m = provider.Model(
+        dialect: OpenAi,
+        name: "compatible",
+        max_tokens: 32u64,
+        cache_control: Off,
+        reasoning_enabled: None,
+    )
+    for stream in [false, true] {
+        let mut req = simple_request()
+        req.stream = stream
+        let choices: List[Option[bool]] = [None, Some(false), Some(true)]
+        for enabled in choices {
+            m.reasoning_enabled = enabled
+            let dialects: List[provider.Dialect] = [OpenAi, Anthropic]
+            for dialect in dialects {
+                m.dialect = dialect
+                let raw = provider.body(m, req)?
+                let ok = region r {
+                    let Ok(x) = std.json.parse(r, raw) else {
+                        return Error("bad request")
+                    }
+                    match (dialect, enabled) {
+                        (OpenAi, Some(true)) => is_true(x, "/reasoning/enabled"),
+                        (OpenAi, Some(false)) => is_false(x, "/reasoning/enabled"),
+                        _ => option.is_none(std.json.pointer(x, "/reasoning")),
+                    }
+                }
+                if !ok {
+                    return Error("reasoning option crossed dialects or was dropped")
+                }
+            }
+        }
     }
     Ok(())
 }

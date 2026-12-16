@@ -42,6 +42,7 @@ fn job_provider(live: Live) -> lash.provider.Provider {
             name: string.from(live.model),
             max_tokens: 4096u64,
             cache_control: Off,
+            reasoning_enabled: None,
         ),
         endpoint: lash.provider.Endpoint(
             address: live.address,

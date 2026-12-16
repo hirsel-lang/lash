@@ -2806,3 +2806,104 @@ fn test_front_stream_commit_receipts(
         None => Ok(()),
     }
 }
+
+fn unavailable_account(
+    _g: (),
+    _request: lash.AccessRequest,
+) -> Result[lash.Access, lash.AccessFault] waits {
+    Error(Disconnected)
+}
+
+fn no_tools_grant(_g: ()) -> () {
+    ()
+}
+
+@test
+fn test_gateway_plan_enrollment(
+    parent: Dir,
+    clock: Clock,
+    random: Random,
+    tasks: Tasks,
+    net: Net,
+    telemetry: Telemetry,
+) -> Result[(), String] waits {
+    let mut name = string.with_capacity(32u64)
+    let root = result.unwrap(host.mkdtemp(parent, mut name))
+    let owner = store.Caller(issuer: 1u8, subject: b"one")
+    let other = store.Caller(issuer: 2u8, subject: b"one")
+    let id = lash.SessionIdentity(tenant: b"tenant", session: b"example")
+    let mut choice = lash.provider.Choice(
+        account: lash.provider.PlanAccount(owner: clone(owner), reference: b"workspace"),
+        slug: "model",
+        label: "Picker label",
+        tools: false,
+    )
+    let backend = result
+        .unwrap(lash.chatgpt(
+        clone(choice),
+        code.describe(unavailable_account),
+        code.describe(no_tools_grant),
+    ))
+    choice.account.reference = b"different"
+    let changed = result
+        .unwrap(lash.chatgpt(
+        take choice,
+        code.describe(unavailable_account),
+        code.describe(no_tools_grant),
+    ))
+    for restart in [false, true] {
+        let config = catalog_config(root, clock, random, tasks, net, telemetry, 1u64)
+        let way = lash.gateway.doorway(lash.declare_tables)
+        let door = lash.gateway.door_of(way)
+        let g = result.unwrap(lash.gateway.gateway(take way, take config))
+        let denied = lash.gateway.create_plan(door, b"key", id, backend, All, other)
+        let created = lash.gateway.create_plan(door, b"key", id, backend, All, owner)
+        let replayed = lash.gateway.create_plan(door, b"key", id, backend, All, owner)
+        let rebound = lash.gateway.create_plan(door, b"key", id, changed, All, owner)
+        let ordinary = lash.gateway.create_visible(door, b"key", Fresh("model", All), clone(owner))
+        let read = lash.gateway.access(door, 0u64, owner, false)
+        let rejected = lash.gateway.access(door, 0u64, other, false)
+        let _ = lash.gateway.stop(take g)
+        let Error(Denied) = denied else {
+            return Error("reader mismatch")
+        }
+        let Ok(0u64) = created else {
+            return Error("create")
+        }
+        let Ok(0u64) = replayed else {
+            return Error("repeated create")
+        }
+        let Error(CatalogFull) = rebound else {
+            return Error("different account reused session")
+        }
+        let Error(CatalogFull) = ordinary else {
+            return Error("ordinary create reused session")
+        }
+        let Ok(None) = read else {
+            return Error("missing reader")
+        }
+        let Error(Denied) = rejected else {
+            return Error("unexpected reader")
+        }
+    }
+    let dir = result.unwrap(std.dir.narrow(root, "s0"))
+    let mut db = result.unwrap(store.open(tasks, dir, clock, random, runner.triggers.law_options()))
+    let h = result.unwrap(store.bind_declaration(mut db, Open, lash.declare_tables))
+    let saved = lash.test_read_session(result.unwrap(store.reader(db)), store.snapshot(db), h)
+    result.unwrap(store.close(take db))
+    result.unwrap(std.dir.remove_all(parent, name))
+    let Ok(Some(s)) = saved else {
+        return Error("session")
+    }
+    let Some(b) = view s.binding else {
+        return Error("missing binding")
+    }
+    if b.identity != id
+        || b.selection.account.owner != owner
+        || b.selection.account.reference != b"workspace"
+        || b.selection.label != ""
+        || s.model != "model" {
+        return Error("wrong enrollment")
+    }
+    Ok(())
+}

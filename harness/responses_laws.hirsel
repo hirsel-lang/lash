@@ -91,7 +91,13 @@ fn laws_request() -> lash.Request {
 }
 
 fn laws_model(d: Dialect) -> Model {
-    Model(dialect: d, name: "gpt-x", max_tokens: 1024u64, cache_control: Off)
+    Model(
+        dialect: d,
+        name: "gpt-x",
+        max_tokens: 1024u64,
+        cache_control: Off,
+        reasoning_enabled: None,
+    )
 }
 
 fn text_is(x: std.json.Json, p: String, want: String) -> bool {

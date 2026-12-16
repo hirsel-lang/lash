@@ -437,6 +437,15 @@ requests offline. It returns the common prefix length, total byte lengths and
 first differing provider field and array index on either side. Indexes reflect
 provider grouping. The result contains no prompt or response text.
 
+## Optional reasoning for compatible Chat Completions models
+
+Set `lash.provider.Model.reasoning_enabled` to `None` to omit the field.
+For a compatible endpoint such as OpenRouter, `Some(false)` requests
+`{"reasoning":{"enabled":false}}` and `Some(true)` enables it. Use the same
+setting when preparing and sending the body. This applies only to the OpenAi
+Chat Completions dialect. Leave it at `None` for standard OpenAI endpoints,
+Anthropic and project jobs. The ChatGPT plan codec has its own field allowlist.
+
 ## Using a ChatGPT plan after sign-in
 
 Your application owns [sign-in and consent](https://developers.openai.com/siwc/token-sharing-open-source/sign-in),
@@ -467,6 +476,17 @@ fn session_agent(take choice: lash.provider.Choice) -> Result[lash.Agent[Grants,
     Ok(lash.agent("assistant", take backend, ()))
 }
 ```
+
+For the in-process gateway, call
+`lash.gateway.create_plan(door, key, identity, agent.backend, narrow, verified_reader)`
+from trusted application code after selection. The verified reader must be
+the account owner. The gateway commits the binding and reader before listing
+the session. The same key, identity, selection and tool narrowing return the
+same numeric ID across restart. Changing any of these creates a distinct
+session. Give each new application session a fresh identity. Reconstruct the
+same backend on wake from the saved `Session.binding.selection` and your
+compiled callbacks. The HTTP session creation route, ordinary forks and
+subagent creation never enroll a plan.
 
 The [disk-backed example](plan_laws.hirsel) exercises the complete path with
 a simulated origin. Supply a static function with signature

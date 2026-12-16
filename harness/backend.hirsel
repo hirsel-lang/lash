@@ -299,6 +299,41 @@ fn open_bound(
     kept(store.put(mut tx, h.meters.session, 0u64, fresh_meter(id)))
 }
 
+// A local gateway crosses a task boundary before it opens the Store.
+// Only inert enrollment data crosses, never the application's callbacks.
+pub opaque type PlanSeed: send + inert {
+    identity: SessionIdentity,
+    choice: provider.Choice,
+    narrow: Narrow
+}
+
+pub fn plan_seed[G: send](
+    key: Bytes,
+    id: SessionIdentity,
+    b: Backend[G],
+    narrow: Narrow,
+    reader: store.Caller,
+) -> Result[(Bytes, PlanSeed), Refused] {
+    let Some(c) = selected_plan(b) else {
+        return Error(NotAllowed)
+    }
+    if c.account.owner != reader {
+        return Error(NotAllowed)
+    }
+    // Local.create returns an existing key without running its initializer.
+    // Scope retries to the immutable selection and original tool grant.
+    let Some(
+        raw,
+    ) = encoded(("lash.local.plan.v1", clone(key), clone(id), clone(c), clone(narrow))) else {
+        return Error(Malformed("plan seed"))
+    }
+    Ok((digest(raw), PlanSeed(identity: clone(id), choice: take c, narrow: clone(narrow))))
+}
+
+pub fn enroll_plan(mut tx: store.Tx, h: Handles, seed: PlanSeed) -> Result[(), Refused] {
+    open_bound(mut tx, h, seed.identity, seed.choice, clone(seed.narrow))
+}
+
 pub fn open_plan_session[G: send](
     mut tx: store.Tx,
     h: Handles,

@@ -1434,6 +1434,7 @@ fn blob_wire_matches(dialect: provider.Dialect, r: lash.Request, expected: Strin
         name: "scripted",
         max_tokens: 32u64,
         cache_control: Off,
+        reasoning_enabled: None,
     )
     let wire = result.unwrap(provider.body(model, r))
     let (id, body) = match dialect {

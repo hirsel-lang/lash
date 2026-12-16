@@ -824,6 +824,7 @@ fn openrouter_model(model: String) -> lash.provider.Model {
         name: string.from(model),
         max_tokens: 4096u64,
         cache_control: Off,
+        reasoning_enabled: None,
     )
 }
 

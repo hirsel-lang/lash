@@ -83,12 +83,10 @@ fn mapped[A](take r: Result[A, platform.local.Refused]) -> Result[A, Refused] {
     }
 }
 
+type Genesis: send = Ordinary(Seeding, Option[store.Caller]) | Account(lash.PlanSeed)
+
 // Seeds a session's store with its harness session and, for a visible one, its reader.
-fn seeder(
-    schema: Schema,
-    take seeding: Seeding,
-    take reader: Option[store.Caller],
-) -> platform.local.Seed {
+fn seeder(schema: Schema, take genesis: Genesis) -> platform.local.Seed {
     fn(mut db: store.Db) -> Result[(), String] waits {
         let Ok(h) = store.bind_declaration(mut db, Migrate, schema) else {
             return Error(string.from("harness schema"))
@@ -96,29 +94,34 @@ fn seeder(
         let ran = store.run(
             mut db,
             None,
-            (store.copy_env(reader), store.copy_env(seeding), store.copy_env(h)),
+            (store.copy_env(genesis), store.copy_env(h)),
             fn(mut tx, call_env) -> Result[(), lash.Refused] {
-                match call_env.1 {
-                    Fresh(
-                        model,
-                        narrow,
-                    ) => lash.open_session(mut tx, call_env.2, clone(model), clone(narrow)),
-                    Adopt(source, prefix) => {
-                        lash.adopt(mut tx, call_env.2, clone(prefix))?
-                        store.put(
-                            mut tx,
-                            call_env.2.fork_parent,
-                            0u64,
-                            lash.ForkParent(parent: source, cut: list.len(prefix.entries)),
-                        )
-                            ?=> |_| Storage
+                match call_env.0 {
+                    Account(seed) => return lash.enroll_plan(mut tx, call_env.1, seed),
+                    Ordinary(seeding, reader) => {
+                        match seeding {
+                            Fresh(
+                                model,
+                                narrow,
+                            ) => lash.open_session(mut tx, call_env.1, clone(model), clone(narrow)),
+                            Adopt(source, prefix) => {
+                                lash.adopt(mut tx, call_env.1, clone(prefix))?
+                                store.put(
+                                    mut tx,
+                                    call_env.1.fork_parent,
+                                    0u64,
+                                    lash.ForkParent(parent: source, cut: list.len(prefix.entries)),
+                                )
+                                    ?=> |_| Storage
+                                Ok(())
+                            },
+                        }?
+                        if let Some(caller) = reader {
+                            lash.set_reader(mut tx, call_env.1, caller, true)?
+                        }
                         Ok(())
                     },
-                }?
-                if let Some(caller) = call_env.0 {
-                    lash.set_reader(mut tx, call_env.2, caller, true)?
                 }
-                Ok(())
             },
         )
         match take ran {
@@ -241,6 +244,23 @@ pub fn create(d: Door, take key: Bytes, take seeding: Seeding) -> Result[u64, Re
     create_with(d, take key, take seeding, None)
 }
 
+// Only the trusted application can supply a backend. The ordinary HTTP
+// create, child and fork paths cannot select an account.
+pub fn create_plan[G: send](
+    d: Door,
+    key: Bytes,
+    identity: lash.SessionIdentity,
+    backend: lash.Backend[G],
+    narrow: lash.Narrow,
+    reader: store.Caller,
+) -> Result[u64, Refused] waits {
+    let (
+        take scoped_key,
+        take seed,
+    ) = lash.plan_seed(key, identity, backend, narrow, reader) ?=> |_| Denied
+    mapped(platform.local.create(d.host, take scoped_key, seeder(d.schema, Account(take seed))))
+}
+
 // Seeds a private session and its initial reader before listing it.
 pub fn create_visible(
     d: Door,
@@ -262,7 +282,11 @@ fn create_with(
     take seeding: Seeding,
     take reader: Option[store.Caller],
 ) -> Result[u64, Refused] waits {
-    mapped(platform.local.create(d.host, take key, seeder(d.schema, take seeding, take reader)))
+    mapped(platform.local.create(
+        d.host,
+        take key,
+        seeder(d.schema, Ordinary(take seeding, take reader)),
+    ))
 }
 
 // Cold navigation reads check the ACL and the immutable parent in one snapshot.

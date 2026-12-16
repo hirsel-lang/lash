@@ -731,6 +731,7 @@ fn test_wave2_catalog_admission_prefix(
         name: "scripted",
         max_tokens: 128u64,
         cache_control: Off,
+        reasoning_enabled: None,
     )
     let body = result
         .unwrap(provider.body(

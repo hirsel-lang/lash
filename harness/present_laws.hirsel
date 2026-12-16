@@ -67,6 +67,7 @@ fn body_at(mut db: store.Db, round: u64) -> String waits {
         name: "m",
         max_tokens: 64u64,
         cache_control: Off,
+        reasoning_enabled: None,
     )
     match lash.provider.body(m, asked_at(mut db, 0u64, round)) {
         Ok(take b) => take b,
@@ -197,6 +198,7 @@ fn has_system_wire(dialect: provider.Dialect, r: lash.Request, expected: String)
         name: "scripted",
         max_tokens: 32u64,
         cache_control: Off,
+        reasoning_enabled: None,
     )
     let doc = result.unwrap(provider.body(m, r))
     region parsed {

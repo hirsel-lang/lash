@@ -21,3 +21,19 @@ pub fn selected_agent(
     )?
     Ok(lash.agent("assistant", take backend, ()))
 }
+
+pub fn create_selected(
+    door: lash.gateway.Door,
+    identity: lash.SessionIdentity,
+    agent: lash.Agent[(), ()],
+    registration: lash.provider.PlanAccount,
+) -> Result[u64, lash.gateway.Refused] waits {
+    lash.gateway.create_plan(
+        door,
+        identity.session,
+        identity,
+        agent.backend,
+        All,
+        registration.owner,
+    )
+}

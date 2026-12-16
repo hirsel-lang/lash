@@ -739,6 +739,7 @@ fn context_peer(take inbox: Receiver[ModelAsk]) -> WindowObserved waits {
         name: "scripted",
         max_tokens: 4096u64,
         cache_control: Off,
+        reasoning_enabled: None,
     )
     let mut observed = WindowObserved(
         requests: 0u64,

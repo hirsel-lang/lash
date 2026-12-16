@@ -14,7 +14,9 @@ pub type Model: codec + send {
     dialect: Dialect,
     name: String,
     max_tokens: u64,
-    cache_control: CacheControl
+    cache_control: CacheControl,
+    // Optional extension for compatible Chat Completions endpoints.
+    reasoning_enabled: Option[bool] = None
 }
 
 // Bounds on one streamed answer. Deltas accumulate here in memory only and
@@ -192,6 +194,7 @@ fn same_model(a: Model, b: Model) -> bool {
         && a.name == b.name
         && a.max_tokens == b.max_tokens
         && a.cache_control == b.cache_control
+        && a.reasoning_enabled == b.reasoning_enabled
 }
 
 fn push_bool(mut out: String, b: bool) {
@@ -489,6 +492,11 @@ fn openai_head(
     push_bool(mut out, stream)
     if stream {
         string.push(mut out, ",\"stream_options\":{\"include_usage\":true}")
+    }
+    if let Some(enabled) = m.reasoning_enabled {
+        string.push(mut out, ",\"reasoning\":{\"enabled\":")
+        push_bool(mut out, enabled)
+        string.push_char(mut out, '}')
     }
     let mut first = true
     for t in tools {
