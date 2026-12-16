@@ -37,11 +37,14 @@ done
 
 ## Background job crash matrix
 
-Run the full sweep without a campaign seed.
+Prepare the executable separately on hosts with a short command deadline.
+Only the second command runs the sweep.
 
 ```sh
+law=hirsel.ai/lash@1/laws/test_background_job_crash_matrix
+hirsel test harness --frozen --backend cranelift -j 2 --link-only --exact "$law"
 hirsel test harness --frozen --backend cranelift -j 1 --rerun \
-  --exact hirsel.ai/lash@1/laws/test_background_job_crash_matrix
+  --exact "$law"
 ```
 
 The [matrix](../harness/job_laws.hirsel) injects one I/O error per run,

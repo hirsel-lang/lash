@@ -62,7 +62,10 @@ def run(name, out):
     if name.startswith("eval-"):
         command += ["--backend", "eval"]
     else:
-        command += ["--backend", "cranelift", "--no-cache-write", "-j", "1"]
+        # These single-test Place builds spend most of their time compiling
+        # Runner. Give the compiler two workers without grouping the tests.
+        jobs = "2" if strength == "conforms" else "1"
+        command += ["--backend", "cranelift", "--no-cache-write", "-j", jobs]
     if strength:
         command += ["--laws", "--coverage-runs", "--coverage-out", out / (name + ".coverage")]
     elif name == "transport":
