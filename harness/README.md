@@ -15,7 +15,7 @@ You need Node.js 24 or later and an installed Hirsel toolchain (see
 `hirsel` from `PATH`, or the executable named by `HIRSEL`. Run the commands
 below from the repository root.
 
-Run the offline check first. The script builds a debug gateway with
+Run the offline check first. The script builds a temporary gateway with
 a 2 GiB build root limit and starts it on loopback. The TypeScript client sends
 a chat, forks it, pins the fork before submit, projects a cache diff, and settles
 a release proposal.
@@ -23,6 +23,9 @@ a release proposal.
 ```sh
 harness/serve.sh --scripted
 ```
+
+The scripted run skips the temporary source bundle. For a persistent map,
+follow the [debug bundle instructions](../tests/VERIFY.md#diagnosing-a-failure).
 
 Expect a passing Store check for the saved note, `Chat SAVED`, `Fork 1 FORKED`,
 a cache diff whose first changed section is `release-preview`, and
