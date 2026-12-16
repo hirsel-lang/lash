@@ -35,6 +35,29 @@ done
 - **replay** records the unseeded simulated transport test and requires
   a sealed replay, using Hirsel's temporary recording.
 
+## Background job crash matrix
+
+Run the full sweep without a campaign seed.
+
+```sh
+hirsel test harness --frozen --backend cranelift -j 1 --rerun \
+  --exact hirsel.ai/lash@1/laws/test_background_job_crash_matrix
+```
+
+The [matrix](../harness/job_laws.hirsel) injects one I/O error per run,
+starting at filesystem operation zero. It cuts the simulated disk after
+the first Place ends and reopens it with the same provider. The sweep
+continues until the operation falls past the clean run. It requires both
+a published answer and an unresolved charge across the cuts, a resumed
+poll, and no duplicate creates.
+
+The test drives wall time and monotonic time together when all tasks
+are waiting. A one-millisecond wake keeps the next poll reachable even
+when only wall alarms remain. Each Place has five virtual seconds to stop
+on its own. A timeout reports the operation number and which Place stalled.
+The separate **reopen** check uses the host clock and interrupts a live
+Place on each side of the ticket commit.
+
 ## Lean
 
 Use a clean checkout of Hirsel at the commit in [hirsel.rev](../hirsel.rev).

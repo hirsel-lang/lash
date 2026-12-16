@@ -704,7 +704,50 @@ fn test_background_job_reopen_at_ticket(
 // when the fence committed and the ticket did not. No case sends a second
 // create or a cancel. The sweep must see both ends and a poll resumed by the
 // second life of a job the first life created.
-type JobCut: send = JobReached(bool, bool, bool, bool) | JobBeyond
+type JobCut: send = JobReached(bool, bool, bool, bool) | JobBeyond | JobStalled(String)
+
+// Store schedules polls against wall time. Runner arms monotonic timers.
+// Advance both only when the Place and its providers are all waiting.
+fn job_matrix_time(take ticks: ClockHand) waits {
+    let mut hand = take ticks
+    loop {
+        if let Some(at) = clock.idle_armed(mut hand) {
+            clock.set_wall(mut hand, 1000000u64 + at / 1000000u64)
+            clock.advance_to(mut hand, at)
+        }
+    }
+}
+
+fn job_matrix_life(
+    tasks: Tasks,
+    take config: runner.PlaceConfig[Grants, lash.Handles, Services, ()],
+    phase: String,
+) -> Result[Result[runner.Ended, runner.StartError], String] waits {
+    let (take listen, _dialing) = result.unwrap(runner.local_listen())
+    let mut local = take config
+    local.listen = take listen
+    let time = local.clock
+    let (running, _stop, _) = launch(tasks, take local)
+    // Wall alarms alone do not arm clock.idle_armed. Keep a monotonic
+    // wake at the first poll interval until the Place stops by itself.
+    let until = std.clock.deadline_after_ms(host.mono_ns(time), 5000u64)
+    let mut current = Some(take running)
+    while let Some(take life) = replace(mut current, None) {
+        match task.try_join(take life) {
+            Ok(Ok(take ended)) => return Ok(take ended),
+            Ok(Error(Failed(causes))) => return Error(std.task.causes_text(causes)),
+            Ok(Error(_)) => return Error("Place cancelled"),
+            Error(take active) => {
+                current = Some(take active)
+            },
+        }
+        if host.mono_ns(time) >= until {
+            return Error("\(phase) Place did not stop in 5 virtual seconds")
+        }
+        std.clock.sleep_ns(time, 1000000u64)
+    }
+    fail("lost Place handle")
+}
 
 fn job_matrix_case(
     clock: Clock,
@@ -722,11 +765,7 @@ fn job_matrix_case(
     std.sim.world.script(mut faults, site, Eio)
     let (services, models, peers) = job_services(tasks, clock, 1u64, "OK", 0u64, None)
     let (first_dir, first_server) = mount(tasks, clock, take seeded, take faults)
-    let (
-        first,
-        _stop_first,
-        _,
-    ) = launch(
+    let first = job_matrix_life(
         tasks,
         settings_of(
             code.describe(bg_place),
@@ -740,10 +779,10 @@ fn job_matrix_case(
             copy_services(services),
             Some(MATRIX_IDLE_MS),
         ),
+        "first",
     )
-    let first_ended = match task.join(take first) {
-        Ok(_) => true,
-        _ => false
+    if let Error(take why) = take first {
+        return JobStalled(take why)
     }
     let (image, after) = unmount(take first_dir, take first_server)
     let first_ledger = ledger(services)
@@ -755,11 +794,7 @@ fn job_matrix_case(
         std.sim.fs.crash(mut cut, mut cutting)
     }
     let (second_dir, second_server) = mount(tasks, clock, take cut, std.sim.world.plan(0u64))
-    let (
-        second,
-        _stop_second,
-        _,
-    ) = launch(
+    let second = job_matrix_life(
         tasks,
         settings_of(
             code.describe(bg_place),
@@ -773,8 +808,10 @@ fn job_matrix_case(
             copy_services(services),
             Some(MATRIX_IDLE_MS),
         ),
+        "second",
     )
-    let second_ended = match task.join(take second) {
+    let second_ended = match take second {
+        Error(take why) => return JobStalled(take why),
         Ok(Ok(Stopped(_))) => true,
         _ => false
     }
@@ -803,8 +840,7 @@ fn job_matrix_case(
         && e.next_pos == 2u64
         && spent(e, 0u64, 4096u64)
         && e.ledger.creates == 1u64
-    let ok = first_ended
-        && second_ended
+    let ok = second_ended
         && (answered || doubted)
         && e.ledger.creates <= 1u64
         && e.ledger.stops == 0u64
@@ -823,7 +859,6 @@ fn job_matrix_case(
 }
 
 type JobMatrixJob: send {
-    clock: Clock,
     random: Random,
     tasks: Tasks,
     net: Net,
@@ -833,12 +868,23 @@ type JobMatrixJob: send {
 }
 
 fn job_matrix_job(take job: JobMatrixJob) -> JobCut waits {
-    job_matrix_case(job.clock, job.random, job.tasks, job.net, job.telemetry, job.site, job.cut)
+    let (time, take hand) = provide.clock(0u64, 1000000u64)
+    let ticking = task.spawn(job.tasks, bytes 65536u64, take hand, job_matrix_time)
+    let result = job_matrix_case(
+        time,
+        job.random,
+        job.tasks,
+        job.net,
+        job.telemetry,
+        job.site,
+        job.cut,
+    )
+    let _ = task.cancel_join(take ticking)
+    take result
 }
 
 @test
 fn test_background_job_crash_matrix(
-    clock: Clock,
     random: Random,
     tasks: Tasks,
     net: Net,
@@ -849,11 +895,12 @@ fn test_background_job_crash_matrix(
     let mut doubts = 0u64
     let mut resumes = 0u64
     loop {
-        let job = JobMatrixJob(clock, random, tasks, net, telemetry, site: site, cut: site + 1u64)
+        let job = JobMatrixJob(random, tasks, net, telemetry, site: site, cut: site + 1u64)
         match result
             .unwrap(task
             .join(task.spawn(tasks, bytes MATRIX_CASE_BYTES, take job, job_matrix_job))) {
             JobBeyond => break,
+            JobStalled(why) => return Error("filesystem operation \(site): \(why)"),
             JobReached(false, _, _, _) => {
                 let mut why = string.from("background job crash matrix: filesystem operation ")
                 string.push(mut why, "\(site)")
