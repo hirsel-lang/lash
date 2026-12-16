@@ -2,7 +2,7 @@
 
 `lash.hpkg-set` is the output of `hirsel vendor . --archive vendor/lash.hpkg-set`.
 It contains the published library frames referenced by [hirsel.lock](../hirsel.lock).
-The development compiler uses package encoding 7, and some of these roots are
+These libraries use package encoding 7. Some of their roots are
 unavailable from the public registry. Import checks the exact lock and every
 library before admitting the closure. Regenerate it with the pinned compiler
 whenever the lock changes. Never edit the binary or lock manually.

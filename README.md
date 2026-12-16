@@ -15,7 +15,7 @@ Run the commands below from the workspace root.
 ## The Hirsel toolchain
 
 Use the Hirsel main commit in [hirsel.rev](hirsel.rev). The workspace requires
-the 0.6.0 package format (encoding 7) and Runner protocol `hirsel.17`. The
+the 0.6.0 package format and Runner protocol `hirsel.17`. The
 [CI setup](.github/actions/setup-hirsel/action.yml) builds the Linux toolchain
 from that commit. To use your own build, put the output directory from
 `buck2 build --show-simple-output //:hirsel-toolchain-linux-dist` on PATH.
@@ -47,28 +47,26 @@ can resume accepted background jobs under an explicitly bound OpenAI project.
 
 The same commands take `notes`, `harness/serve`, `harness/ts-client/gateway`,
 `lash_hub`, and `lash_session`. To exercise both Places on a local Fleet with the
-scripted notes model, install Python’s `cryptography` package for Ed25519
-verification and run the suite for each backend.
+scripted notes model, run the suite for each backend.
 
 ```sh
 python3 tests/run_fleet_openwebui.py --backend cranelift
 python3 tests/run_fleet_openwebui.py --backend llvm
 ```
 
-`deployment/stack.hcfg` deploys the Hub with a process-isolated class of up to
-256 session Places that may fork. Its recipes are unbound. Build both Places into
-one code store and bind their recipes.
+[app.hirsel](app.hirsel) declares the Hub and up to 256 process-isolated
+session Places that may fork. Build both recipes into one code store.
 
 ```sh
 hub=$(hirsel build lash_hub --frozen --backend cranelift --emit recipe --code-store OUT/code)
 session=$(hirsel build lash_session --frozen --backend cranelift --emit recipe --code-store OUT/code)
-hirsel stack bind deployment/stack.hcfg --recipe lash-hub=$hub --recipe lash-session=$session \
-  -o OUT/stack.hcfg
 ```
 
-A recipe takes its grants from its package's `hirsel.hcfg`. The Stack repeats
-them, so change both together. Deploy checks the Hub's grants against its recipe,
-and the session grants are the class ceiling. The sealed secret names are
+Each package declares its grants and build root limit in `hirsel.hcfg`.
+The App’s class declaration gives the Hub its `sessions` handle. Declaring
+the same handle as a delegated `Places` grant makes deployment fail.
+Deploy checks the Hub’s grants against its recipe and uses the session
+grants as the class ceiling. The sealed secret names are
 `lash_gateway_token` and `lash_jwt` for the Hub and `lash_api_key` for the
 session template.
 
@@ -87,9 +85,17 @@ code objects and restore workspace as well as Store data. Set the Hub’s listen
 address when planning the deployment.
 
 ```sh
-hirsel deploy OUT/stack.hcfg --code-store OUT/code --plan \
+hirsel deploy app.hirsel --code-store OUT/code --plan \
+  --recipe "lash-hub=$hub" --recipe "lash-session=$session" \
+  --set deploy.trusted.lash-hub=true \
   --set deploy.listen.lash-hub=127.0.0.1:18083
 ```
+
+For a local check before submitting, add `--offline --json`. Verify that
+`result.unchecked` and `result.unresolved` are empty. The nested
+`result.app.unresolved` can still list bound recipes as unverified until
+the host checks them. Set the Hub’s trust flag only for recipes you have
+reviewed.
 
 Approve the creation and admission plans through the pinned operator context.
 Submit the admission approval in the command’s default nonblocking mode. When
@@ -101,16 +107,17 @@ it prints, which carries the same `--request-id`.
 hirsel fleet place --group lash-hub --place 1 --context local
 hirsel op get DEPLOY_OPERATION --context local --wait
 python3 -c 'import secrets; print(secrets.randbits(64))' > OUT/history-request
-python3 deployment/retain-session-history.py --context local --days 1 --class-incarnation 1 \
-  --request-id "$(cat OUT/history-request)" DEPLOY_OPERATION
+hirsel fleet class-history --context local --group lash-hub@1 --class sessions@1 \
+  --days 1 --request-id "$(cat OUT/history-request)" --json
 ```
 
-Decide the class’s signed history retention after the Hub installs and before
-the first chat creates a source for forks. The example assumes a newly installed
-class with incarnation 1. Supply the actual incarnation on later deployments.
-The rollout name alone cannot establish it. Save a new request ID for each
-decision. Retry only the last command after a lost reply. The receipt verifies
-the signed prefix at the time of that request. It cannot establish the latest
-policy or its installation. Repeating the same days can return an earlier
-`policy_request` alongside the submitted `request_id`. OpenWebUI connects to
-the Hub’s loopback listener at `/v1`.
+Set session history retention after the Hub installs and before the first
+chat. The example uses the first Hub and sessions class on a fresh Fleet.
+On later deployments pin the actual incarnations of both. Hirsel checks them
+against one Catalog snapshot and verifies the signed policy prefix.
+Save a new request ID for each decision. If the reply is lost, retry the same
+command with the saved ID. A replay returns the original prefix. It cannot
+establish the current policy or installation. An equal-days decision can
+return an earlier `revision_request` alongside the submitted `request_id`.
+
+OpenWebUI connects to the Hub’s loopback listener at `/v1`.

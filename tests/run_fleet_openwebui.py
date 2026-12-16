@@ -82,9 +82,42 @@ class LocalFleet:
             require(len(recipe) == 64 and all(c in "0123456789abcdef" for c in recipe),
                     f"{package} build printed {recipe!r} instead of a recipe")
             recipes[member] = recipe
-        self.command("stack", "bind", "deployment/stack.hcfg",
-                     *(arg for member, recipe in recipes.items() for arg in ("--recipe", f"{member}={recipe}")),
-                     "-o", image / "stack.hcfg")
+        return recipes
+
+    def deployment(self, recipes):
+        store = ["--package-store", self.package_store] if self.package_store else []
+        return [
+            "deploy", ROOT / "app.hirsel", *store, "--code-store", self.work / "image/code",
+            "--recipe", f"lash-hub={recipes['lash-hub']}",
+            "--recipe", f"lash-session={recipes['lash-session']}",
+            "--set", "deploy.trusted.lash-hub=true",
+            "--set", f"deploy.listen.lash-hub={self.http}",
+            "--set", 'deploy.arguments.lash-hub=["--model","scripted"]',
+            "--plan",
+        ]
+
+    def check_plan(self, recipes):
+        deployment = self.deployment(recipes)
+        plan = self.receipt("offline-plan", *deployment, "--offline")
+        result = plan["result"]
+        require(plan["outcome"]["kind"] == "Planned" and result["mode"] == "offline"
+                and result["unchecked"] == [] and result["unresolved"] == [],
+                "offline plan has unchecked roots or unresolved recipes")
+        root, = result["roots"]
+        require(root["group"] == "lash-hub" and root["recipe_resolved"] is True
+                and root["recipe"] == recipes["lash-hub"],
+                "offline App plan did not resolve the built Hub")
+        create = root["create"]
+        require(create["listen"] == self.http and create["args"] == ["--origin", "{origin}", "--model", "scripted"],
+                "offline App plan changed the scripted Hub listener or arguments")
+        child, = create["places"]
+        require(child["param"] == "sessions" and child["code"] == {"pinned": recipes["lash-session"]}
+                and child["room"] == "Process" and child["fork"] is True,
+                "offline App plan lost the session recipe, process isolation or fork permission")
+        require(create["memory_bytes"] == str(2 << 30) and child["memory_bytes"] == str(1 << 30)
+                and child["children"] == "256" and child["retire"] == "keep",
+                "offline App plan changed the memory, session count or retirement policy")
+        return deployment
 
     def seal(self):
         recipient = self.command("secret", "recovery-public", data=secrets.token_bytes(32)).decode().strip()
@@ -128,7 +161,7 @@ class LocalFleet:
                 continue
         raise RuntimeError("could not reap the owned fixture launcher")
 
-    def deploy(self):
+    def deploy(self, deployment):
         print("Deploying the scripted Hub and process-isolated session class", flush=True)
         self.receipt(
             "quota", "host", "quota", "set", "lash-hub", "--groups", 257, "--live", 257,
@@ -137,14 +170,9 @@ class LocalFleet:
             "--fork-workers", 1,
         )
         wait = f"--wait={self.admission_seconds + 30}s"
-        plan = self.receipt(
-            "stack-plan", "deploy", self.work / "image/stack.hcfg", "--code-store", self.work / "image/code",
-            "--set", f"deploy.listen.lash-hub={self.http}",
-            "--set", 'deploy.arguments.lash-hub=["--model","scripted"]',
-            "--plan", wait,
-        )
+        plan = self.receipt("app-plan", *deployment, wait)
         root, = plan["result"]["roots"]
-        require(root["group"] == "lash-hub", "scripted Stack plan targets a different root")
+        require(root["group"] == "lash-hub", "scripted App plan targets a different root")
         operation = root["operation"]
         for stage in ("creation", "admission"):
             observed = self.receipt(f"{stage}-plan", "op", "get", operation, wait, codes=(0, 75))
@@ -181,14 +209,35 @@ class LocalFleet:
         require(resent == placed, f"resent Placement {request} answered {resent}, committed {placed}")
         approved = self.receipt("installation", "op", "get", operation, wait, codes=(0, 75))
         require(approved["result"]["phase"] == "installed", "scripted Hub approval lacked an installed receipt")
-        history_id = str(secrets.randbits(64))
-        (self.work / "session-history-request").write_text(history_id)
-        with (self.work / "session-history.json").open("w") as receipt:
-            subprocess.run([
-                ROOT / "deployment/retain-session-history.py", "--hirsel", self.hirsel,
-                "--context", "local", "--days", "1", "--request-id", history_id,
-                "--class-incarnation", "1", operation,
-            ], cwd=ROOT, env=self.env, stdout=receipt, timeout=60, check=True)
+        installed = approved["target"]
+        require(approved["operation"]["id"] == operation and installed["group"] == "lash-hub",
+                "installed operation does not name this Hub")
+        self.decide_history(installed["incarnation"])
+
+    def decide_history(self, incarnation):
+        # This fixture creates the first sessions class in an empty Fleet.
+        request = str(secrets.randbits(64))
+        (self.work / "session-history-request").write_text(request)
+        command = ["fleet", "class-history", "--context", "local",
+                   "--group", f"lash-hub@{incarnation}", "--class", "sessions@1",
+                   "--days", 1, "--request-id", request]
+        decision = self.receipt("session-history", *command)
+        require(decision["outcome"] == {"kind": "HorizonPolicyDecided", "effect": "committed"}
+                and decision["operation"]["request_id"] == request,
+                "class history decision was not committed under the submitted request")
+        result = decision["result"]
+        require(result["incarnation_source"] == "pinned_catalog_snapshot"
+                and (result["group"], result["group_incarnation"]) == ("lash-hub", str(incarnation))
+                and (result["class"], result["class_incarnation"]) == ("sessions", "1"),
+                "class history decision names another Hub or sessions class")
+        require(result["request_id"] == request and result["days"] == 1
+                and result["revision"] == str(len(result["prefix"])) and result["prefix"]
+                and result["prefix"][-1]["request"] == result["revision_request"]
+                and result["prefix"][-1]["days"] == 1
+                and result["no_op"] == (result["revision_request"] != request),
+                "class history receipt lost the request or the signed revision")
+        replay = self.receipt("session-history-replay", *command)
+        require(replay["result"] == result, "class history retry returned another signed prefix")
 
     def ready(self, fleet):
         deadline = time.monotonic() + 30
@@ -211,10 +260,10 @@ class LocalFleet:
         raise RuntimeError(f"scripted Hub did not serve /health and report ready ({last_probe})")
 
     def run(self, args):
-        self.build()
+        deployment = self.check_plan(self.build())
         self.seal()
         self.start()
-        self.deploy()
+        self.deploy(deployment)
 
         def restart():
             self.stop()
