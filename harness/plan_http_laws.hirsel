@@ -728,7 +728,7 @@ pub fn with_plan_origin(
     expected: Bytes,
     response: String,
     run: scoped fn(Net) -> Result[(), String] waits,
-) -> Result[(), String] waits {
+) -> Result[u64, String] waits {
     let (initial, sim_clock) = std.sim.world.new(0u64, 0u64, 0u64)
     let mut world = take initial
     let plan = std.sim.world.detach(mut world)
@@ -761,8 +761,11 @@ pub fn with_plan_origin(
     let sends = task.join(take link)
     let _ = task.join(take timer)
     result1?
-    let Ok((got, 1u64)) = observed else {
+    let Ok((got, count)) = observed else {
         return Error("plan POST count")
+    }
+    if count != 1u64 {
+        return Error("unexpected plan POST count")
     }
     if got != expected {
         return Error("plan POST bytes")
@@ -770,7 +773,7 @@ pub fn with_plan_origin(
     let Ok(1u64) = sends else {
         return Error("plan protected header count")
     }
-    Ok(())
+    Ok(count)
 }
 
 @test

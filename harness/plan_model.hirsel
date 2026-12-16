@@ -16,13 +16,13 @@ const PLAN_COMPLETE_CACHE_READ: u64 = 4u64
 
 const PLAN_COMPLETE_REASONING: u64 = 2u64
 
-const PLAN_FAIL_INPUT: u64 = 10u64
+const PLAN_FAIL_INPUT: u64 = 120u64
 
-const PLAN_FAIL_OUTPUT: u64 = 3u64
+const PLAN_FAIL_OUTPUT: u64 = 45u64
 
-const PLAN_FAIL_CACHE_READ: u64 = 4u64
+const PLAN_FAIL_CACHE_READ: u64 = 20u64
 
-const PLAN_FAIL_REASONING: u64 = 1u64
+const PLAN_FAIL_REASONING: u64 = 10u64
 
 // OpenAI Responses reports cached input and reasoning output as subtotals of
 // input and output tokens; they never add a second copy of parent tokens.
@@ -865,7 +865,7 @@ fn test_plan_protocol_closes() -> Result[(), ()] {
 
 // ---- observable boundary for network + Store conformance ----
 
-type PlanSettlement: key {
+type PlanSettlement: key + send {
     attempts: u64,
     known: u64,
     reserved: u64,
@@ -955,7 +955,7 @@ fn plan_diverges(trace: List[std.model.Seen[(), PlanEvent]]) -> bool {
 @test
 fn test_plan_protocol_conformance_and_boundaries() -> Result[(), ()] {
     // Cached and reasoning subtotals never add a second copy of parent tokens.
-    if plan_complete_tokens() != 15u64 || plan_fail_tokens() != 13u64 {
+    if plan_complete_tokens() != 15u64 || plan_fail_tokens() != 165u64 {
         return fail("plan usage subtotals were double-counted")
     }
     // Conforming traces across every durable boundary from CASES.md.
@@ -1035,7 +1035,7 @@ fn test_plan_protocol_conformance_and_boundaries() -> Result[(), ()] {
             posts: 1u64,
             settlement: PlanSettlement(
                 attempts: 1u64,
-                known: 13u64,
+                known: 165u64,
                 reserved: 0u64,
                 unresolved: 0u64,
                 unknown_spend: false,

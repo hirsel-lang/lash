@@ -11,6 +11,8 @@ CHECKS = {
     "budget": ("notes", "local/notes@1/main/test_read_budget_domain", "held"),
     "protocol": ("harness", JOBS + "job_protocol_closes", "closed"),
     "plan-protocol": ("harness", JOBS + "plan_protocol_closes", "closed"),
+    "plan-reopen": ("harness", JOBS + "plan_runner_reopen_and_pause", "conforms"),
+    "plan-failed": ("harness", JOBS + "plan_runner_failed_after_calls", "conforms"),
     "reopen": ("harness", JOBS + "background_job_reopen_at_ticket", "conforms"),
     "deadline": ("harness", JOBS + "background_job_deadline_turns_to_cleanup", "conforms"),
     "capacity": ("harness", JOBS + "background_job_answer_over_capacity_polls_and_never_recreates", "conforms"),

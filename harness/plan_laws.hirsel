@@ -152,7 +152,38 @@ fn enqueue_plan(mut tx: store.Tx, h: lash.Handles) -> Result[(), lash.Refused] {
     Ok(())
 }
 
-fn inspect_plan(mut tx: store.Tx, h: lash.Handles) -> Result[(), lash.Refused] {
+// Observe the first model effect on the reopened Store. The simulated
+// peer counts actual POSTs independently of attempts in the effect row.
+fn first_settlement(
+    tx: store.Tx,
+    h: lash.Handles,
+    spend: lash.Spend,
+    known: bool,
+) -> Result[PlanSettlement, lash.Refused] {
+    let k = lash.EffectKey(run: 0u64, round: 0u64, kind: lash.MODEL, ordinal: 0u64)
+    let Some(e) = lash.test_fetch_effect(tx, h, k) ?=> |_| Storage else {
+        return Error(Storage)
+    }
+    let published = match e.phase {
+        ModelAt(_) => true,
+        _ => false,
+    }
+    let paused = match lash.plan_stop(tx, h, alice(), None)? {
+        Some((stop, _, _)) => stop == k,
+        None => false,
+    }
+    Ok(PlanSettlement(
+        attempts: e.dispatches,
+        known: spend.known,
+        reserved: spend.reserved,
+        unresolved: spend.unresolved,
+        unknown_spend: !known,
+        published: published,
+        paused_account: paused,
+    ))
+}
+
+fn inspect_plan(mut tx: store.Tx, h: lash.Handles) -> Result[PlanSettlement, lash.Refused] {
     let agent = plan_agent()
     lash.open_plan_session(mut tx, h, plan_identity(), agent.backend, All)?
     let Some((key, f, NoCharge)) = lash.plan_stop(tx, h, alice(), None)? else {
@@ -231,10 +262,10 @@ fn inspect_plan(mut tx: store.Tx, h: lash.Handles) -> Result[(), lash.Refused] {
     if option.is_some(lash.plan_stop(tx, h, alice(), None)?) {
         return Error(Conflict)
     }
-    Ok(())
+    first_settlement(tx, h, first.spend, m.tokens.known)
 }
 
-fn inspect_limited(mut tx: store.Tx, h: lash.Handles) -> Result[(), lash.Refused] {
+fn inspect_limited(mut tx: store.Tx, h: lash.Handles) -> Result[PlanSettlement, lash.Refused] {
     let Some((key, f, Report(usage))) = lash.plan_stop(tx, h, alice(), None)? else {
         return Error(Storage)
     }
@@ -265,7 +296,7 @@ fn inspect_limited(mut tx: store.Tx, h: lash.Handles) -> Result[(), lash.Refused
             return Error(Conflict)
         }
     }
-    Ok(())
+    first_settlement(tx, h, run.spend, m.tokens.known)
 }
 
 fn check_plan_runner(
@@ -295,7 +326,7 @@ fn check_plan_runner(
     } else {
         "data: {\"type\":\"response.completed\",\"response\":{\"id\":\"resp_law1\",\"status\":\"completed\",\"output\":[{\"type\":\"message\",\"id\":\"msg_1\",\"role\":\"assistant\",\"phase\":\"final_answer\",\"status\":\"completed\",\"content\":[{\"type\":\"output_text\",\"text\":\"welcome\"}]}],\"usage\":{\"input_tokens\":10,\"output_tokens\":5,\"total_tokens\":15}}}\n\n"
     }
-    provider.with_plan_origin(
+    let posts = provider.with_plan_origin(
         tasks,
         clock,
         expected,
@@ -345,10 +376,10 @@ fn check_plan_runner(
     }
     result.unwrap(store.close(take after))
     result.unwrap(std.dir.remove_all(parent, name))
-    let Committed(_) = state else {
+    let Committed(saved_state) = state else {
         return Error("meter or pause after cold reopen")
     }
-    Ok(())
+    check_plan_trace(PlanEnd(posts: posts, settlement: saved_state.value, derived: false))
 }
 
 @test

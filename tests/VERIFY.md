@@ -7,7 +7,7 @@ each law established.
 
 ```sh
 out=$(mktemp -d)
-for check in protocol plan-protocol budget eval-protocol eval-plan-protocol eval-budget transport replay plan-transport plan-replay reopen deadline capacity; do
+for check in protocol plan-protocol budget eval-protocol eval-plan-protocol eval-budget transport replay plan-transport plan-replay plan-reopen plan-failed reopen deadline capacity; do
   python3 -B tests/evidence.py "$check" "$out" || exit 1
 done
 ```
@@ -59,9 +59,10 @@ done
 - **replay** and **plan-replay** require sealed replay of the corresponding
   unseeded simulated transport test. Use a kit with the matching recording
   runtime for replay, coverage and law witnesses.
-- The two `test_plan_runner_*` laws use a disk Store, real Runner and simulated
-  origin. They reopen after account changes and a streamed usage limit,
-  checking the single observed POST, sticky pause, queue and token totals.
+- **plan-reopen** and **plan-failed** compare the POST count observed at
+  the simulated origin and the first model effect read from the reopened
+  Store with the plan model. They also check a mismatched account grant,
+  a streamed usage limit after finalized calls, the queue, pause and token totals.
 
 ## Guarded session forks
 
