@@ -47,12 +47,26 @@ jobs:
             hirsel audit "$member" --locked
           done
           hirsel pack harness --frozen -o "$RUNNER_TEMP/lash.hpkg"
+      - name: Check the packed library in an offline consumer
+        working-directory: ${{ runner.temp }}
+        run: |
+          mkdir offline
+          cd offline
+          hirsel new consumer
+          cd consumer
+          cp "$RUNNER_TEMP/lash.hpkg" .
+          export HIRSEL_CACHE_DIR="$RUNNER_TEMP/consumer-cache"
+          hirsel add ./lash.hpkg --offline --allow Dir,Net,Clock,Random,Tasks,Secret,Cred,Places,Seed,Telemetry </dev/null
+          cat "$GITHUB_WORKSPACE/tests/plan_consumer.hirsel" >> main.hirsel
+          hirsel check . --frozen
+          hirsel vendor . --output frames
+          hirsel check . --frozen --package-store frames
       - name: Add Lash to a new consumer
         working-directory: ${{ runner.temp }}
         run: |
           hirsel new consumer
           cd consumer
-          hirsel add "github:$GITHUB_REPOSITORY/harness@$GITHUB_SHA" --allow Dir,Net,Clock,Random,Tasks,Secret,Cred,Places,Seed </dev/null
+          hirsel add "github:$GITHUB_REPOSITORY/harness@$GITHUB_SHA" --allow Dir,Net,Clock,Random,Tasks,Secret,Cred,Places,Seed,Telemetry </dev/null
 
   laws:
     runs-on: ubuntu-24.04

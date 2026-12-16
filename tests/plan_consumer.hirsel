@@ -1,0 +1,23 @@
+// Compiled outside the Lash workspace against the exported package frames.
+// An application can construct a plan agent without a credential at startup.
+fn offline_access(
+    _grants: (),
+    _request: lash.AccessRequest,
+) -> Result[lash.Access, lash.AccessFault] waits {
+    Error(Disconnected)
+}
+
+fn tool_only(_grants: ()) -> () {
+    ()
+}
+
+pub fn selected_agent(
+    take choice: lash.provider.Choice,
+) -> Result[lash.Agent[(), ()], lash.Refused] {
+    let backend = lash.chatgpt(
+        take choice,
+        code.describe(offline_access),
+        code.describe(tool_only),
+    )?
+    Ok(lash.agent("assistant", take backend, ()))
+}
