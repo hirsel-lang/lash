@@ -369,16 +369,18 @@ and the front and workers can be configured without it.
 
 The Hub keeps its agent, source rows and proposals in its own store. After
 selecting a filed proposal, it calls `lash.release.publish_step` with its open
-`Places` grant, the child's key and expected PlaceKey, the Runner entries it calls on that child and
-the fates it chooses for held runs. It must include the workspace lockfile in
+`Places` grant, the child's key, the birth and activation from `places.inspect`,
+a stable 16-byte request ID, the required Runner entries and the fates for
+held runs. Persist these inputs before the move. Replay an outstanding
+`Moving(InDoubt)` with the original inputs, even if the child has since moved. It must include the workspace lockfile in
 the proposed source. The class's approved grants and package roots govern
 admission.
 
 The step checks the published template's entry kinds and keys, including both
 codec fingerprints, before it moves the child. It records a completed move or
 terminal refusal in the Hub's store and resumes the parked tool call. For an
-outstanding move with `Unsettled`, the Hub can choose fates and call again or
-settle the proposal as rejected. Serialize attempts for each child and keep
+outstanding move with `Unsettled`, the Hub can choose fates under a fresh
+request ID or settle the proposal as rejected. Serialize attempts for each child and keep
 the proposed source available until the step settles.
 
 ## Provider wire formats
@@ -655,6 +657,17 @@ tenant. The decoder rejects a different partition, tenant or extra components.
 its own launcher-issued grant with `class_session` and passes the result to
 `start_class_session` in its initialization transaction. Repeating startup
 keeps the existing session and reader policy.
+
+To fork, first call `inspect_class_session(class, parent)`. Save its PlaceKey,
+the version, destination and a 16-byte request ID before resolving the cut.
+Call `resolve_class_cut(class, parent, expected_source, version, request_id)`
+and persist the returned CutId. Then call
+`fork_class_session(class, id, seed, parent, expected_source, cut, request_id)`.
+The two operations have separate ID namespaces. Lash checks the returned
+cut before exposing the child's reach. On `InDoubt`, repeat only the uncertain
+operation with the same arguments. Looking up the parent again may select
+a later birth or fail after retirement. The Hub reports unresolved forks as
+HTTP 504 with code `fork_in_doubt`. Retry the same chat request.
 
 Register `local_usage_query` with the child's Runner to expose a snapshot of
 the session's counters. It checks the bound caller's reader grant and both

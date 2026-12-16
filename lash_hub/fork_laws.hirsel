@@ -1,0 +1,37 @@
+@test
+fn test_fork_request_identity() {
+    let a = lash.SessionIdentity(tenant: b"a", session: b"bc")
+    let b = lash.SessionIdentity(tenant: b"ab", session: b"c")
+    let c = lash.SessionIdentity(tenant: b"a", session: b"bd")
+    let id = request_id(a)
+    assert(list.len(id) == 16u64)
+    assert(id != request_id(b) && id != request_id(c))
+    let codec: std.codec.Codec[lash.SessionIdentity] = std.codec.of()
+    let mut raw: Bytes = list.new()
+    result.unwrap(std.codec.encode(codec, mut raw, a))
+    assert(id == request_id(result.unwrap(std.codec.decode(codec, raw))))
+}
+
+@test
+fn test_fork_lost_confirmation(clock: Clock) -> Result[(), String] waits {
+    let mut uncertain = false
+    retry_fork(clock, deadline(clock, 1000u64), mut uncertain, InDoubt) ?=> |_| "did not replay"
+    if !uncertain {
+        return Error("forgot the lost reply")
+    }
+    let transient: List[places.ForkRefused] = [Busy, Unpublished, Unavailable]
+    for why in transient {
+        let Error(InDoubt) = retry_fork(clock, 0u64, mut uncertain, why) else {
+            return Error("a transient answer erased ambiguity")
+        }
+    }
+    let Error(Conflict) = retry_fork(clock, 0u64, mut uncertain, Conflict) else {
+        return Error("retried a changed intent")
+    }
+    if fork_status(InDoubt) != 504u16
+        || fork_status(Conflict) != 409u16
+        || final_state("in_doubt") {
+        return Error("ambiguous response cannot be reconciled")
+    }
+    Ok(())
+}

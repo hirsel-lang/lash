@@ -16,7 +16,14 @@ type Branch: codec + send {
     origin: Option[ForkEdge],
 }
 
+type ForkIntent: codec + send {
+    parent: u64,
+    count: u64,
+    cut: Option[places.CutId],
+}
+
 type Chat: codec + send {
+    pending: Option[ForkIntent],
     active: u64,
     branches: List[Branch],
 }

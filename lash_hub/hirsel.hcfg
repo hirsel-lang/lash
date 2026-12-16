@@ -3,7 +3,7 @@ pkg_v1.Package(
     version: "1.0.0",
     min_hirsel: "0.6.0",
     charge: ChargeV1,
-    sources: [("main.hirsel", "main"), ("router.hirsel", "main"), ("chat.hirsel", "main"), ("native.hirsel", "main"), ("trial.hirsel", "main")],
+    sources: [("main.hirsel", "main"), ("router.hirsel", "main"), ("chat.hirsel", "main"), ("fork.hirsel", "main"), ("native.hirsel", "main"), ("trial.hirsel", "main")],
     dependencies: [
         ("session", Path(package: "local/lash_session", major: 1, path: "../lash_session", authority: [Dir, Net, Clock, Random, Telemetry, Tasks, Stdout, Secret, Cred, Stderr, Args, Seed])),
         ("notes", Path(package: "local/notes", major: 1, path: "../notes", authority: [Dir, Net, Clock, Random, Telemetry, Tasks, Stdout, Secret, Cred, Stderr, Args])),
@@ -23,5 +23,11 @@ pkg_v1.Package(
         Secret(parameter: "gateway_token", source: Sealed("lash_gateway_token"), policy: "mac"),
         Secret(parameter: "jwt_secret", source: Sealed("lash_jwt"), policy: "verify"),
     ]))),
+    tests: Some(Tests(
+        sources: [("fork_laws.hirsel", "main")],
+        root_limit: Some(33554432),
+        grants: [Clock],
+        runs: [],
+    )),
     place: Some(Place(n_place: Some(1048576))),
 )

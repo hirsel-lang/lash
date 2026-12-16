@@ -29,8 +29,10 @@ even if the parent uses the same profile. An empty fixture also fixes the
 source version and cannot be replaced. The Hub records the original body hash in `input_sha256` for the external grader.
 The separate `request` digest covers the parsed request and identifies
 idempotent retries. A conflicting request with the same trial ID returns 409.
-After interruption submit the same body again to resume. Keep the original
-body bytes for grading. A failed trial disqualifies the experiment.
+After interruption submit the same body again to resume. If a fork confirmation
+is lost, the Hub preserves the root birth and exact cut and leaves the trial
+`in_doubt` until reconciliation. The local client resubmits the same bytes
+once within its original deadline. Keep the original body bytes for grading. A failed trial disqualifies the experiment.
 
 The observed scope fingerprint covers the caller, model and session tool
 narrowing. Independently record the actual deployment grants in the plan.

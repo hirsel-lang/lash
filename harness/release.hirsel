@@ -406,6 +406,8 @@ pub type Child: send {
     class: places.Places,
     key: Bytes,
     expected: places.PlaceKey,
+    activation: u64,
+    request_id: Bytes,
     required: List[platform.launcher.RequiredEntry]
 }
 
@@ -467,6 +469,9 @@ fn publish_tree(
     child: Child,
     fates: places.Fates,
 ) -> Progress waits {
+    if list.len(child.request_id) != 16u64 {
+        return Decided(Rejected("the upgrade request ID must be 16 bytes"))
+    }
     let tree = places.Tree(
         package: string.from(build.package),
         grants: clone(build.grants),
@@ -487,12 +492,17 @@ fn publish_tree(
         places.on(child.class, publication.template),
         child.key,
         child.expected,
+        child.activation,
+        child.request_id,
         fates,
     ) {
         Ok(_) => Decided(Published("child on image \(description.digest:x)")),
         Error(Failed(take why)) => Decided(Rejected(take why)),
         Error(Denied) => Decided(Rejected("the child upgrade was denied")),
         Error(Gone) => Decided(Rejected("the child is gone")),
+        Error(
+            Conflict,
+        ) => Decided(Rejected("the child upgrade conflicts with its original intent")),
         Error(take other) => Outstanding(Moving(take other)),
     }
 }

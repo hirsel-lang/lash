@@ -31,6 +31,20 @@ fn native_route(
             let birth = view child.reach.place
             if let Some(id) = std.http.capture(req, "session") {
                 if places.key_text(birth) == id {
+                    // A listed name may have been retired and reused while paging.
+                    let identity = match lash.class_session_identity(
+                        app.sessions,
+                        tenant,
+                        child.key,
+                    ) {
+                        Ok(take found) => take found,
+                        Error(_) => return error(404u16),
+                    }
+                    match lash.inspect_class_session(app.sessions, identity) {
+                        Ok(current) if current.place == birth => (),
+                        Ok(_) | Error(Gone) | Error(Denied) => return error(404u16),
+                        Error(_) => return error(503u16),
+                    }
                     return native_child(req, app, child, id, credential)
                 }
             } else {

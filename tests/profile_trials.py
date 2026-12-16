@@ -35,17 +35,27 @@ def paired_request(trial, task, tickets):
 def run_trial(fleet, jwt, request):
     data = request_body(request)
     headers = {**fleet.headers(jwt), "Content-Type": "application/json"}
-    with fleet.http("POST", "/v1/trials", headers, data) as response:
-        require(response.status == 202, f"trial submission returned HTTP {response.status}")
-        require(json.load(response)["trial"] == request["trial"], "trial identity changed")
+    def submit():
+        with fleet.http("POST", "/v1/trials", headers, data) as response:
+            require(response.status == 202, f"trial submission returned HTTP {response.status}")
+            require(json.load(response)["trial"] == request["trial"], "trial identity changed")
+
+    submit()
+    replayed = False
     until = time.monotonic() + 180
     while time.monotonic() < until:
         result = fleet.get("/v1/trials/" + request["trial"], jwt)
         require(result["trial"] == request["trial"], "wrong trial")
+        if result["state"] == "in_doubt" and not replayed:
+            require(result["input_sha256"] == hashlib.sha256(data).hexdigest(), "wrong trial input")
+            submit()
+            replayed = True
         if result["state"] in ("done", "failed"):
             require(result["input_sha256"] == hashlib.sha256(data).hexdigest(), "wrong trial input")
             return result
         time.sleep(.2)
+    if replayed:
+        raise TimeoutError(f"trial {request['trial']} did not settle after a lost fork reply")
     raise TimeoutError("scripted trial did not complete")
 
 

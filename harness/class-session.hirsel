@@ -151,14 +151,45 @@ pub fn ensure_class_session_with_context(
     places.ensure(class, class_key(partition, id), raw)
 }
 
+// Inspect only when preparing an intent. Reconciliation must keep the original birth.
+pub fn inspect_class_session(
+    class: places.Places,
+    id: SessionIdentity,
+) -> Result[places.Inspection, places.Refused] waits {
+    places.inspect(class, class_key(places.delegated_prefix(class), id))
+}
+
+pub fn resolve_class_cut(
+    class: places.Places,
+    parent: SessionIdentity,
+    expected_source: places.PlaceKey,
+    version: u64,
+    request_id: Bytes,
+) -> Result[places.CutId, places.ForkRefused] waits {
+    if list.len(request_id) != 16u64 {
+        return Error(Denied)
+    }
+    places.resolve_cut(
+        class,
+        class_key(places.delegated_prefix(class), parent),
+        expected_source,
+        Version(version),
+        EvaluateOnly,
+        request_id,
+    )
+}
+
+// A retry replays the original operation even if the source has since retired.
 pub fn fork_class_session(
     class: places.Places,
     id: SessionIdentity,
     seed: ClassSessionSeed,
     parent: SessionIdentity,
-    version: u64,
+    expected_source: places.PlaceKey,
+    cut: places.CutId,
+    request_id: Bytes,
 ) -> Result[places.Forked, places.ForkRefused] waits {
-    if parent.tenant != id.tenant || parent.session == id.session {
+    if list.len(request_id) != 16u64 || parent.tenant != id.tenant || parent.session == id.session {
         return Error(Denied)
     }
     let context = ClassContext(system: "", parent: Some(clone(parent)))
@@ -166,28 +197,19 @@ pub fn fork_class_session(
     let Some(raw) = encoded((enrollment(seed, context), clone(partition))) else {
         return Error(Denied)
     }
-    places.ensure_from(
+    let forked = places.ensure_from(
         class,
         class_key(partition, id),
         raw,
         class_key(partition, parent),
-        Version(version),
-    )
-}
-
-// The cut a fork of `parent` at `version` selects, resolved without pinning. Compare its
-// `places.cut_id_bytes` with each `Forked.cut` before submitting to any fork.
-pub fn resolve_class_cut(
-    class: places.Places,
-    parent: SessionIdentity,
-    version: u64,
-) -> Result[places.CutId, places.ForkRefused] waits {
-    places.resolve_cut(
-        class,
-        class_key(places.delegated_prefix(class), parent),
-        Version(version),
-        EvaluateOnly,
-    )
+        expected_source,
+        Cut(clone(cut)),
+        request_id,
+    )?
+    if places.cut_id_bytes(forked.cut) != places.cut_id_bytes(cut) {
+        return Error(CutMismatch)
+    }
+    Ok(take forked)
 }
 
 pub fn remove_class_session(

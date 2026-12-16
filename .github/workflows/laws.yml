@@ -70,7 +70,7 @@ jobs:
         env:
           BACKEND: ${{ matrix.backend }}
         run: |
-          for package in harness notes; do
+          for package in harness notes lash_hub; do
             laws="$RUNNER_TEMP/list.json"
             results="$RUNNER_TEMP/results.json"
             hirsel test "$package" --frozen --list --json > "$laws"

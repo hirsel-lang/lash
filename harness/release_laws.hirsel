@@ -227,10 +227,14 @@ fn law_release_proposal_settles(
     let reached = match result.unwrap(places.ensure(class, b"app", b"seed")) {
         Created(take reach) | Exists(take reach) => take reach,
     }
+    let observed = result.unwrap(places.inspect(class, b"app"))
+    assert(observed.place == reached.place)
     let child = release.Child(
         class: class,
         key: b"app",
         expected: clone(reached.place),
+        activation: observed.activation,
+        request_id: b"release-probe-01",
         required: list.new(),
     )
     let fates = places.Fates(all: None, entries: list.new())

@@ -245,6 +245,11 @@ pub fn error_reply(status: u16) -> ErrorReply {
             "invalid_request_error",
             "input_too_large",
         ),
+        504u16 => (
+            "The session fork is in doubt. Retry the same chat request.",
+            "server_error",
+            "fork_in_doubt",
+        ),
         422u16 => ("Lash could not answer this turn.", "server_error", "turn_failed"),
         _ => ("Lash could not complete the request.", "server_error", "unavailable"),
     }

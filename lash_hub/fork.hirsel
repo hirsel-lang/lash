@@ -1,0 +1,85 @@
+// The destination (or trial root for a shared resolution) is fixed before
+// dispatch. Domain separation and length framing keep tenants and arms apart.
+fn request_id(id: lash.SessionIdentity) -> Bytes {
+    let mut raw = b"lash/session-fork/1"
+    std.codec.encode_key(std.codec.key_bytes(), mut raw, id.tenant)
+    std.codec.encode_key(std.codec.key_bytes(), mut raw, id.session)
+    let hash = lash.digest(raw)
+    clone(list.slice(hash, 0u64, 16u64))
+}
+
+// A Busy answer to a replay cannot disprove a previous lost confirmation.
+fn retry_fork(
+    clock: Clock,
+    end: u64,
+    mut uncertain: bool,
+    why: places.ForkRefused,
+) -> Result[(), places.ForkRefused] waits {
+    match why {
+        InDoubt => {
+            uncertain = true
+        },
+        Busy | Unpublished => (),
+        Unavailable if uncertain => (),
+        _ => return Error(clone(why)),
+    }
+    let next = deadline(clock, FORK_RETRY_MS)
+    if next >= end {
+        if uncertain {
+            return Error(InDoubt)
+        }
+        return Error(clone(why))
+    }
+    host.sleep_until(clock, next)
+    Ok(())
+}
+
+fn resolve_retrying(
+    app: App,
+    end: u64,
+    replay: bool,
+    root: lash.SessionIdentity,
+    expected: places.PlaceKey,
+    version: u64,
+    request: Bytes,
+) -> Result[places.CutId, places.ForkRefused] waits {
+    let mut uncertain = replay
+    loop {
+        if host.mono_ns(app.clock) >= end {
+            if uncertain {
+                return Error(InDoubt)
+            }
+            return Error(Busy)
+        }
+        match lash.resolve_class_cut(app.sessions, root, expected, version, request) {
+            Ok(take cut) => return Ok(take cut),
+            Error(why) => retry_fork(app.clock, end, mut uncertain, why)?,
+        }
+    }
+}
+
+fn fork_retrying(
+    app: App,
+    end: u64,
+    replay: bool,
+    id: lash.SessionIdentity,
+    seed: lash.ClassSessionSeed,
+    root: lash.SessionIdentity,
+    expected: places.PlaceKey,
+    cut: places.CutId,
+) -> Result[places.Forked, places.ForkRefused] waits {
+    let request = request_id(id)
+    let mut uncertain = replay
+    loop {
+        if host.mono_ns(app.clock) >= end {
+            if uncertain {
+                return Error(InDoubt)
+            }
+            return Error(Busy)
+        }
+        match lash.fork_class_session(app.sessions, id, seed, root, expected, cut, request) {
+            Ok(take forked) => return Ok(take forked),
+            Error(why) => retry_fork(app.clock, end, mut uncertain, why)?,
+        }
+    }
+}

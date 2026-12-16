@@ -20,6 +20,7 @@ pub fn compose() -> app.App {
                     origin: None,
                     asset_bytes: 0u64,
                     net_allowances: None,
+                    delegation: None,
                 ),
             ),
         ],

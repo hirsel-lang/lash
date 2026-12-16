@@ -15,6 +15,19 @@ fn test_class_session_lifecycle(class: places.Places) -> Result[(), String] wait
     if replay.place != first.place || other.place == first.place {
         return Error("class child identity")
     }
+    let observed = lash.inspect_class_session(class, a) ?=> |_| "inspect"
+    if observed.place != first.place || observed.activation != 1u64 {
+        return Error("inspect returned the wrong birth or activation")
+    }
+    let narrow = places.within(class, b"\x01a")
+    if result.is_ok(lash.inspect_class_session(narrow, b)) {
+        return Error("inspect crossed a restricted tenant prefix")
+    }
+    if let Error(Denied) = lash.resolve_class_cut(class, a, first.place, 1u64, b"short") {
+        ()
+    } else {
+        return Error("accepted a short resolution ID")
+    }
     let changed = lash.ClassSessionSeed(
         model: "replacement",
         narrow: All,
@@ -51,6 +64,11 @@ fn test_class_session_lifecycle(class: places.Places) -> Result[(), String] wait
         return Error("listed key crossed the authenticated tenant")
     }
     lash.remove_class_session(class, a, first.place) ?=> |_| "remove first child"
+    if let Error(Gone) = lash.inspect_class_session(class, a) {
+        ()
+    } else {
+        return Error("retired key was still inspectable")
+    }
     let Ok(Created(reborn)) = lash.ensure_class_session(class, a, seed) else {
         return Error("session was not recreated")
     }
@@ -61,7 +79,8 @@ fn test_class_session_lifecycle(class: places.Places) -> Result[(), String] wait
     let Ok(Exists(still_live)) = lash.ensure_class_session(class, a, seed) else {
         return Error("stale removal retired the replacement")
     }
-    if still_live.place != reborn.place {
+    let replacement = lash.inspect_class_session(class, a) ?=> |_| "replacement inspection"
+    if still_live.place != reborn.place || replacement.place != reborn.place {
         return Error("replacement identity changed")
     }
     let remaining = lash.list_class_sessions(class, b.tenant, None, 4u32) ?=> |_| "other listing"

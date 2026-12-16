@@ -1,9 +1,11 @@
 import copy
 import hashlib
+import io
+from unittest.mock import Mock, patch
 import unittest
 
 from profile_eval import digest, schedule, score
-from profile_trials import paired_request, grade_notes, request_body, screening_tasks
+from profile_trials import paired_request, grade_notes, request_body, run_trial, screening_tasks
 
 
 class PairedEvaluation(unittest.TestCase):
@@ -22,6 +24,26 @@ class PairedEvaluation(unittest.TestCase):
                      attempts=[dict(model=9 if ticket["arm"] == "control" else 4,
                                     tools=1, compute=0, unresolved=0)])
                 for i, ticket in enumerate(schedule(self.plan))]
+
+    @patch("profile_trials.time.sleep")
+    def test_lost_fork_reposts_the_original_trial_once(self, _sleep):
+        fleet = Mock()
+        fleet.headers.return_value = {"x-user": "reader"}
+        request = {"trial": "paired", "prompt": "find"}
+        data = request_body(request)
+        def accepted(*args):
+            response = io.BytesIO(b'{"trial":"paired"}')
+            response.status = 202
+            return response
+        fleet.http.side_effect = accepted
+        fleet.get.side_effect = [dict(trial="paired", state=state,
+                                      input_sha256=hashlib.sha256(data).hexdigest())
+                                 for state in ("in_doubt", "in_doubt", "done")]
+        self.assertEqual(run_trial(fleet, "viewer", request)["state"], "done")
+        self.assertEqual(fleet.http.call_count, 2)
+        first, replay = fleet.http.call_args_list
+        self.assertEqual(first, replay)
+        self.assertEqual(first.args[3], data)
 
     def test_paired_holdout(self):
         report = score(self.plan, self.rows)
