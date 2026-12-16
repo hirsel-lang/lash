@@ -51,13 +51,18 @@ fn test_class_session_lifecycle(class: places.Places) -> Result[(), String] wait
         return Error("listed key crossed the authenticated tenant")
     }
     lash.remove_class_session(class, a, first.place) ?=> |_| "remove first child"
+    lash.remove_class_session(class, a, first.place) ?=> |_| "retry removal while vacant"
     let Ok(Created(reborn)) = lash.ensure_class_session(class, a, seed) else {
         return Error("session was not recreated")
     }
     if reborn.place == first.place {
         return Error("reused birth identity")
     }
-    lash.remove_class_session(class, a, first.place) ?=> |_| "retry old removal"
+    if let Error(Denied) = lash.remove_class_session(class, a, first.place) {
+        ()
+    } else {
+        return Error("stale removal after rebirth was not denied")
+    }
     let Ok(Exists(still_live)) = lash.ensure_class_session(class, a, seed) else {
         return Error("stale removal retired the replacement")
     }
