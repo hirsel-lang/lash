@@ -1,0 +1,529 @@
+// Module provider: the HTTP transport for ChatGPT plan inference and the
+// plan account's model catalog. Both talk to one fixed origin,
+// https://api.openai.com, verified against the system roots. No caller can
+// name another host, port, path or header, and nothing follows a redirect.
+//
+// The caller has already authorized the attempt and passes the account's
+// access token by move. The token is narrowed to `tls_send(api.openai.com)`
+// before any lookup, so a token the app scoped elsewhere fails closed with no
+// connection, and it reaches the wire only as a protected Authorization
+// header. One absolute deadline, computed once from the caller's remaining
+// milliseconds, covers lookup, connect, the TLS handshake, the upload, the
+// response head and every body read.
+//
+// At most one request leaves per call. A failure before any request byte left
+// costs nothing (NoCharge). Once the request may have been sent, a failure
+// with no definite answer keeps the spend unresolved (Unresolved). A 4xx head
+// is a definite admission refusal; any other non-200 head may follow work the
+// server did. The catalog is never billed. No fault carries provider text:
+// only the status, fixed codes and the sanitized `x-request-id`.
+const PLAN_HOST: String = "api.openai.com"
+
+const PLAN_PORT: u16 = 443u16
+
+const PLAN_POLICY: String = "tls_send(api.openai.com)"
+
+const RESPONSES_PATH: String = "/v1/responses"
+
+const MODELS_PATH: String = "/v1/models"
+
+// A response chunk read at a time. The stream is fed and cleared chunk by
+// chunk, so the aggregate bound below costs no memory.
+const READ_BYTES: u64 = 16384u64
+
+// The most models one catalog may list, and the longest slug or label in
+// characters (the DevKit's catalog check).
+const CATALOG_MODELS: u64 = 256u64
+
+const CATALOG_CHARS: u64 = 200u64
+
+// Wire bounds for one exchange. `stream_bytes` bounds the decoded response
+// body of a plan answer. Text and tool arguments may reach 2.25 MiB, a
+// Responses stream carries the output up to three times (deltas, the done
+// item and the terminal response), and JSON escaping can grow a byte to six
+// (`\u00XX`): 40.5 MiB before framing and reasoning, rounded up to 64 MiB.
+// The event, item and text bounds belong to the stream reducer.
+// `error_bytes` bounds an admission refusal body and `catalog_bytes` the
+// model list.
+type PlanLimits: send {
+    stream_bytes: u64,
+    error_bytes: u64,
+    catalog_bytes: u64,
+}
+
+fn plan_limits() -> PlanLimits {
+    PlanLimits(
+        stream_bytes: ps_limits().stream_bytes,
+        error_bytes: 65536u64,
+        catalog_bytes: 1048576u64,
+    )
+}
+
+// A verified connection to the fixed origin, the narrowed token and the
+// absolute deadline. Nothing has been sent on it.
+type PlanLine: send {
+    connection: std.http_client.Connection,
+    token: Secret,
+    deadline: u64,
+}
+
+// Lists the plan account's models in the server's order, keeping only entries
+// meant for a picker (`visibility: "list"`). A choice does not claim tool
+// support: catalog visibility alone does not establish it.
+pub fn models(
+    net: Net,
+    clock: Clock,
+    take token: Secret,
+    account: PlanAccount,
+    deadline_ms: u64,
+) -> Result[List[Choice], lash.ModelFault] waits {
+    catalog(net, clock, take token, account, deadline_ms, plan_limits())
+}
+
+// Sends one prepared plan body and reads its event stream into an answer.
+// The attempt boundary is checked after the connection is ready and
+// immediately before the first request byte.
+pub fn plan_send(
+    net: Net,
+    clock: Clock,
+    take token: Secret,
+    take body: PlanBody,
+    deadline_ms: u64,
+    ctx: runner.TriggerContext,
+    mut sink: Option[preview.Source],
+) -> Result[lash.Answer, lash.ModelFault] waits {
+    check_body(body)?
+    let line = plan_line(net, clock, take token, deadline_ms)?
+    if let Error(_) = runner.trigger_boundary(ctx) {
+        return Error(unsent("attempt_closed", RetryLater))
+    }
+    plan_post(take line, take body, plan_limits(), mut sink)
+}
+
+// ---- faults ----
+// Nothing left: no spend, and the same request may be tried as new work.
+fn unsent(code: String, recovery: lash.Recovery) -> lash.ModelFault {
+    plan_fault(0u16, "transport", code, "", "", recovery, NoCharge)
+}
+
+fn wire_code(e: std.http_client.Error) -> String {
+    match e {
+        Deadline => "deadline",
+        Cancelled => "cancelled",
+        TooLarge => "too_large",
+        Connect(Tls(_)) => "tls",
+        Connect(_) => "connect",
+        Write(_) => "send",
+        Receive(_) => "receive",
+        MalformedHead | UnsupportedSwitch | BodyFraming => "framing",
+        _ => "transport",
+    }
+}
+
+// A failure while the request was being written. The client cannot tell a
+// partly committed request, a protected head included, from none.
+fn send_fault(
+    c: std.http_client.Connection,
+    e: std.http_client.Error,
+    charge: lash.Charge,
+) -> lash.ModelFault {
+    if std.http_client.request_started(c) {
+        sent_fault(0u16, "", e, charge)
+    } else {
+        unsent(wire_code(e), RetryLater)
+    }
+}
+
+// A failure after the request may have reached the server.
+fn sent_fault(
+    status: u16,
+    request_id: String,
+    e: std.http_client.Error,
+    charge: lash.Charge,
+) -> lash.ModelFault {
+    let code = wire_code(e)
+    let recovery: lash.Recovery = if code == "too_large" {
+        ChangeRequest
+    } else {
+        OutcomeUnknown
+    }
+    plan_fault(status, "transport", code, "", request_id, recovery, charge)
+}
+
+// ---- connection ----
+fn check_body(body: PlanBody) -> Result[(), lash.ModelFault] {
+    let mut sum = 0u64
+    for chunk in body.chunks {
+        let Some(more) = int.checked_add(sum, list.len(chunk)) else {
+            return Error(unsent("body_size", ChangeRequest))
+        }
+        sum = more
+    }
+    if sum != body.size || sum == 0u64 {
+        return Error(unsent("body_size", ChangeRequest))
+    }
+    Ok(())
+}
+
+fn plan_token(take token: Secret) -> Result[Secret, lash.ModelFault] {
+    let narrowed = secret.narrow(token, PLAN_POLICY)
+    let _ = take token
+    match take narrowed {
+        Ok(take s) => Ok(take s),
+        Error(Invalid) => Error(unsent("token_scope", CheckAccount)),
+        Error(_) => Error(unsent("capacity", RetryLater)),
+    }
+}
+
+fn plan_line(
+    net: Net,
+    clock: Clock,
+    take token: Secret,
+    deadline_ms: u64,
+) -> Result[PlanLine, lash.ModelFault] waits {
+    let narrowed = plan_token(take token)?
+    if deadline_ms == 0u64 {
+        return Error(unsent("deadline", RetryLater))
+    }
+    let deadline = std.clock.deadline_after_ms(host.mono_ns(clock), deadline_ms)
+    let c = plan_connect(net, clock, deadline)?
+    Ok(PlanLine(connection: take c, token: take narrowed, deadline: deadline))
+}
+
+// Tries each address of the fixed host in resolver order. Connecting sends
+// no request byte, so a refused address may be followed by the next.
+fn plan_connect(
+    net: Net,
+    clock: Clock,
+    deadline: u64,
+) -> Result[std.http_client.Connection, lash.ModelFault] waits {
+    let mut ips: List[Ip] = list.new()
+    match std.net.lookup(net, mut ips, PLAN_HOST, At(clock, deadline)) {
+        Ok(()) => (),
+        Error(Network(TimedOut)) => return Error(unsent("deadline", RetryLater)),
+        Error(Network(Aborted)) => return Error(unsent("cancelled", RetryLater)),
+        Error(_) => return Error(unsent("resolve", RetryLater)),
+    }
+    let mut last = "connect"
+    for ip in ips {
+        match std.http_client.open_tls(
+            net,
+            Addr(ip: ip, port: PLAN_PORT),
+            PLAN_HOST,
+            PLAN_HOST,
+            System,
+            clock,
+            deadline,
+        ) {
+            Ok(take c) => return Ok(take c),
+            Error(Deadline) => return Error(unsent("deadline", RetryLater)),
+            Error(Cancelled) => return Error(unsent("cancelled", RetryLater)),
+            Error(e) => {
+                last = wire_code(e)
+            },
+        }
+    }
+    Error(unsent(last, RetryLater))
+}
+
+// The whole request head. Host comes from the connection's fixed authority;
+// no organization or project header is ever sent.
+fn plan_request(
+    token: Secret,
+    method: String,
+    target: String,
+    accept: String,
+    length: u64,
+) -> std.http_client.Request {
+    let mut fields: List[std.http_client.Header] = list.new()
+    if length > 0u64 {
+        list.push(
+            mut fields,
+            std.http_client.Header(
+                name: "Content-Type",
+                value: Public(string.into_bytes(string.from("application/json"))),
+            ),
+        )
+    }
+    list.push(
+        mut fields,
+        std.http_client.Header(
+            name: "Accept",
+            value: Public(string.into_bytes(string.from(accept))),
+        ),
+    )
+    list.push(
+        mut fields,
+        std.http_client.Header(
+            name: "Authorization",
+            value: Protected(b"Bearer ", secret.share(token)),
+        ),
+    )
+    std.http_client.Request(
+        method: string.from(method),
+        target: string.from(target),
+        headers: take fields,
+        body: Fixed(length),
+    )
+}
+
+// ---- response head ----
+// The server's request id, when it is one safe identifier.
+fn request_id(head: std.http_client.ResponseHead) -> String {
+    for i in 0u64 .. std.http_client.field_count(head) {
+        let Some((name, value)) = std.http_client.field_at(head, i) else {
+            continue
+        }
+        if std.http1.equal_ascii(name, b"x-request-id") {
+            return match string.view_utf8(value) {
+                Some(text) => safe_identifier(text),
+                None => string.new(),
+            }
+        }
+    }
+    string.new()
+}
+
+// A missing Content-Type is allowed: the stream reducer then has to accept
+// the body as the expected event stream. A present one must name exactly
+// text/event-stream, in any case and with any parameters.
+fn event_media(head: std.http_client.ResponseHead) -> bool {
+    for i in 0u64 .. std.http_client.field_count(head) {
+        let Some((name, value)) = std.http_client.field_at(head, i) else {
+            continue
+        }
+        if std.http1.equal_ascii(name, b"content-type") {
+            let Some(text) = string.view_utf8(value) else {
+                return false
+            }
+            let essence = match string.split_once(text, ";") {
+                Some((before, _)) => before,
+                None => text,
+            }
+            let mut lower = string.from(string.trim_ascii(essence))
+            string.make_ascii_lower(mut lower)
+            return lower == "text/event-stream"
+        }
+    }
+    true
+}
+
+fn read_all(
+    mut c: std.http_client.Connection,
+    max: u64,
+) -> Result[Bytes, std.http_client.Error] waits {
+    let mut raw: Bytes = list.new()
+    loop {
+        let room = max - list.len(raw)
+        list.reserve(mut raw, order.min(int.saturating_add(room, 1u64), READ_BYTES))
+        let got = std.http_client.read(mut c, mut raw)?
+        if got == 0u64 {
+            return Ok(take raw)
+        }
+        if list.len(raw) > max {
+            return Error(TooLarge)
+        }
+    }
+}
+
+// A non-200 head. Its body, when it arrives whole and within bounds, is the
+// error envelope; otherwise only the status classifies.
+fn refusal(
+    mut c: std.http_client.Connection,
+    status: u16,
+    request_id: String,
+    max: u64,
+    stage: PlanStage,
+) -> lash.ModelFault waits {
+    let raw = match read_all(mut c, max) {
+        Ok(take raw) => take raw,
+        Error(_) => list.new(),
+    }
+    plan_error(status, raw, request_id, stage)
+}
+
+// ---- exchanges ----
+fn plan_post(
+    take line: PlanLine,
+    take body: PlanBody,
+    limits: PlanLimits,
+    mut sink: Option[preview.Source],
+) -> Result[lash.Answer, lash.ModelFault] waits {
+    let PlanLine(connection: take open, token: take token, deadline: deadline) = take line
+    let mut c = take open
+    let request = plan_request(token, "POST", RESPONSES_PATH, "text/event-stream", body.size)
+    let _ = take token
+    let started = std.http_client.start(mut c, request, deadline)
+    let _ = take request
+    if let Error(e) = started {
+        return Error(send_fault(c, e, Unresolved))
+    }
+    for chunk in body.chunks {
+        if let Error(e) = std.http_client.write(mut c, chunk) {
+            return Error(send_fault(c, e, Unresolved))
+        }
+    }
+    let _ = take body
+    if let Error(e) = std.http_client.finish_request(mut c, limits.stream_bytes) {
+        return Error(sent_fault(0u16, "", e, Unresolved))
+    }
+    let (status, rid, events) = {
+        let head = std.http_client.head(c)
+        (std.http_client.status(head), request_id(head), event_media(head))
+    }
+    if status != 200u16 {
+        return Error(refusal(mut c, status, rid, limits.error_bytes, Admission))
+    }
+    if !events {
+        return Error(plan_fault(
+            200u16,
+            "head",
+            "unexpected_media_type",
+            "",
+            rid,
+            OutcomeUnknown,
+            Unresolved,
+        ))
+    }
+    let mut st = plan_stream(clone(rid))
+    let mut chunk: Bytes = list.with_capacity(READ_BYTES)
+    loop {
+        let got = match std.http_client.read(mut c, mut chunk) {
+            Ok(n) => n,
+            Error(e) => return Error(sent_fault(200u16, rid, e, Unresolved)),
+        }
+        if got == 0u64 {
+            break
+        }
+        if plan_feed(mut st, chunk, mut sink)? {
+            break
+        }
+        list.clear(mut chunk)
+    }
+    let _ = take c
+    plan_answer(take st)
+}
+
+fn catalog(
+    net: Net,
+    clock: Clock,
+    take token: Secret,
+    account: PlanAccount,
+    deadline_ms: u64,
+    limits: PlanLimits,
+) -> Result[List[Choice], lash.ModelFault] waits {
+    let line = plan_line(net, clock, take token, deadline_ms)?
+    let PlanLine(connection: take open, token: take narrowed, deadline: deadline) = take line
+    let mut c = take open
+    let request = plan_request(narrowed, "GET", MODELS_PATH, "application/json", 0u64)
+    let _ = take narrowed
+    let started = std.http_client.start(mut c, request, deadline)
+    let _ = take request
+    if let Error(e) = started {
+        return Error(send_fault(c, e, NoCharge))
+    }
+    if let Error(e) = std.http_client.finish_request(mut c, limits.catalog_bytes) {
+        return Error(sent_fault(0u16, "", e, NoCharge))
+    }
+    let (status, rid) = {
+        let head = std.http_client.head(c)
+        (std.http_client.status(head), request_id(head))
+    }
+    if status != 200u16 {
+        return Error(refusal(mut c, status, rid, limits.error_bytes, Listing))
+    }
+    let raw = match read_all(mut c, limits.catalog_bytes) {
+        Ok(take raw) => take raw,
+        Error(e) => return Error(sent_fault(200u16, rid, e, NoCharge)),
+    }
+    let _ = take c
+    decode_catalog(account, take raw, rid)
+}
+
+// ---- catalog ----
+fn single_members(x: std.json.Json) -> bool {
+    let Obj(members) = view x else {
+        return false
+    }
+    !std.json.has_duplicates(std.json.index(members))
+}
+
+// A slug or label: nonblank, at most 200 characters, no control bytes.
+fn catalog_text(s: String) -> bool {
+    if string.byte_len(string.trim_ascii(s)) == 0u64 {
+        return false
+    }
+    let mut chars = 0u64
+    for b in string.as_bytes(s) {
+        if b < 32u8 || b == 127u8 {
+            return false
+        }
+        if (b & 0xC0u8) != 0x80u8 {
+            chars += 1u64
+        }
+    }
+    chars <= CATALOG_CHARS
+}
+
+// `{"models": [{"slug", "display_name", "visibility"}]}`, the plan catalog
+// shape, not the Platform `{"data": [{"id"}]}` list. Entries that are not
+// objects or not listed are skipped. A listed entry that a picker could not
+// show or send, or a slug listed twice, refuses the whole catalog.
+fn decode_catalog(
+    account: PlanAccount,
+    take raw: Bytes,
+    request_id: String,
+) -> Result[List[Choice], lash.ModelFault] {
+    let Ok(take text) = string.from_utf8(take raw) else {
+        return Error(bad_catalog(request_id))
+    }
+    region r {
+        let Ok(x) = std.json.parse(r, text) else {
+            return Error(bad_catalog(request_id))
+        }
+        if !single_members(x) {
+            return Error(bad_catalog(request_id))
+        }
+        let Some(Arr(entries)) = std.json.pointer(x, "/models") else {
+            return Error(bad_catalog(request_id))
+        }
+        let mut out: List[Choice] = list.new()
+        for i in 0u64 .. seq.len(entries) {
+            let Some(entry) = indexed.get(entries, i) else {
+                continue
+            }
+            let Obj(_) = view entry else {
+                continue
+            }
+            if !single_members(entry) {
+                return Error(bad_catalog(request_id))
+            }
+            if str_at(entry, "/visibility") != Some("list") {
+                continue
+            }
+            let Some(take slug) = str_at(entry, "/slug") else {
+                return Error(bad_catalog(request_id))
+            }
+            let Some(take label) = str_at(entry, "/display_name") else {
+                return Error(bad_catalog(request_id))
+            }
+            if !valid_plan_model(slug) || !catalog_text(label) || list.len(out) >= CATALOG_MODELS {
+                return Error(bad_catalog(request_id))
+            }
+            for seen in out {
+                if seen.slug == slug {
+                    return Error(bad_catalog(request_id))
+                }
+            }
+            list.push(
+                mut out,
+                Choice(account: clone(account), slug: take slug, label: take label, tools: false),
+            )
+        }
+        Ok(take out)
+    }
+}
+
+fn bad_catalog(request_id: String) -> lash.ModelFault {
+    plan_fault(200u16, "json", "invalid_model_catalog", "", request_id, RetryLater, NoCharge)
+}

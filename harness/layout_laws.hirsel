@@ -1,0 +1,343 @@
+// Laws for ordered assistant storage: an Answer with a layout or prefix keeps
+// its final-answer bytes in the public view and everything else in a required
+// private detail, and every reader rebuilds the exact Answer.
+fn layout_usage() -> Usage {
+    Usage(
+        input: 7u64,
+        output: 5u64,
+        cache_read: 2u64,
+        cache_write: 0u64,
+        reasoning: 3u64,
+        known: true,
+        input_excludes_cache: false,
+    )
+}
+
+// Entries are not comparable; equal values have equal encodings.
+fn same(a: Entry, b: Entry) -> bool {
+    match encoded(a) {
+        Some(raw) => encoded(b) == Some(raw),
+        None => false,
+    }
+}
+
+fn big_args() -> Bytes {
+    let mut raw: Bytes = list.with_capacity(300u64)
+    for _ in 0u64 .. 300u64 {
+        list.push(mut raw, 120u8)
+    }
+    take raw
+}
+
+// Commentary, encrypted reasoning, two calls (one with arguments too large for
+// the view) and a final answer, in that order.
+fn plan_exchange() -> Answer {
+    Answer(
+        text: "COMMENTARY-MARKERDone.",
+        calls: [
+            Call(id: "call_a", name: "read", args: Inline(b"{\"p\":1}")),
+            Call(id: "call_b", name: "write", args: Inline(big_args())),
+        ],
+        stop: "completed",
+        usage: layout_usage(),
+        layout: [
+            Say("msg_c", "commentary", [17u64]),
+            Reasoning("rs_1", "SEALED-MARKER", ["summary"]),
+            InvokeItem("fc_a"),
+            InvokeItem("fc_b"),
+            Say("msg_f", "final_answer", [5u64]),
+        ],
+        prefix: b"\x01\x02",
+    )
+}
+
+// Zero calls and no public text: the detail is still required.
+fn commentary_only() -> Answer {
+    Answer(
+        text: "COMMENTARY-MARKER",
+        calls: list.new(),
+        stop: "completed",
+        usage: unknown_usage(),
+        layout: [Say("msg_c", "commentary", [17u64])],
+        prefix: list.new(),
+    )
+}
+
+// Final text split over two parts, commentary between public parts, a call id
+// equal to its name and an unphased trailing part.
+fn interleaved() -> Answer {
+    Answer(
+        text: "abCOMMENTARY-MARKERc",
+        calls: [Call(id: "read", name: "read", args: Inline(b"{}"))],
+        stop: "completed",
+        usage: layout_usage(),
+        layout: [
+            Say("m1", "final_answer", [1u64, 1u64]),
+            Say("m2", "commentary", [17u64]),
+            InvokeItem("fc"),
+            Say("m3", "", [1u64]),
+        ],
+        prefix: list.new(),
+    )
+}
+
+// A prefix with the canonical empty layout and non-text arguments.
+fn prefix_only() -> Answer {
+    Answer(
+        text: "héllo",
+        calls: [Call(id: "c1", name: "x", args: Inline(b"\xff"))],
+        stop: "length",
+        usage: layout_usage(),
+        layout: list.new(),
+        prefix: b"P",
+    )
+}
+
+fn plain_reply() -> Answer {
+    Answer(
+        text: "plain",
+        calls: list.new(),
+        stop: "end",
+        usage: layout_usage(),
+        layout: list.new(),
+        prefix: list.new(),
+    )
+}
+
+fn layout_cases() -> List[Entry] {
+    // At exactly 256 bytes the view contains a synthetic ellipsis. A real
+    // ellipsis after a multibyte scalar belongs to the saved suffix.
+    let mut boundary = string.new()
+    for _ in 0u64 .. 255u64 {
+        string.push(mut boundary, "a")
+    }
+    let mut both = plan_exchange()
+    both.calls[0u64].args = Inline(string.into_bytes("\(boundary)b"))
+    both.calls[1u64].args = Inline(string.into_bytes("\(boundary)é…"))
+    [
+        Assistant(plan_exchange()),
+        Assistant(commentary_only()),
+        Assistant(interleaved()),
+        Assistant(prefix_only()),
+        Assistant(plain_reply()),
+        Assistant(take both),
+    ]
+}
+
+fn has_bytes(hay: Bytes, needle: Bytes) -> bool {
+    let n = list.len(needle)
+    if n > list.len(hay) {
+        return false
+    }
+    for i in 0u64 .. list.len(hay) - n + 1u64 {
+        if list.slice(hay, i, i + n) == list.slice(needle, 0u64, n) {
+            return true
+        }
+    }
+    false
+}
+
+// Every reader returns the stored Answer exactly: transaction point and range
+// reads, snapshot point and scan reads, with and without overflow entries.
+@test
+fn test_ordered_answers_roundtrip(clock: Clock, random: Random) -> Result[(), String] waits {
+    let mut settings = runner.triggers.law_options().settings
+    settings.pack_bytes = None
+    let opening = store.writer_opening(Memory, 268435456u64, settings)
+    let mut db = result.unwrap(store.memory(clock, random, take opening))
+    let h = result.unwrap(store.bind_declaration(mut db, Migrate, declare_tables))
+    for overflow in [0u64, 1u64] {
+        let wrote = result
+            .unwrap(store.run(
+            mut db,
+            None,
+            (store.copy_env(h), overflow),
+            fn(mut tx, env) -> Result[(), Refused] {
+                let tables = view env.0
+                kept(store.put(mut tx, tables.meta, META_OVERFLOW_ENTRIES, env.1))?
+                let cases = layout_cases()
+                for i in 0u64 .. list.len(cases) {
+                    store_entry(mut tx, tables, i, cases[i])?
+                }
+                // The plain reply keeps its compact, detail-free form.
+                if option.is_some(kept(store.fetch(tx, tables.entry_details, 4u64))?) {
+                    return Error(Conflict)
+                }
+                for i in 0u64 .. list.len(cases) {
+                    let Some(found) = kept(entry_in(tx, tables, i))? else {
+                        return Error(Conflict)
+                    }
+                    if !same(found, cases[i]) {
+                        return Error(Conflict)
+                    }
+                }
+                let ranged = entry_in_range(tx, tables, 0u64, list.len(cases))?
+                if list.len(ranged) != list.len(cases) {
+                    return Error(Conflict)
+                }
+                for i in 0u64 .. list.len(cases) {
+                    if ranged[i].0 != i || !same(ranged[i].1, cases[i]) {
+                        return Error(Conflict)
+                    }
+                }
+                Ok(())
+            },
+        ))
+        let Committed(_) = wrote else {
+            return Error("transaction reads differ (overflow \(overflow))")
+        }
+        let reader = result.unwrap(store.reader(db))
+        let snap = store.snapshot(db)
+        let cases = layout_cases()
+        for i in 0u64 .. list.len(cases) {
+            let Some(found) = result.unwrap(read_entry(reader, snap, h, i)) else {
+                return Error("snapshot read missing at \(i) (overflow \(overflow))")
+            }
+            if !same(found, cases[i]) {
+                return Error("snapshot read differs at \(i) (overflow \(overflow))")
+            }
+        }
+        let mut seen: List[(u64, Entry)] = list.new()
+        result
+            .unwrap(scan_entries(
+            reader,
+            snap,
+            h,
+            0u64,
+            list.len(cases) - 1u64,
+            fn(p: u64, take e: Entry) {
+                list.push(mut seen, (p, take e))
+            },
+        ))
+        if list.len(seen) != list.len(cases) {
+            return Error("scan length (overflow \(overflow))")
+        }
+        for i in 0u64 .. list.len(cases) {
+            if seen[i].0 != i || !same(seen[i].1, cases[i]) {
+                return Error("scan differs at \(i) (overflow \(overflow))")
+            }
+        }
+    }
+    Ok(())
+}
+
+// The view holds only final-answer and unphased bytes and never the private
+// fields; the detail never repeats public bytes; a missing detail is an error
+// even with zero calls; a layout that does not own every byte and call is refused.
+@test
+fn test_ordered_answer_privacy(clock: Clock, random: Random) -> Result[(), String] waits {
+    let mut settings = runner.triggers.law_options().settings
+    settings.pack_bytes = None
+    let opening = store.writer_opening(Memory, 268435456u64, settings)
+    let mut db = result.unwrap(store.memory(clock, random, take opening))
+    let h = result.unwrap(store.bind_declaration(mut db, Migrate, declare_tables))
+    let wrote = result
+        .unwrap(store.run(
+        mut db,
+        None,
+        store.copy_env(h),
+        fn(mut tx, tables) -> Result[(), Refused] {
+            kept(store.put(mut tx, tables.meta, META_OVERFLOW_ENTRIES, 0u64))?
+            store_entry(mut tx, tables, 0u64, Assistant(plan_exchange()))?
+            store_entry(mut tx, tables, 1u64, Assistant(commentary_only()))?
+            store_entry(mut tx, tables, 2u64, Assistant(interleaved()))?
+            let mut short = plan_exchange()
+            short.layout = [Say("m", "final_answer", [3u64])]
+            short.calls = list.new()
+            short.text = "ab"
+            let Error(
+                Malformed(_),
+            ) = store_entry(mut tx, tables, 3u64, Assistant(take short)) else {
+                return Error(Conflict)
+            }
+            let mut uncalled = plan_exchange()
+            uncalled.calls = list.new()
+            let Error(
+                Malformed(_),
+            ) = store_entry(mut tx, tables, 3u64, Assistant(take uncalled)) else {
+                return Error(Conflict)
+            }
+            Ok(())
+        },
+    ))
+    let Committed(_) = wrote else {
+        return Error("ordered writes or malformed refusals")
+    }
+    let reader = result.unwrap(store.reader(db))
+    let snap = store.snapshot(db)
+    for pair in [(0u64, "Done."), (1u64, ""), (2u64, "abc")] {
+        let at = pair.0
+        let public = view pair.1
+        let Some(shown) = result.unwrap(store.get(reader, snap, h.views, at + 1u64)) else {
+            return Error("view \(at) missing")
+        }
+        let OrderedAssistantEvent(text, _, _, _) = view shown else {
+            return Error("view \(at) is not ordered")
+        }
+        if text != public {
+            return Error("view \(at) text")
+        }
+        let Some(shown_raw) = encoded(shown) else {
+            return Error("view encoding")
+        }
+        if has_bytes(shown_raw, b"COMMENTARY-MARKER") || has_bytes(shown_raw, b"SEALED-MARKER") {
+            return Error("view \(at) leaks private fields")
+        }
+        let Some(detail) = result.unwrap(store.get(reader, snap, h.entry_details, at)) else {
+            return Error("detail \(at) missing")
+        }
+        let Some(detail_raw) = encoded(detail) else {
+            return Error("detail encoding")
+        }
+        if at == 0u64
+            && (
+                has_bytes(detail_raw, b"{\"p\":1}")
+                    || has_bytes(detail_raw, b"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx")
+            ) {
+            return Error("detail repeats displayed arguments")
+        }
+        if string.byte_len(public) > 0u64 && has_bytes(detail_raw, string.as_bytes(public)) {
+            return Error("detail \(at) repeats public bytes")
+        }
+    }
+    let Some(commentary_view) = result.unwrap(store.get(reader, snap, h.views, 2u64)) else {
+        return Error("commentary view missing")
+    }
+    if let Line(_, _) = native_line(take commentary_view) {
+        return Error("commentary reads as an answer")
+    }
+    let Some(final_view) = result.unwrap(store.get(reader, snap, h.views, 3u64)) else {
+        return Error("interleaved view missing")
+    }
+    if let Line(_, _) = native_line(take final_view) {
+        return Error("an answer with calls collapsed to a line")
+    }
+    let removed = result
+        .unwrap(store.run(
+        mut db,
+        None,
+        store.copy_env(h),
+        fn(mut tx, tables) -> Result[(), Refused] {
+            let _ = kept(store.delete(mut tx, tables.entry_details, 1u64))?
+            let Error(_) = entry_in(tx, tables, 1u64) else {
+                return Error(Conflict)
+            }
+            let Error(_) = entry_in_range(tx, tables, 0u64, 3u64) else {
+                return Error(Conflict)
+            }
+            Ok(())
+        },
+    ))
+    let Committed(_) = removed else {
+        return Error("transaction read accepted a missing detail")
+    }
+    let reader = result.unwrap(store.reader(db))
+    let snap = store.snapshot(db)
+    let Error(_) = read_entry(reader, snap, h, 1u64) else {
+        return Error("snapshot read accepted a missing detail")
+    }
+    let Error(_) = scan_entries(reader, snap, h, 0u64, 2u64, fn(_: u64, take _: Entry) {}) else {
+        return Error("scan accepted a missing detail")
+    }
+    Ok(())
+}

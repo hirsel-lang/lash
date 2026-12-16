@@ -169,6 +169,7 @@ fn start_session(
     let identity = session_identity(job, key)
     let reader = lash.gateway.local_identity(job.credential) ?=> |_| 503u16
     let seed = lash.ClassSessionSeed(
+        plan: None,
         model: clone(job.app.model),
         narrow: if job.auxiliary {
             Only(list.new())
@@ -726,6 +727,7 @@ fn finish_turn(
                 return Error(503u16)
             }
             if job.chat.usage
+                && turn.usage.known
                 && !emit_event(job.to, lash.gateway_http.usage_event(job.chat, turn)) {
                 return Error(503u16)
             }

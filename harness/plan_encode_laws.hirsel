@@ -1,0 +1,800 @@
+// Offline laws for the ChatGPT plan one-scan request encoder
+// (`plan_encoder`, `plan_push`, `plan_finish` in module provider).
+
+fn plan_test_bytes(s: String) -> Bytes {
+    string.into_bytes(clone(s))
+}
+
+fn plan_test_usage() -> lash.Usage {
+    lash.Usage(
+        input: 10u64,
+        output: 5u64,
+        cache_read: 0u64,
+        cache_write: 0u64,
+        reasoning: 0u64,
+        known: true,
+        input_excludes_cache: false,
+    )
+}
+
+fn plan_body_string(body: PlanBody) -> Result[String, u64] {
+    let mut sum = 0u64
+    let mut raw: Bytes = list.with_capacity(body.size)
+    for chunk in body.chunks {
+        sum += list.len(chunk)
+        list.append(mut raw, chunk)
+    }
+    if sum != body.size {
+        return Error(901u64)
+    }
+    let Ok(take text) = string.from_utf8(take raw) else {
+        return Error(902u64)
+    }
+    Ok(take text)
+}
+
+fn plan_encode_all(
+    model: String,
+    tools_supported: bool,
+    system: List[String],
+    tools: List[lash.ToolDef],
+    take entries: List[lash.Entry],
+) -> Result[PlanBody, lash.ModelFault] {
+    let mut enc = plan_encoder()
+    for take e in take entries {
+        plan_push(mut enc, take e)
+    }
+    plan_finish(take enc, model, tools_supported, system, tools)
+}
+
+fn plan_fault_code(f: lash.ModelFault) -> Option[String] {
+    match f {
+        Plan(pf, NoCharge) => match pf.recovery {
+            ChangeRequest => if pf.status == 0u16 {
+                Some(string.from(pf.code))
+            } else {
+                None
+            },
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+fn plan_tool(name: String, about: String, input: String) -> lash.ToolDef {
+    lash.ToolDef(
+        name: string.from(name),
+        about: string.from(about),
+        input: string.from(input),
+        rev: 1u64,
+        catalog: None,
+    )
+}
+
+fn plan_call(id: String, name: String, args: String) -> lash.Call {
+    lash.Call(id: string.from(id), name: string.from(name), args: Inline(plan_test_bytes(args)))
+}
+
+fn plan_result(id: String, body: String, err: bool) -> lash.Entry {
+    ToolResult(
+        string.from(id),
+        if err {
+            Failed(string.from(body))
+        } else {
+            Returned(Inline(plan_test_bytes(body)))
+        },
+        lash.Presented(text: string.from(body), error: err),
+    )
+}
+
+// Law PE1: Approved top-level allowlist only (`model`, optional `instructions`,
+// `stream: true`, `store: false`, `input` array), tools only in a leading
+// developer `additional_tools` item (no top-level `tools`), and no forbidden
+// fields. Tools are rejected when `tools_supported` is false, and summaries
+// with no tools omit `additional_tools` even when `tools_supported` is true.
+@test
+fn test_plan_encode_allowlist_and_additional_tools() -> Result[(), u64] {
+    let tools: List[
+        lash.ToolDef,
+    ] = [
+        plan_tool(
+            "get_weather",
+            "Read weather",
+            "{\"type\":\"object\",\"properties\":{\"city\":{\"type\":\"string\"}},\"required\":[\"city\"]}",
+        ),
+        plan_tool("get_time", "Read clock", "{\"type\":\"object\"}"),
+    ]
+    let system: List[String] = ["System one.", "System two."]
+    let Ok(
+        take body,
+    ) = plan_encode_all("gpt-6.3-astra", true, system, tools, [User("weather in Paris?")]) else {
+        return Error(1u64)
+    }
+    if body.model != "gpt-6.3-astra" {
+        return Error(2u64)
+    }
+    let body_text = plan_body_string(body)?
+    let failed = region r {
+        match std.json.parse(r, body_text) {
+            Ok(x) => {
+                let mut err = 0u64
+                match view x {
+                    Obj(members) => {
+                        if seq.len(members) != 5u64 {
+                            err = 4u64
+                        } else {
+                            for i in 0u64 .. seq.len(members) {
+                                match indexed.get(members, i) {
+                                    Some(m) => {
+                                        let k = text.as_string(m.key)
+                                        if k != "model"
+                                            && k != "instructions"
+                                            && k != "stream"
+                                            && k != "store"
+                                            && k != "input" {
+                                            err = 6u64
+                                        }
+                                    },
+                                    None => {
+                                        err = 5u64
+                                    },
+                                }
+                            }
+                        }
+                    },
+                    _ => {
+                        err = 3u64
+                    },
+                }
+                if err != 0u64 {
+                    err
+                } else if !text_is(x, "/model", "gpt-6.3-astra") {
+                    7u64
+                } else if !text_is(x, "/instructions", "System one.\n\nSystem two.") {
+                    8u64
+                } else if !bool_is(x, "/stream", true) || !bool_is(x, "/store", false) {
+                    9u64
+                } else if !missing(x, "/tools")
+                    || !missing(x, "/max_output_tokens")
+                    || !missing(x, "/temperature")
+                    || !missing(x, "/top_p")
+                    || !missing(x, "/background")
+                    || !missing(x, "/previous_response_id")
+                    || !missing(x, "/metadata")
+                    || !missing(x, "/user")
+                    || !missing(x, "/include") {
+                    10u64
+                } else if !text_is(x, "/input/0/type", "additional_tools")
+                    || !text_is(x, "/input/0/role", "developer")
+                    || !text_is(x, "/input/0/tools/0/type", "function")
+                    || !text_is(x, "/input/0/tools/0/name", "get_weather")
+                    || !text_is(x, "/input/0/tools/0/description", "Read weather")
+                    || !object_at(x, "/input/0/tools/0/parameters")
+                    || !bool_is(x, "/input/0/tools/0/strict", false)
+                    || !text_is(x, "/input/0/tools/1/name", "get_time")
+                    || !missing(x, "/input/0/tools/2") {
+                    11u64
+                } else if !text_is(x, "/input/1/type", "message")
+                    || !text_is(x, "/input/1/role", "user")
+                    || !text_is(x, "/input/1/content/0/type", "input_text")
+                    || !text_is(x, "/input/1/content/0/text", "weather in Paris?")
+                    || !missing(x, "/input/2") {
+                    12u64
+                } else {
+                    0u64
+                }
+            },
+            Error(_) => 13u64,
+        }
+    }
+    if failed != 0u64 {
+        return Error(failed)
+    }
+
+    // No tools and no system: `instructions` and `additional_tools` both omitted.
+    let Ok(
+        take no_tools,
+    ) = plan_encode_all(
+        "gpt-6.3-astra",
+        false,
+        list.new(),
+        list.new(),
+        [Inform("Summarize prefix")],
+    ) else {
+        return Error(20u64)
+    }
+    let text2 = plan_body_string(no_tools)?
+    let failed2 = region r {
+        match std.json.parse(r, text2) {
+            Ok(x) => match view x {
+                Obj(members) => if seq.len(members) != 4u64 || !missing(x, "/instructions") {
+                    22u64
+                } else if !text_is(x, "/input/0/type", "message")
+                    || !text_is(x, "/input/0/role", "user")
+                    || !text_is(x, "/input/0/content/0/text", "Summarize prefix")
+                    || !missing(x, "/input/1") {
+                    23u64
+                } else {
+                    0u64
+                },
+                _ => 21u64,
+            },
+            Error(_) => 24u64,
+        }
+    }
+    if failed2 != 0u64 {
+        return Error(failed2)
+    }
+
+    // Offering tools on a selection where `tools_supported` is false must fail.
+    let Error(
+        take f,
+    ) = plan_encode_all(
+        "gpt-6.3-astra",
+        false,
+        list.new(),
+        [plan_tool("get_time", "Read clock", "{\"type\":\"object\"}")],
+        [User("hi")],
+    ) else {
+        return Error(30u64)
+    }
+    if plan_fault_code(f) != Some("tools_not_supported") {
+        return Error(31u64)
+    }
+    Ok(())
+}
+
+// Law PE2: Assistant `layout` replays exact item order (commentary, reasoning
+// with encrypted_content and summaries, function calls with distinct item_id
+// and call_id, and final_answer with multi-part output_text), followed by
+// paired tool results in their recorded order. Empty layout uses canonical
+// plain order (text then calls).
+@test
+fn test_plan_encode_preserves_assistant_order_and_replay_fields() -> Result[(), u64] {
+    let ordered = lash.Answer(
+        text: "Checking tools.Part APart B",
+        calls: [
+            plan_call("call_a", "read", "{\"p\":1}"),
+            plan_call("call_b", "write", "{\"p\":2}"),
+        ],
+        stop: "completed",
+        usage: plan_test_usage(),
+        layout: [
+            Say("msg_c", "commentary", [15u64]),
+            Reasoning("rs_1", "ENC_BLOB_1", ["plan step 1", "plan step 2"]),
+            InvokeItem("fc_a"),
+            InvokeItem("fc_b"),
+            Say("msg_f", "final_answer", [6u64, 6u64]),
+        ],
+        prefix: list.new(),
+    )
+    let plain = lash.Answer(
+        text: "Plain reply",
+        calls: [plan_call("call_p", "ping", "{}")],
+        stop: "tool_calls",
+        usage: plan_test_usage(),
+        layout: list.new(),
+        prefix: list.new(),
+    )
+    let entries: List[lash.Entry] = [
+        User("go"),
+        Assistant(take ordered),
+        // Tool results arrive in reverse order; encoder accepts any order matching the turn.
+        plan_result("call_b", "wrote", false),
+        plan_result("call_a", "read ok", false),
+        Assistant(take plain),
+        plan_result("call_p", "pong", false),
+        User("thanks"),
+    ]
+    let Ok(
+        take body,
+    ) = plan_encode_all("gpt-6.3-astra", true, list.new(), list.new(), take entries) else {
+        return Error(1u64)
+    }
+    let text = plan_body_string(body)?
+    let failed = region r {
+        match std.json.parse(r, text) {
+            Ok(x) => {
+                // input[0] user
+                if !text_is(x, "/input/0/role", "user") {
+                    2u64
+                    // input[1] commentary message
+                } else if !text_is(x, "/input/1/type", "message")
+                    || !text_is(x, "/input/1/id", "msg_c")
+                    || !text_is(x, "/input/1/role", "assistant")
+                    || !text_is(x, "/input/1/status", "completed")
+                    || !text_is(x, "/input/1/phase", "commentary")
+                    || !text_is(x, "/input/1/content/0/type", "output_text")
+                    || !text_is(x, "/input/1/content/0/text", "Checking tools.") {
+                    3u64
+                    // input[2] reasoning item
+                } else if !text_is(x, "/input/2/type", "reasoning")
+                    || !text_is(x, "/input/2/id", "rs_1")
+                    || !text_is(x, "/input/2/encrypted_content", "ENC_BLOB_1")
+                    || !text_is(x, "/input/2/summary/0/type", "summary_text")
+                    || !text_is(x, "/input/2/summary/0/text", "plan step 1")
+                    || !text_is(x, "/input/2/summary/1/text", "plan step 2") {
+                    4u64
+                    // input[3] function_call A
+                } else if !text_is(x, "/input/3/type", "function_call")
+                    || !text_is(x, "/input/3/id", "fc_a")
+                    || !text_is(x, "/input/3/call_id", "call_a")
+                    || !text_is(x, "/input/3/name", "read")
+                    || !text_is(x, "/input/3/arguments", "{\"p\":1}")
+                    || !text_is(x, "/input/3/status", "completed") {
+                    5u64
+                    // input[4] function_call B
+                } else if !text_is(x, "/input/4/type", "function_call")
+                    || !text_is(x, "/input/4/id", "fc_b")
+                    || !text_is(x, "/input/4/call_id", "call_b")
+                    || !text_is(x, "/input/4/name", "write")
+                    || !text_is(x, "/input/4/arguments", "{\"p\":2}") {
+                    6u64
+                    // input[5] final_answer message with 2 output_text parts
+                } else if !text_is(x, "/input/5/type", "message")
+                    || !text_is(x, "/input/5/id", "msg_f")
+                    || !text_is(x, "/input/5/phase", "final_answer")
+                    || !text_is(x, "/input/5/content/0/text", "Part A")
+                    || !text_is(x, "/input/5/content/1/text", "Part B")
+                    || !missing(x, "/input/5/content/2") {
+                    7u64
+                    // input[6], input[7] function_call_output in recorded order (B then A)
+                } else if !text_is(x, "/input/6/type", "function_call_output")
+                    || !text_is(x, "/input/6/call_id", "call_b")
+                    || !text_is(x, "/input/6/output", "wrote")
+                    || !text_is(x, "/input/7/type", "function_call_output")
+                    || !text_is(x, "/input/7/call_id", "call_a")
+                    || !text_is(x, "/input/7/output", "read ok") {
+                    8u64
+                    // input[8], input[9] canonical plain assistant (no id, no phase)
+                } else if !text_is(x, "/input/8/type", "message")
+                    || !missing(x, "/input/8/id")
+                    || !missing(x, "/input/8/phase")
+                    || !text_is(x, "/input/8/role", "assistant")
+                    || !text_is(x, "/input/8/content/0/text", "Plain reply")
+                    || !text_is(x, "/input/9/type", "function_call")
+                    || !missing(x, "/input/9/id")
+                    || !text_is(x, "/input/9/call_id", "call_p")
+                    || !text_is(x, "/input/9/name", "ping") {
+                    9u64
+                    // input[10] tool output, input[11] trailing user
+                } else if !text_is(x, "/input/10/type", "function_call_output")
+                    || !text_is(x, "/input/10/call_id", "call_p")
+                    || !text_is(x, "/input/11/role", "user")
+                    || !text_is(x, "/input/11/content/0/text", "thanks")
+                    || !missing(x, "/input/12") {
+                    10u64
+                } else {
+                    0u64
+                }
+            },
+            Error(_) => 11u64,
+        }
+    }
+    if failed != 0u64 {
+        return Error(failed)
+    }
+    Ok(())
+}
+
+// Law PE3: Preflight pairing refuses orphan results, duplicate call IDs,
+// duplicate results, and unmatched calls (both mid-history and at end).
+@test
+fn test_plan_encode_refuses_bad_pairing() -> Result[(), u64] {
+    // Orphan tool result.
+    let Error(
+        take f1,
+    ) = plan_encode_all(
+        "gpt-6.3-astra",
+        true,
+        list.new(),
+        list.new(),
+        [User("hi"), plan_result("ghost", "x", false)],
+    ) else {
+        return Error(1u64)
+    }
+    if plan_fault_code(f1) != Some("orphan_tool_result") {
+        return Error(2u64)
+    }
+
+    // Unmatched call at end of prompt.
+    let call_a = lash.Answer(
+        text: "",
+        calls: [plan_call("c1", "read", "{}")],
+        stop: "tool_calls",
+        usage: plan_test_usage(),
+        layout: list.new(),
+        prefix: list.new(),
+    )
+    let Error(
+        take f2,
+    ) = plan_encode_all(
+        "gpt-6.3-astra",
+        true,
+        list.new(),
+        list.new(),
+        [User("hi"), Assistant(take call_a)],
+    ) else {
+        return Error(3u64)
+    }
+    if plan_fault_code(f2) != Some("unmatched_tool_call") {
+        return Error(4u64)
+    }
+
+    // Unmatched call followed by a new User entry.
+    let call_b = lash.Answer(
+        text: "",
+        calls: [plan_call("c1", "read", "{}"), plan_call("c2", "write", "{}")],
+        stop: "tool_calls",
+        usage: plan_test_usage(),
+        layout: list.new(),
+        prefix: list.new(),
+    )
+    let Error(
+        take f3,
+    ) = plan_encode_all(
+        "gpt-6.3-astra",
+        true,
+        list.new(),
+        list.new(),
+        [User("hi"), Assistant(take call_b), plan_result("c1", "ok", false), User("next")],
+    ) else {
+        return Error(5u64)
+    }
+    if plan_fault_code(f3) != Some("unmatched_tool_call") {
+        return Error(6u64)
+    }
+
+    // Duplicate tool result for the same call_id.
+    let call_c = lash.Answer(
+        text: "",
+        calls: [plan_call("c1", "read", "{}")],
+        stop: "tool_calls",
+        usage: plan_test_usage(),
+        layout: list.new(),
+        prefix: list.new(),
+    )
+    let Error(
+        take f4,
+    ) = plan_encode_all(
+        "gpt-6.3-astra",
+        true,
+        list.new(),
+        list.new(),
+        [
+            User("hi"),
+            Assistant(take call_c),
+            plan_result("c1", "ok", false),
+            plan_result("c1", "again", false),
+        ],
+    ) else {
+        return Error(7u64)
+    }
+    if plan_fault_code(f4) != Some("duplicate_tool_result") {
+        return Error(8u64)
+    }
+
+    // Duplicate call_id across rounds.
+    let round1 = lash.Answer(
+        text: "",
+        calls: [plan_call("dup_id", "read", "{}")],
+        stop: "tool_calls",
+        usage: plan_test_usage(),
+        layout: list.new(),
+        prefix: list.new(),
+    )
+    let round2 = lash.Answer(
+        text: "",
+        calls: [plan_call("dup_id", "read", "{}")],
+        stop: "tool_calls",
+        usage: plan_test_usage(),
+        layout: list.new(),
+        prefix: list.new(),
+    )
+    let Error(
+        take f5,
+    ) = plan_encode_all(
+        "gpt-6.3-astra",
+        true,
+        list.new(),
+        list.new(),
+        [
+            User("hi"),
+            Assistant(take round1),
+            plan_result("dup_id", "ok", false),
+            Assistant(take round2),
+            plan_result("dup_id", "ok2", false),
+        ],
+    ) else {
+        return Error(9u64)
+    }
+    if plan_fault_code(f5) != Some("duplicate_call_id") {
+        return Error(10u64)
+    }
+    Ok(())
+}
+
+// Law PE4: Never silently drop corrupt assistant items, bad layouts, bad UTF-8
+// span splits, bad tool schemas, bad arguments, or empty inputs.
+@test
+fn test_plan_encode_refuses_corrupt_items_and_schemas() -> Result[(), u64] {
+    // Layout text spans do not cover all bytes of Answer.text.
+    let short_layout = lash.Answer(
+        text: "hello",
+        calls: list.new(),
+        stop: "completed",
+        usage: plan_test_usage(),
+        layout: [Say("m1", "final_answer", [3u64])],
+        prefix: list.new(),
+    )
+    let Error(
+        take f1,
+    ) = plan_encode_all(
+        "gpt-6.3-astra",
+        true,
+        list.new(),
+        list.new(),
+        [User("hi"), Assistant(take short_layout)],
+    ) else {
+        return Error(1u64)
+    }
+    if plan_fault_code(f1) != Some("invalid_layout") {
+        return Error(2u64)
+    }
+
+    // Layout span cuts inside a multi-byte UTF-8 scalar ("é" is 2 bytes).
+    let mid_utf8 = lash.Answer(
+        text: "é",
+        calls: list.new(),
+        stop: "completed",
+        usage: plan_test_usage(),
+        layout: [Say("m1", "final_answer", [1u64, 1u64])],
+        prefix: list.new(),
+    )
+    let Error(
+        take f2,
+    ) = plan_encode_all(
+        "gpt-6.3-astra",
+        true,
+        list.new(),
+        list.new(),
+        [User("hi"), Assistant(take mid_utf8)],
+    ) else {
+        return Error(3u64)
+    }
+    if plan_fault_code(f2) != Some("invalid_layout") {
+        return Error(4u64)
+    }
+
+    // Invalid phase value.
+    let bad_phase = lash.Answer(
+        text: "hi",
+        calls: list.new(),
+        stop: "completed",
+        usage: plan_test_usage(),
+        layout: [Say("m1", "whisper", [2u64])],
+        prefix: list.new(),
+    )
+    let Error(
+        take f3,
+    ) = plan_encode_all(
+        "gpt-6.3-astra",
+        true,
+        list.new(),
+        list.new(),
+        [User("hi"), Assistant(take bad_phase)],
+    ) else {
+        return Error(5u64)
+    }
+    if plan_fault_code(f3) != Some("invalid_phase") {
+        return Error(6u64)
+    }
+
+    // Empty reasoning item (neither encrypted_content nor summaries).
+    let empty_reasoning = lash.Answer(
+        text: "",
+        calls: list.new(),
+        stop: "completed",
+        usage: plan_test_usage(),
+        layout: [Reasoning("rs_bad", "", list.new())],
+        prefix: list.new(),
+    )
+    let Error(
+        take f4,
+    ) = plan_encode_all(
+        "gpt-6.3-astra",
+        true,
+        list.new(),
+        list.new(),
+        [User("hi"), Assistant(take empty_reasoning)],
+    ) else {
+        return Error(7u64)
+    }
+    if plan_fault_code(f4) != Some("invalid_reasoning_item") {
+        return Error(8u64)
+    }
+
+    // Layout invokes more calls than Answer.calls holds.
+    let extra_invoke = lash.Answer(
+        text: "",
+        calls: list.new(),
+        stop: "completed",
+        usage: plan_test_usage(),
+        layout: [InvokeItem("fc_1")],
+        prefix: list.new(),
+    )
+    let Error(
+        take f5,
+    ) = plan_encode_all(
+        "gpt-6.3-astra",
+        true,
+        list.new(),
+        list.new(),
+        [User("hi"), Assistant(take extra_invoke)],
+    ) else {
+        return Error(9u64)
+    }
+    if plan_fault_code(f5) != Some("invalid_layout") {
+        return Error(10u64)
+    }
+
+    // Non-object JSON arguments on a call.
+    let bad_args = lash.Answer(
+        text: "",
+        calls: [plan_call("c1", "read", "[1,2]")],
+        stop: "tool_calls",
+        usage: plan_test_usage(),
+        layout: list.new(),
+        prefix: list.new(),
+    )
+    let Error(
+        take f6,
+    ) = plan_encode_all(
+        "gpt-6.3-astra",
+        true,
+        list.new(),
+        list.new(),
+        [User("hi"), Assistant(take bad_args), plan_result("c1", "ok", false)],
+    ) else {
+        return Error(11u64)
+    }
+    if plan_fault_code(f6) != Some("arguments_not_object") {
+        return Error(12u64)
+    }
+
+    // Non-object tool schema and duplicate tool names.
+    let Error(
+        take f7,
+    ) = plan_encode_all(
+        "gpt-6.3-astra",
+        true,
+        list.new(),
+        [plan_tool("bad", "desc", "{\"type\":\"string\"}")],
+        [User("hi")],
+    ) else {
+        return Error(13u64)
+    }
+    if plan_fault_code(f7) != Some("invalid_tool_schema") {
+        return Error(14u64)
+    }
+
+    let Error(
+        take f8,
+    ) = plan_encode_all(
+        "gpt-6.3-astra",
+        true,
+        list.new(),
+        [
+            plan_tool("dup", "a", "{\"type\":\"object\"}"),
+            plan_tool("dup", "b", "{\"type\":\"object\"}"),
+        ],
+        [User("hi")],
+    ) else {
+        return Error(15u64)
+    }
+    if plan_fault_code(f8) != Some("duplicate_tool_name") {
+        return Error(16u64)
+    }
+
+    // Empty input and invalid model slug.
+    let Error(
+        take f9,
+    ) = plan_encode_all("gpt-6.3-astra", true, list.new(), list.new(), list.new()) else {
+        return Error(17u64)
+    }
+    if plan_fault_code(f9) != Some("empty_input") {
+        return Error(18u64)
+    }
+    let Error(
+        take f10,
+    ) = plan_encode_all("bad model", true, list.new(), list.new(), [User("hi")]) else {
+        return Error(19u64)
+    }
+    if plan_fault_code(f10) != Some("invalid_model") {
+        return Error(20u64)
+    }
+    Ok(())
+}
+
+// Law PE5: Bounded encoding enforces the exact byte cap (including JSON escape
+// expansion) and chunks large bodies without losing bytes or changing output.
+@test
+fn test_plan_encode_bounds_and_chunking() -> Result[(), u64] {
+    // Build a multi-chunk payload (> 64 KiB) and verify chunk sum and JSON parse.
+    let mut pad = string.with_capacity(4096u64)
+    for _ in 0u64 .. 4096u64 {
+        string.push_char(mut pad, 'a')
+    }
+    let mut enc = plan_encoder()
+    for _ in 0u64 .. 24u64 {
+        plan_push(mut enc, User(clone(pad)))
+    }
+    let Ok(take body) = plan_finish(take enc, "gpt-6.3-astra", false, list.new(), list.new()) else {
+        return Error(1u64)
+    }
+    if list.len(body.chunks) < 2u64 {
+        return Error(2u64)
+    }
+    let text = plan_body_string(body)?
+    let parsed = region r {
+        match std.json.parse(r, text) {
+            Ok(x) => text_is(x, "/input/23/content/0/text", pad),
+            Error(_) => false,
+        }
+    }
+    if !parsed {
+        return Error(3u64)
+    }
+
+    // Escape expansion (every `"` doubles to `\"`) must count toward PLAN_BODY_LIMIT.
+    let mut quotes = string.with_capacity(131072u64)
+    for _ in 0u64 .. 131072u64 {
+        string.push_char(mut quotes, '"')
+    }
+    // 32 * 256 KiB escaped = 8 MiB of escaped text alone, plus framing > PLAN_BODY_LIMIT.
+    let mut big = plan_encoder()
+    for _ in 0u64 .. 32u64 {
+        plan_push(mut big, User(clone(quotes)))
+    }
+    let Error(take f) = plan_finish(take big, "gpt-6.3-astra", false, list.new(), list.new()) else {
+        return Error(4u64)
+    }
+    if plan_fault_code(f) != Some("request_too_large") {
+        return Error(5u64)
+    }
+
+    // Exact boundary test around PLAN_BODY_LIMIT: construct a payload that lands
+    // right at PLAN_BODY_LIMIT and one byte over.
+    let base_ok = plan_encode_all("m", false, list.new(), list.new(), [User("")])
+    let Ok(take empty_body) = take base_ok else {
+        return Error(6u64)
+    }
+    let overhead = empty_body.size
+    let exact_len = PLAN_BODY_LIMIT - overhead
+    let mut exact = string.with_capacity(exact_len)
+    for _ in 0u64 .. exact_len {
+        string.push_char(mut exact, 'x')
+    }
+    let Ok(
+        take at_limit,
+    ) = plan_encode_all("m", false, list.new(), list.new(), [User(clone(exact))]) else {
+        return Error(7u64)
+    }
+    if at_limit.size != PLAN_BODY_LIMIT {
+        return Error(8u64)
+    }
+    string.push_char(mut exact, 'x')
+    let Error(
+        take over,
+    ) = plan_encode_all("m", false, list.new(), list.new(), [User(take exact)]) else {
+        return Error(9u64)
+    }
+    if plan_fault_code(over) != Some("request_too_large") {
+        return Error(10u64)
+    }
+    Ok(())
+}
+
+pub fn rendered_plan(body: PlanBody) -> String {
+    result.unwrap(plan_body_string(body))
+}

@@ -816,7 +816,14 @@ fn interrupted_preview(r: lash.Request) -> Option[PreviewCut] {
 }
 
 fn cut_answer(text: String) -> lash.Answer {
-    lash.Answer(text: clone(text), calls: list.new(), stop: "stop", usage: usage())
+    lash.Answer(
+        layout: list.new(),
+        prefix: list.new(),
+        text: clone(text),
+        calls: list.new(),
+        stop: "stop",
+        usage: usage(),
+    )
 }
 
 fn interrupted_preview_model(

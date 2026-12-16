@@ -269,7 +269,7 @@ fn scan_prompt(
     h: Handles,
     key: EffectKey,
     e: Effect,
-    visit: scoped fn(take Entry),
+    visit: scoped fn(u64, take Entry),
 ) -> Result[(List[String], List[ToolDef]), store.Error] waits {
     let cutoff = view e.cutoff
     let summary = key.kind == SUMMARY
@@ -281,7 +281,7 @@ fn scan_prompt(
         ) = store.get(read_handle, snap, h.frames, cutoff.frame)? else {
             return Error(Missing("frame"))
         }
-        visit(Inform(take seed))
+        visit(cutoff.frame, Inform(take seed))
     }
     scan_entries(
         read_handle,
@@ -296,7 +296,7 @@ fn scan_prompt(
                 },
                 Note(_, _) => (),
                 take msg => if !omitted(cutoff.omit, p) {
-                    visit(take msg)
+                    visit(p, take msg)
                 },
             }
         },
@@ -326,13 +326,16 @@ pub fn request(
     e: Effect,
 ) -> Result[Request, store.Error] waits {
     let mut messages: List[Entry] = list.new()
-    let (take texts, take tools) = scan_prompt(
+    let (
+        take texts,
+        take tools,
+    ) = scan_prompt(
         read_handle,
         snap,
         h,
         key,
         e,
-        fn(take m: Entry) {
+        fn(_pos: u64, take m: Entry) {
             list.push(mut messages, take m)
         },
     )?
@@ -369,13 +372,16 @@ pub fn standard_body(
     take m: provider.Model,
 ) -> Result[Result[provider.Prepared, String], store.Error] waits {
     let mut enc = provider.encoder(take m, e.stream, key.kind == WARM)
-    let (texts, tools) = scan_prompt(
+    let (
+        texts,
+        tools,
+    ) = scan_prompt(
         read_handle,
         snap,
         h,
         key,
         e,
-        fn(take entry: Entry) {
+        fn(_pos: u64, take entry: Entry) {
             provider.push(mut enc, entry)
         },
     )?
@@ -419,4 +425,71 @@ fn fold(mut system: List[Change], mut tools: List[ToolDef], take p: Patch) {
     if let Some(take d) = take defs {
         tools = take d
     }
+}
+
+// Entries are immutable. Changes to the folded instructions, schema, view,
+// branch or frame can change an earlier input byte, while appends cannot.
+fn plan_body(
+    reader: store.Reader,
+    snap: store.Snapshot,
+    h: Handles,
+    key: EffectKey,
+    e: Effect,
+    b: PlanBinding,
+) -> Result[(Result[provider.PlanBody, ModelFault], Bytes), store.Error] waits {
+    let state = store.get(reader, snap, h.prompt_state, 0u64)?
+    let Some(
+        raw,
+    ) = encoded((
+        clone(e.cutoff.route),
+        b.floor,
+        e.cutoff.frame,
+        clone(e.cutoff.omit),
+        take state,
+        key.kind,
+    )) else {
+        return Error(Missing("prompt state"))
+    }
+    let prefix = digest(raw)
+    let mut dropped: List[u64] = list.new()
+    let mut rows = store.scan(
+        reader,
+        snap,
+        h.abandoned,
+        Included(e.cutoff.frame),
+        Included(e.cutoff.tail_pos),
+    )?
+    while let Some((at, _)) = store.next(reader, mut rows)? {
+        list.push(mut dropped, at)
+    }
+    let mut next = 0u64
+    let mut enc = provider.plan_encoder()
+    let (texts, tools) = scan_prompt(
+        reader,
+        snap,
+        h,
+        key,
+        e,
+        fn(pos: u64, take msg: Entry) {
+            let mut strip = false
+            if let Assistant(a) = view msg {
+                while next < list.len(dropped) && dropped[next] < pos {
+                    next += 1u64
+                }
+                if next < list.len(dropped) && dropped[next] == pos {
+                    return ()
+                }
+                strip = pos < b.floor || a.prefix != prefix
+            }
+            if strip {
+                provider.plan_push(mut enc, portable(take msg))
+            } else {
+                provider.plan_push(mut enc, take msg)
+            }
+        },
+    )?
+    Ok((
+        provider.plan_finish(take enc, b.selection.slug, b.selection.tools, texts, tools),
+        take prefix,
+    ))
 }

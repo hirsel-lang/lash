@@ -228,7 +228,7 @@ fn bound_profile(mut tx: store.Tx, h: Handles) -> Result[Profile, lash.Refused] 
 
 fn bound_agent(mut tx: store.Tx, h: Handles) -> Result[lash.Agent[Grants, Tables], lash.Refused] {
     let p = bound_profile(mut tx, h)?
-    session_jobs(tx, h, notes_agent(h.tables, p))
+    session_agent(tx, h, notes_agent(h.tables, p))
 }
 
 // Admission seals the binding: an unbound session binds the default here.
@@ -257,7 +257,7 @@ fn admitted_agent(
             Direct
         },
     }
-    session_jobs(tx, h, notes_agent(h.tables, p))
+    session_agent(tx, h, notes_agent(h.tables, p))
 }
 
 // Binds a class child to its seed's profile in its initialization transaction. A retry of
@@ -619,12 +619,7 @@ pub fn notes_agent(tables: Tables, p: Profile) -> lash.Agent[Grants, Tables] {
     let mut a: lash.Agent[
         Grants,
         Tables,
-    ] = lash.agent("notes", "notes", code.describe(model), clone(tables))
-    a
-        .standard = Some(lash.Standard(
-        model: code.describe(live_model),
-        send: code.describe(live_send),
-    ))
+    ] = lash.agent("notes", lash.custom("notes", code.describe(model)), clone(tables))
     list.push(
         mut a.tools,
         lash.inside(

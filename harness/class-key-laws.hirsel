@@ -42,6 +42,7 @@ fn branch_opening(child: bool) -> ClassOpening {
             clone(source)
         },
         seed: ClassSessionSeed(
+            plan: None,
             model: "scripted",
             narrow: if child {
                 All

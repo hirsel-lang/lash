@@ -1,4 +1,4 @@
-pub type SessionIdentity: codec + send {
+pub type SessionIdentity: codec + key + send {
     tenant: Bytes,
     session: Bytes
 }
@@ -10,7 +10,8 @@ pub type ClassSessionSeed: codec + send {
     model: String,
     narrow: Narrow,
     reader: store.Caller,
-    profile: String
+    profile: String,
+    plan: Option[provider.Choice]
 }
 
 pub type ClassContext: codec + send {
@@ -269,19 +270,44 @@ fn start_class_session_with_context(
     system: String,
 ) -> Result[(), Refused] {
     let seed = view child.enrollment.seed
+    let choice: Option[provider.Choice] = if let Some(source) = view seed.plan {
+        let mut selected = clone(source)
+        selected.label = ""
+        if !valid_choice(selected)
+            || selected.slug != seed.model
+            || selected.account.owner != seed.reader {
+            return Error(NotAllowed)
+        }
+        Some(take selected)
+    } else {
+        None
+    }
     if digest(string.as_bytes(system)) != child.enrollment.system_hash {
         return Error(NotAllowed)
     }
     if let Some(row) = kept(store.fetch(tx, h.meters.session, 0u64))? {
+        let mut s = session_of(tx, h)?
+        match (view s.binding, view choice) {
+            (None, None) => (),
+            (
+                Some(current),
+                Some(selected),
+            ) if current.selection == selected && current.identity == row.identity => (),
+            _ => return Error(Conflict),
+        }
         if row.identity.tenant == child.identity.tenant
             && row.identity.session == child.identity.session {
+            if let Some(current) = view s.binding {
+                if !bound_here(mut tx, current) {
+                    return Error(Conflict)
+                }
+            }
             return Ok(())
         }
         let Some(parent) = view child.enrollment.parent else {
             return Error(Conflict)
         }
         // A fork carries its parent's committed tables and reader at the pre-turn cut.
-        let s = session_of(tx, h)?
         if row.identity.tenant != parent.tenant
             || row.identity.session != parent.session
             || s.model != seed.model
@@ -294,11 +320,22 @@ fn start_class_session_with_context(
             let cut = s.next_pos + 1u64
             kept(store.put(mut tx, h.fork_cuts, cut, cut))?
         }
+        if let Some(selected) = view choice {
+            if paused(s) {
+                return Error(Conflict)
+            }
+            s.binding = Some(bind_selection(mut tx, child.identity, selected, s.next_pos))
+            kept(put_session(mut tx, h, s, false))?
+        }
         return kept(store.put(mut tx, h.meters.session, 0u64, fresh_meter(child.identity)))
     }
     if option.is_some(child.enrollment.parent)
         || option.is_some(kept(store.fetch(tx, h.session, 0u64))?) {
         return Error(Conflict)
+    }
+    if let Some(selected) = view choice {
+        open_bound(mut tx, h, child.identity, selected, clone(seed.narrow))?
+        return seed_context(mut tx, h, clone(system))
     }
     open_session(mut tx, h, clone(seed.model), clone(seed.narrow))?
     seed_context(mut tx, h, clone(system))?
@@ -374,4 +411,10 @@ pub fn class_profile(child: ClassSession) -> String {
 
 pub fn class_identity(child: ClassSession) -> SessionIdentity {
     clone(child.identity)
+}
+
+// The selected account is a name only. The application still has to resolve
+// its own authority on every granted attempt.
+pub fn class_plan(child: ClassSession) -> Option[provider.Choice] {
+    clone(child.enrollment.seed.plan)
 }

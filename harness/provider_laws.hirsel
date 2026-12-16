@@ -178,6 +178,8 @@ fn request() -> lash.Request {
     list.push(
         mut messages,
         Assistant(lash.Answer(
+            layout: list.new(),
+            prefix: list.new(),
             text: "",
             calls: take calls,
             stop: "tool_use",
@@ -187,6 +189,7 @@ fn request() -> lash.Request {
                 cache_read: 0u64,
                 cache_write: 0u64,
                 reasoning: 0u64,
+                known: true,
                 input_excludes_cache: false,
             ),
         )),
@@ -1131,8 +1134,8 @@ fn law_typed_retry(tasks: Tasks, random: Random, seed: u64) -> bool waits {
     let mut db = result.unwrap(store.memory(time, random, take opening))
     let h = result.unwrap(store.bind_declaration(mut db, Migrate, lash.declare_tables))
     let w = result.unwrap(lash.wiring(code.describe(retry_advance), code.describe(retry_entry)))
-    let mut a = lash.agent("retry", "m", code.describe(retry_model), ())
-    a.charge = BoundedDuplicate(5u64)
+    let mut a = lash.agent("retry", lash.custom("m", code.describe(retry_model)), ())
+    a.backend = lash.repeatable("m", code.describe(retry_model), 5u64)
     let caller = store.Caller(issuer: 1u8, subject: b"test")
     let prepared = store.run(
         mut db,
@@ -1302,14 +1305,13 @@ fn pending_id(
 }
 
 fn warm_agent() -> lash.Agent[Clock, ()] {
-    let mut a = lash.agent("warm", "m", code.describe(retry_model), ())
+    let mut a = lash.agent("warm", lash.custom("m", code.describe(retry_model)), ())
     a
-        .keep_warm = Some(lash.KeepWarm(
-        cache: Ephemeral,
-        lifetime_ms: 5000u64,
-        margin_ms: 1000u64,
-        requests: 2u64,
-    ))
+        .backend = lash.warmed(
+        "m",
+        code.describe(retry_model),
+        lash.KeepWarm(cache: Ephemeral, lifetime_ms: 5000u64, margin_ms: 1000u64, requests: 2u64),
+    )
     take a
 }
 
@@ -1361,6 +1363,8 @@ fn warm_answer(
             dispatched.dispatches = 1u64
             store.put(mut tx, call_env.0.effects, call_env.1, dispatched)?
             let answer = lash.Answer(
+                layout: list.new(),
+                prefix: list.new(),
                 text: "answered",
                 calls: list.new(),
                 stop: "stop",
@@ -1370,6 +1374,7 @@ fn warm_answer(
                     cache_read: 0u64,
                     cache_write: 0u64,
                     reasoning: 0u64,
+                    known: true,
                     input_excludes_cache: false,
                 ),
             )
@@ -1574,12 +1579,11 @@ fn law_warm_bounds(tasks: Tasks, random: Random, seed: Option[u64]) -> Result[()
         fn(mut tx, call_env) -> Result[(), lash.Refused] {
             let mut a = warm_agent()
             a
-                .keep_warm = Some(lash.KeepWarm(
-                cache: Off,
-                lifetime_ms: 5000u64,
-                margin_ms: 1000u64,
-                requests: 2u64,
-            ))
+                .backend = lash.warmed(
+                "m",
+                code.describe(retry_model),
+                lash.KeepWarm(cache: Off, lifetime_ms: 5000u64, margin_ms: 1000u64, requests: 2u64),
+            )
             lash.advance(mut tx, call_env.0, a, call_env.1, Warm(call_env.2))
         },
     )
@@ -1786,6 +1790,7 @@ fn plain_usage() -> lash.Usage {
         cache_read: 0u64,
         cache_write: 0u64,
         reasoning: 0u64,
+        known: true,
         input_excludes_cache: false,
     )
 }
@@ -1803,6 +1808,8 @@ fn large_request() -> lash.Request {
         list.push(
             mut messages,
             Assistant(lash.Answer(
+                layout: list.new(),
+                prefix: list.new(),
                 text: "",
                 calls: [
                     lash.Call(
@@ -1826,6 +1833,8 @@ fn large_request() -> lash.Request {
         list.push(
             mut messages,
             Assistant(lash.Answer(
+                layout: list.new(),
+                prefix: list.new(),
                 text: "Summary for turn \(t).",
                 calls: list.new(),
                 stop: "end_turn",
@@ -2028,6 +2037,8 @@ fn odd_entry(mut s: u64, at: u64) -> lash.Entry {
             )
         }
         Assistant(lash.Answer(
+            layout: list.new(),
+            prefix: list.new(),
             text: odd_text(mut s),
             calls: take calls,
             stop: "end_turn",

@@ -593,6 +593,7 @@ fn run_trial(
         },
         None => {
             let root_seed = lash.ClassSessionSeed(
+                plan: None,
                 model: clone(job.app.model),
                 narrow: All,
                 reader: clone(reader),
@@ -680,6 +681,7 @@ fn run_trial(
             session: arm_session(job.request.trial, "arm\(i)"),
         )
         let seed = lash.ClassSessionSeed(
+            plan: None,
             model: clone(job.app.model),
             narrow: All,
             reader: clone(reader),

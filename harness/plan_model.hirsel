@@ -1,0 +1,1188 @@
+// Finite protocol model for a single ChatGPT plan model effect.
+//
+// Protocol progress stays local to the streaming worker. The only durable
+// boundaries are the sealed effect, Runner attempt start, and fenced
+// settlement (plus post-commit call derivation). Attempt starts, wire POSTs,
+// and accounting postings are tracked independently so every gap between
+// boundaries is explored and checked against the invariants in CASES.md.
+
+const PLAN_RESERVE: u64 = 4096u64
+
+const PLAN_COMPLETE_INPUT: u64 = 10u64
+
+const PLAN_COMPLETE_OUTPUT: u64 = 5u64
+
+const PLAN_COMPLETE_CACHE_READ: u64 = 4u64
+
+const PLAN_COMPLETE_REASONING: u64 = 2u64
+
+const PLAN_FAIL_INPUT: u64 = 10u64
+
+const PLAN_FAIL_OUTPUT: u64 = 3u64
+
+const PLAN_FAIL_CACHE_READ: u64 = 4u64
+
+const PLAN_FAIL_REASONING: u64 = 1u64
+
+// OpenAI Responses reports cached input and reasoning output as subtotals of
+// input and output tokens; they never add a second copy of parent tokens.
+fn plan_reported_tokens(input: u64, output: u64, _cache_read: u64, _reasoning: u64) -> u64 {
+    input + output
+}
+
+fn plan_complete_tokens() -> u64 {
+    plan_reported_tokens(
+        PLAN_COMPLETE_INPUT,
+        PLAN_COMPLETE_OUTPUT,
+        PLAN_COMPLETE_CACHE_READ,
+        PLAN_COMPLETE_REASONING,
+    )
+}
+
+fn plan_fail_tokens() -> u64 {
+    plan_reported_tokens(
+        PLAN_FAIL_INPUT,
+        PLAN_FAIL_OUTPUT,
+        PLAN_FAIL_CACHE_READ,
+        PLAN_FAIL_REASONING,
+    )
+}
+
+type PlanDurable: key =
+    PlanSealed
+    | PlanAttempted
+    | PlanCancelled
+    | PlanRefused
+    | PlanFailed
+    | PlanDoubted
+    | PlanCommitted
+    | PlanDerived
+
+type PlanChargeKind: key =
+    PlanPendingCharge
+    | PlanFreeCharge
+    | PlanMeasuredCharge
+    | PlanUnknownCharge
+
+type PlanOutcome: key =
+    PlanNoGrant
+    | PlanAdmissionFree
+    | PlanLimitMeasured
+    | PlanFailUnknown
+    | PlanCompleteMeasured
+    | PlanCompleteUnknown
+
+type PlanWorker: key =
+    PlanWorkerIdle
+    | PlanAuthorizing
+    | PlanAuthorized
+    | PlanPosted
+    | PlanSawCallItem
+    | PlanReadySettle(PlanOutcome)
+    | PlanCrashed
+    | PlanLostAck
+
+type PlanMove: key =
+    PlanInitial
+    | PlanCancelBeforeStart
+    | PlanStartAttempt
+    | PlanGrantAccess
+    | PlanDenyAccess
+    | PlanSendPost
+    | PlanAdmissionRejectFree
+    | PlanRecvCallItem
+    | PlanExpirePostDispatch
+    | PlanStreamCompleteMeasured
+    | PlanStreamCompleteUnknown
+    | PlanStreamFailMeasured
+    | PlanStreamFailUnknown
+    | PlanSettle
+    | PlanSettleLoseAck
+    | PlanCrashWorker
+    | PlanReopenDoubt
+    | PlanCancelActive
+    | PlanExpireFence
+    | PlanFenceAbort
+    | PlanStaleSettle
+    | PlanDeriveCalls
+    | PlanReopenDerive
+    | PlanCancelAfterCommit
+
+type PlanState: key {
+    reserve_cfg: u64,
+    durable: PlanDurable,
+    worker: PlanWorker,
+    attempts: u64,
+    posts: u64,
+    saw_call_item: bool,
+    reserved: u64,
+    known: u64,
+    unresolved: u64,
+    unknown_spend: bool,
+    charge_kind: PlanChargeKind,
+    charge_postings: u64,
+    published: bool,
+    calls_derived: bool,
+    paused_account: bool,
+    cancel_seen: bool,
+    cancel_after_commit: bool,
+    reopened: bool,
+    stale_replies: u64
+}
+
+fn plan_init_state(reserve_cfg: u64) -> PlanState {
+    PlanState(
+        reserve_cfg: reserve_cfg,
+        durable: PlanSealed,
+        worker: PlanWorkerIdle,
+        attempts: 0u64,
+        posts: 0u64,
+        saw_call_item: false,
+        reserved: reserve_cfg,
+        known: 0u64,
+        unresolved: 0u64,
+        unknown_spend: false,
+        charge_kind: PlanPendingCharge,
+        charge_postings: 0u64,
+        published: false,
+        calls_derived: false,
+        paused_account: false,
+        cancel_seen: false,
+        cancel_after_commit: false,
+        reopened: false,
+        stale_replies: 0u64,
+    )
+}
+
+fn plan_moves(s: PlanState, mut out: List[PlanMove]) {
+    match s.durable {
+        PlanSealed => {
+            list.push(mut out, PlanStartAttempt)
+            list.push(mut out, PlanCancelBeforeStart)
+        },
+        PlanAttempted => match s.worker {
+            PlanAuthorizing => {
+                list.push(mut out, PlanGrantAccess)
+                list.push(mut out, PlanDenyAccess)
+                list.push(mut out, PlanCrashWorker)
+                list.push(mut out, PlanCancelActive)
+                list.push(mut out, PlanExpireFence)
+            },
+            PlanAuthorized => {
+                list.push(mut out, PlanSendPost)
+                list.push(mut out, PlanCrashWorker)
+                list.push(mut out, PlanCancelActive)
+                list.push(mut out, PlanExpireFence)
+            },
+            PlanPosted => {
+                list.push(mut out, PlanAdmissionRejectFree)
+                list.push(mut out, PlanRecvCallItem)
+                list.push(mut out, PlanExpirePostDispatch)
+                list.push(mut out, PlanCrashWorker)
+                list.push(mut out, PlanCancelActive)
+                list.push(mut out, PlanExpireFence)
+            },
+            PlanSawCallItem => {
+                list.push(mut out, PlanStreamCompleteMeasured)
+                list.push(mut out, PlanStreamCompleteUnknown)
+                list.push(mut out, PlanStreamFailMeasured)
+                list.push(mut out, PlanStreamFailUnknown)
+                list.push(mut out, PlanCrashWorker)
+                list.push(mut out, PlanCancelActive)
+                list.push(mut out, PlanExpireFence)
+            },
+            PlanReadySettle(outcome) => {
+                list.push(mut out, PlanSettle)
+                match outcome {
+                    PlanCompleteMeasured | PlanCompleteUnknown => {
+                        list.push(mut out, PlanSettleLoseAck)
+                    },
+                    _ => (),
+                }
+                list.push(mut out, PlanCrashWorker)
+                list.push(mut out, PlanCancelActive)
+                list.push(mut out, PlanExpireFence)
+            },
+            PlanCrashed => list.push(mut out, PlanReopenDoubt),
+            PlanWorkerIdle | PlanLostAck => (),
+        },
+        PlanCancelled | PlanDoubted => match s.worker {
+            PlanAuthorizing | PlanAuthorized => list.push(mut out, PlanFenceAbort),
+            PlanPosted | PlanSawCallItem | PlanReadySettle(_) => {
+                list.push(mut out, PlanStaleSettle)
+            },
+            PlanWorkerIdle | PlanCrashed | PlanLostAck => (),
+        },
+        PlanCommitted => {
+            if !s.cancel_after_commit {
+                match s.worker {
+                    PlanWorkerIdle => {
+                        list.push(mut out, PlanDeriveCalls)
+                        list.push(mut out, PlanCancelAfterCommit)
+                    },
+                    PlanLostAck => {
+                        list.push(mut out, PlanReopenDerive)
+                        list.push(mut out, PlanCancelAfterCommit)
+                    },
+                    _ => (),
+                }
+            }
+        },
+        PlanRefused | PlanFailed | PlanDerived => (),
+    }
+}
+
+fn post_free_charge(mut n: PlanState) {
+    n.reserved = 0u64
+    n.known = 0u64
+    n.unresolved = 0u64
+    n.unknown_spend = false
+    n.charge_kind = PlanFreeCharge
+    n.charge_postings += 1u64
+}
+
+fn post_measured_charge(mut n: PlanState, tokens: u64) {
+    n.reserved = 0u64
+    n.known = tokens
+    n.unresolved = 0u64
+    n.unknown_spend = false
+    n.charge_kind = PlanMeasuredCharge
+    n.charge_postings += 1u64
+}
+
+fn post_unknown_charge(mut n: PlanState) {
+    n.reserved = 0u64
+    n.known = 0u64
+    n.unresolved = n.reserve_cfg
+    n.unknown_spend = true
+    n.charge_kind = PlanUnknownCharge
+    n.charge_postings += 1u64
+}
+
+fn plan_next(s: PlanState, a: PlanMove) -> PlanState {
+    let mut n = clone(s)
+    match a {
+        PlanInitial => (),
+        PlanCancelBeforeStart => {
+            n.durable = PlanCancelled
+            n.worker = PlanWorkerIdle
+            n.cancel_seen = true
+            post_free_charge(mut n)
+        },
+        PlanStartAttempt => {
+            n.attempts += 1u64
+            n.durable = PlanAttempted
+            n.worker = PlanAuthorizing
+        },
+        PlanGrantAccess => {
+            n.worker = PlanAuthorized
+        },
+        PlanDenyAccess => {
+            n.worker = PlanReadySettle(PlanNoGrant)
+        },
+        PlanSendPost => {
+            n.posts += 1u64
+            n.worker = PlanPosted
+        },
+        PlanAdmissionRejectFree => {
+            n.worker = PlanReadySettle(PlanAdmissionFree)
+        },
+        PlanRecvCallItem => {
+            n.saw_call_item = true
+            n.worker = PlanSawCallItem
+        },
+        PlanExpirePostDispatch | PlanStreamFailUnknown => {
+            n.worker = PlanReadySettle(PlanFailUnknown)
+        },
+        PlanStreamCompleteMeasured => {
+            n.worker = PlanReadySettle(PlanCompleteMeasured)
+        },
+        PlanStreamCompleteUnknown => {
+            n.worker = PlanReadySettle(PlanCompleteUnknown)
+        },
+        PlanStreamFailMeasured => {
+            n.worker = PlanReadySettle(PlanLimitMeasured)
+        },
+        PlanSettle | PlanSettleLoseAck => {
+            let lose_ack = a == PlanSettleLoseAck
+            if let PlanReadySettle(outcome) = s.worker {
+                match outcome {
+                    PlanNoGrant | PlanAdmissionFree => {
+                        n.durable = PlanRefused
+                        n.worker = PlanWorkerIdle
+                        post_free_charge(mut n)
+                    },
+                    PlanLimitMeasured => {
+                        n.durable = PlanFailed
+                        n.worker = PlanWorkerIdle
+                        n.paused_account = true
+                        post_measured_charge(mut n, plan_fail_tokens())
+                    },
+                    PlanFailUnknown => {
+                        n.durable = PlanFailed
+                        n.worker = PlanWorkerIdle
+                        post_unknown_charge(mut n)
+                    },
+                    PlanCompleteMeasured => {
+                        n.durable = PlanCommitted
+                        n.published = true
+                        n.worker = if lose_ack {
+                            PlanLostAck
+                        } else {
+                            PlanWorkerIdle
+                        }
+                        post_measured_charge(mut n, plan_complete_tokens())
+                    },
+                    PlanCompleteUnknown => {
+                        n.durable = PlanCommitted
+                        n.published = true
+                        n.worker = if lose_ack {
+                            PlanLostAck
+                        } else {
+                            PlanWorkerIdle
+                        }
+                        post_unknown_charge(mut n)
+                    },
+                }
+            }
+        },
+        PlanCrashWorker => {
+            n.worker = PlanCrashed
+        },
+        PlanReopenDoubt => {
+            n.durable = PlanDoubted
+            n.worker = PlanWorkerIdle
+            n.reopened = true
+            post_unknown_charge(mut n)
+        },
+        PlanCancelActive => {
+            n.durable = PlanCancelled
+            n.cancel_seen = true
+            post_unknown_charge(mut n)
+        },
+        PlanExpireFence => {
+            n.durable = PlanDoubted
+            post_unknown_charge(mut n)
+        },
+        PlanFenceAbort => {
+            n.worker = PlanWorkerIdle
+        },
+        PlanStaleSettle => {
+            n.stale_replies += 1u64
+            n.worker = PlanWorkerIdle
+        },
+        PlanDeriveCalls => {
+            n.durable = PlanDerived
+            n.calls_derived = true
+        },
+        PlanReopenDerive => {
+            n.durable = PlanDerived
+            n.calls_derived = true
+            n.worker = PlanWorkerIdle
+            n.reopened = true
+        },
+        PlanCancelAfterCommit => {
+            n.cancel_seen = true
+            n.cancel_after_commit = true
+            n.worker = PlanWorkerIdle
+        },
+    }
+    take n
+}
+
+fn plan_terminal(s: PlanState) -> bool {
+    s.worker == PlanWorkerIdle
+        && s.charge_postings == 1u64
+        && s.reserved == 0u64
+        && match s.durable {
+            PlanCancelled | PlanRefused | PlanFailed | PlanDoubted | PlanDerived => true,
+            PlanCommitted => s.cancel_after_commit,
+            PlanSealed | PlanAttempted => false,
+        }
+}
+
+fn plan_progress_invariant(s: PlanState, a: PlanMove, n: PlanState) -> bool {
+    let monotone = n.reserve_cfg == s.reserve_cfg
+        && n.attempts >= s.attempts
+        && n.posts >= s.posts
+        && n.charge_postings >= s.charge_postings
+        && n.stale_replies >= s.stale_replies
+        && (!s.saw_call_item || n.saw_call_item)
+        && (!s.published || n.published)
+        && (!s.calls_derived || n.calls_derived)
+    let bounded = n.attempts <= 1u64
+        && n.posts <= 1u64
+        && n.posts <= n.attempts
+        && n.stale_replies <= 1u64
+        && (!n.saw_call_item || n.posts == 1u64)
+    let ordered = (
+        a != PlanStartAttempt
+            || (
+                s.durable == PlanSealed
+                    && s.attempts == 0u64
+                    && s.posts == 0u64
+                    && n.attempts == 1u64
+                    && n.posts == 0u64
+            )
+    )
+        && (
+            a != PlanSendPost
+                || (
+                    s.durable == PlanAttempted
+                        && s.worker == PlanAuthorized
+                        && s.posts == 0u64
+                        && n.posts == 1u64
+                )
+        )
+        && (
+            a != PlanFenceAbort
+                || (
+                    (s.durable == PlanCancelled || s.durable == PlanDoubted)
+                        && (s.worker == PlanAuthorizing || s.worker == PlanAuthorized)
+                        && n.posts == 0u64
+                )
+        )
+    monotone && bounded && ordered
+}
+
+fn plan_accounting_invariant(s: PlanState, _a: PlanMove, n: PlanState) -> bool {
+    if n.charge_postings > 1u64 {
+        return false
+    }
+    if n.charge_postings == 0u64 {
+        return n.reserved == n.reserve_cfg
+            && n.known == 0u64
+            && n.unresolved == 0u64
+            && !n.unknown_spend
+            && n.charge_kind == PlanPendingCharge
+            && (n.durable == PlanSealed || n.durable == PlanAttempted)
+    }
+    let settled_shape = n.reserved == 0u64
+        && n.durable != PlanSealed
+        && n.durable != PlanAttempted
+        && match n.charge_kind {
+            PlanPendingCharge => false,
+            PlanFreeCharge => n.known == 0u64 && n.unresolved == 0u64 && !n.unknown_spend,
+            PlanMeasuredCharge => {
+                (n.known == plan_complete_tokens() || n.known == plan_fail_tokens())
+                    && n.unresolved == 0u64
+                    && !n.unknown_spend
+            },
+            PlanUnknownCharge => {
+                n.known == 0u64 && n.unresolved == n.reserve_cfg && n.unknown_spend
+            },
+        }
+    let immutable_after_post = s.charge_postings == 0u64
+        || (
+            n.reserved == s.reserved
+                && n.known == s.known
+                && n.unresolved == s.unresolved
+                && n.unknown_spend == s.unknown_spend
+                && n.charge_kind == s.charge_kind
+        )
+    settled_shape && immutable_after_post
+}
+
+fn plan_publication_invariant(s: PlanState, a: PlanMove, n: PlanState) -> bool {
+    let pub_ok = !n.published
+        || (
+            n.posts == 1u64
+                && n.charge_postings == 1u64
+                && (n.durable == PlanCommitted || n.durable == PlanDerived)
+                && (
+                    (n.charge_kind == PlanMeasuredCharge && n.known == plan_complete_tokens())
+                        || n.charge_kind == PlanUnknownCharge
+                )
+        )
+    let call_ok = !n.calls_derived
+        || (
+            n.published
+                && n.durable == PlanDerived
+                && (
+                    s.calls_derived
+                        || (
+                            s.published
+                                && s.durable == PlanCommitted
+                                && n.posts == s.posts
+                                && n.attempts == s.attempts
+                        )
+                )
+        )
+    let durable_ok = match n.durable {
+        PlanRefused => !n.published && !n.calls_derived && n.charge_kind == PlanFreeCharge,
+        PlanFailed => {
+            !n.published
+                && !n.calls_derived
+                && n.posts == 1u64
+                && (
+                    (n.charge_kind == PlanMeasuredCharge && n.known == plan_fail_tokens())
+                        || n.charge_kind == PlanUnknownCharge
+                )
+        },
+        PlanDoubted => {
+            !n.published
+                && !n.calls_derived
+                && n.attempts == 1u64
+                && n.charge_kind == PlanUnknownCharge
+        },
+        PlanCancelled => {
+            !n.published
+                && !n.calls_derived
+                && (
+                    (n.attempts == 0u64 && n.posts == 0u64 && n.charge_kind == PlanFreeCharge)
+                        || (n.attempts == 1u64 && n.charge_kind == PlanUnknownCharge)
+                )
+        },
+        _ => true,
+    }
+    let pause_ok = !n.paused_account
+        || (n.durable == PlanFailed && n.posts == 1u64 && !n.published && !n.calls_derived)
+    let stale_ok = a != PlanStaleSettle
+        || (
+            (s.durable == PlanCancelled || s.durable == PlanDoubted)
+                && s.charge_postings == 1u64
+                && n.durable == s.durable
+                && !n.published
+                && !n.calls_derived
+                && n.charge_postings == 1u64
+                && n.charge_kind == s.charge_kind
+        )
+    let cancel_commit_ok = a != PlanCancelAfterCommit
+        || (
+            s.published
+                && s.durable == PlanCommitted
+                && n.published
+                && n.durable == PlanCommitted
+                && n.charge_postings == 1u64
+                && n.charge_kind == s.charge_kind
+        )
+    pub_ok && call_ok && durable_ok && pause_ok && stale_ok && cancel_commit_ok
+}
+
+fn plan_show(a: PlanMove, mut out: String) {
+    string.push(
+        mut out,
+        match a {
+            PlanInitial => "initial",
+            PlanCancelBeforeStart => "cancel-before-start",
+            PlanStartAttempt => "start-attempt",
+            PlanGrantAccess => "grant-access",
+            PlanDenyAccess => "deny-access",
+            PlanSendPost => "send-post",
+            PlanAdmissionRejectFree => "admission-reject-free",
+            PlanRecvCallItem => "recv-call-item",
+            PlanExpirePostDispatch => "expire-post-dispatch",
+            PlanStreamCompleteMeasured => "stream-complete-measured",
+            PlanStreamCompleteUnknown => "stream-complete-unknown",
+            PlanStreamFailMeasured => "stream-fail-measured",
+            PlanStreamFailUnknown => "stream-fail-unknown",
+            PlanSettle => "settle",
+            PlanSettleLoseAck => "settle-lose-ack",
+            PlanCrashWorker => "crash-worker",
+            PlanReopenDoubt => "reopen-doubt",
+            PlanCancelActive => "cancel-active",
+            PlanExpireFence => "expire-fence",
+            PlanFenceAbort => "fence-abort",
+            PlanStaleSettle => "stale-settle",
+            PlanDeriveCalls => "derive-calls",
+            PlanReopenDerive => "reopen-derive",
+            PlanCancelAfterCommit => "cancel-after-commit",
+        },
+    )
+}
+
+fn plan_model() -> std.model.Model[PlanState, PlanMove] {
+    std.model.Model(
+        init: [plan_init_state(PLAN_RESERVE), plan_init_state(0u64)],
+        start: PlanInitial,
+        actions: plan_moves,
+        step: plan_next,
+        done: plan_terminal,
+        always: [
+            std.model.Always(
+                label: "ordered attempt before post and at most one send",
+                holds: plan_progress_invariant,
+            ),
+            std.model.Always(
+                label: "one charge posting and exact reservation conservation",
+                holds: plan_accounting_invariant,
+            ),
+            std.model.Always(
+                label: "no executable call without committed answer and no retraction",
+                holds: plan_publication_invariant,
+            ),
+        ],
+        sometimes: [
+            std.model.Sometimes(
+                label: "cancel before start",
+                holds: fn(s: PlanState) -> bool {
+                    plan_terminal(s)
+                        && s.durable == PlanCancelled
+                        && s.attempts == 0u64
+                        && s.posts == 0u64
+                        && s.charge_kind == PlanFreeCharge
+                        && !s.published
+                        && !s.calls_derived
+                },
+            ),
+            std.model.Sometimes(
+                label: "access denied free",
+                holds: fn(s: PlanState) -> bool {
+                    plan_terminal(s)
+                        && s.durable == PlanRefused
+                        && s.attempts == 1u64
+                        && s.posts == 0u64
+                        && s.charge_kind == PlanFreeCharge
+                        && !s.published
+                        && !s.calls_derived
+                },
+            ),
+            std.model.Sometimes(
+                label: "crash before access reply",
+                holds: fn(s: PlanState) -> bool {
+                    plan_terminal(s)
+                        && s.durable == PlanDoubted
+                        && s.attempts == 1u64
+                        && s.posts == 0u64
+                        && s.reopened
+                        && s.charge_kind == PlanUnknownCharge
+                        && s.unknown_spend
+                        && !s.published
+                        && !s.calls_derived
+                },
+            ),
+            std.model.Sometimes(
+                label: "cancel before post",
+                holds: fn(s: PlanState) -> bool {
+                    plan_terminal(s)
+                        && s.durable == PlanCancelled
+                        && s.attempts == 1u64
+                        && s.posts == 0u64
+                        && s.charge_kind == PlanUnknownCharge
+                        && s.unknown_spend
+                        && !s.published
+                        && !s.calls_derived
+                },
+            ),
+            std.model.Sometimes(
+                label: "admission reject free",
+                holds: fn(s: PlanState) -> bool {
+                    plan_terminal(s)
+                        && s.durable == PlanRefused
+                        && s.attempts == 1u64
+                        && s.posts == 1u64
+                        && s.charge_kind == PlanFreeCharge
+                        && !s.published
+                        && !s.calls_derived
+                },
+            ),
+            std.model.Sometimes(
+                label: "crash after call item",
+                holds: fn(s: PlanState) -> bool {
+                    plan_terminal(s)
+                        && s.durable == PlanDoubted
+                        && s.attempts == 1u64
+                        && s.posts == 1u64
+                        && s.saw_call_item
+                        && s.reopened
+                        && s.charge_kind == PlanUnknownCharge
+                        && !s.published
+                        && !s.calls_derived
+                },
+            ),
+            std.model.Sometimes(
+                label: "fail after output measured",
+                holds: fn(s: PlanState) -> bool {
+                    plan_terminal(s)
+                        && s.durable == PlanFailed
+                        && s.posts == 1u64
+                        && s.saw_call_item
+                        && s.charge_kind == PlanMeasuredCharge
+                        && s.known == plan_fail_tokens()
+                        && s.paused_account
+                        && !s.published
+                        && !s.calls_derived
+                },
+            ),
+            std.model.Sometimes(
+                label: "complete measured derived",
+                holds: fn(s: PlanState) -> bool {
+                    plan_terminal(s)
+                        && s.durable == PlanDerived
+                        && s.posts == 1u64
+                        && s.published
+                        && s.calls_derived
+                        && s.charge_kind == PlanMeasuredCharge
+                        && s.known == plan_complete_tokens()
+                        && !s.reopened
+                        && !s.cancel_seen
+                },
+            ),
+            std.model.Sometimes(
+                label: "complete without usage",
+                holds: fn(s: PlanState) -> bool {
+                    plan_terminal(s)
+                        && s.durable == PlanDerived
+                        && s.posts == 1u64
+                        && s.published
+                        && s.calls_derived
+                        && s.charge_kind == PlanUnknownCharge
+                        && s.unknown_spend
+                        && s.known == 0u64
+                },
+            ),
+            std.model.Sometimes(
+                label: "zero reserve unknown spend",
+                holds: fn(s: PlanState) -> bool {
+                    plan_terminal(s)
+                        && s.reserve_cfg == 0u64
+                        && s.published
+                        && s.calls_derived
+                        && s.charge_kind == PlanUnknownCharge
+                        && s.unknown_spend
+                        && s.unresolved == 0u64
+                        && s.known == 0u64
+                },
+            ),
+            std.model.Sometimes(
+                label: "cancel after commit",
+                holds: fn(s: PlanState) -> bool {
+                    plan_terminal(s)
+                        && s.durable == PlanCommitted
+                        && s.published
+                        && s.cancel_after_commit
+                        && s.charge_postings == 1u64
+                },
+            ),
+            std.model.Sometimes(
+                label: "reopen after lost ack",
+                holds: fn(s: PlanState) -> bool {
+                    plan_terminal(s)
+                        && s.durable == PlanDerived
+                        && s.published
+                        && s.calls_derived
+                        && s.reopened
+                        && s.posts == 1u64
+                        && s.attempts == 1u64
+                },
+            ),
+        ],
+        sometimes_step: [
+            std.model.SometimesStep(
+                label: "stale completion after cancel",
+                holds: fn(s: PlanState, a: PlanMove, n: PlanState) -> bool {
+                    a == PlanStaleSettle
+                        && s.durable == PlanCancelled
+                        && s.worker == PlanReadySettle(PlanCompleteMeasured)
+                        && !n.published
+                        && !n.calls_derived
+                        && n.charge_postings == 1u64
+                        && n.charge_kind == PlanUnknownCharge
+                },
+            ),
+            std.model.SometimesStep(
+                label: "stale completion after expiry",
+                holds: fn(s: PlanState, a: PlanMove, n: PlanState) -> bool {
+                    a == PlanStaleSettle
+                        && s.durable == PlanDoubted
+                        && s.worker == PlanReadySettle(PlanCompleteMeasured)
+                        && !n.published
+                        && !n.calls_derived
+                        && n.charge_postings == 1u64
+                        && n.charge_kind == PlanUnknownCharge
+                },
+            ),
+        ],
+        show: plan_show,
+    )
+}
+
+fn plan_bounds() -> std.model.Bounds {
+    std.model.Bounds(depth: 16u64, states: 512u64, step_steps: 25000u64, step_bytes: 65536u64)
+}
+
+@test
+fn test_plan_protocol_closes() -> Result[(), ()] {
+    let model = plan_model()
+    let bounds = plan_bounds()
+    std.model.check(model, bounds)?
+    let sealed_settles: std.model.LeadsTo[
+        PlanState,
+        PlanMove,
+        u64,
+    ] = std.model.LeadsTo(
+        premise: fn(s: PlanState) -> bool {
+            s.durable == PlanSealed
+        },
+        goal: plan_terminal,
+        fair_class: fn(_a: PlanMove) -> Option[u64] {
+            None
+        },
+    )
+    match std.model.leads_to(model, bounds, sealed_settles) {
+        Satisfied => (),
+        _ => return fail("plan effect may fail to settle or exploration was incomplete"),
+    }
+    let attempt_settles: std.model.LeadsTo[
+        PlanState,
+        PlanMove,
+        u64,
+    ] = std.model.LeadsTo(
+        premise: fn(s: PlanState) -> bool {
+            s.attempts == 1u64
+        },
+        goal: fn(s: PlanState) -> bool {
+            plan_terminal(s) && s.charge_postings == 1u64 && s.reserved == 0u64
+        },
+        fair_class: fn(_a: PlanMove) -> Option[u64] {
+            None
+        },
+    )
+    match std.model.leads_to(model, bounds, attempt_settles) {
+        Satisfied => (),
+        _ => return fail("started plan attempt may fail to release reservation or retire worker"),
+    }
+    let commit_progresses: std.model.LeadsTo[
+        PlanState,
+        PlanMove,
+        u64,
+    ] = std.model.LeadsTo(
+        premise: fn(s: PlanState) -> bool {
+            s.durable == PlanCommitted && !s.cancel_after_commit
+        },
+        goal: fn(s: PlanState) -> bool {
+            s.durable == PlanDerived || (s.published && s.cancel_after_commit)
+        },
+        fair_class: fn(_a: PlanMove) -> Option[u64] {
+            None
+        },
+    )
+    match std.model.leads_to(model, bounds, commit_progresses) {
+        Satisfied => Ok(()),
+        _ => fail("committed plan answer failed to derive or close cleanly"),
+    }
+}
+
+// ---- observable boundary for network + Store conformance ----
+
+type PlanSettlement: key {
+    attempts: u64,
+    known: u64,
+    reserved: u64,
+    unresolved: u64,
+    unknown_spend: bool,
+    published: bool,
+    paused_account: bool
+}
+
+type PlanEvent: key = PlanObsPost | PlanObsSettled(PlanSettlement) | PlanObsDerived
+
+type PlanEnd: key {
+    posts: u64,
+    settlement: PlanSettlement,
+    derived: bool
+}
+
+fn plan_observe(s: PlanState, a: PlanMove, n: PlanState) -> Option[PlanEvent] {
+    if a == PlanSendPost {
+        return Some(PlanObsPost)
+    }
+    if s.charge_postings == 0u64 && n.charge_postings == 1u64 {
+        return Some(PlanObsSettled(PlanSettlement(
+            attempts: n.attempts,
+            known: n.known,
+            reserved: n.reserved,
+            unresolved: n.unresolved,
+            unknown_spend: n.unknown_spend,
+            published: n.published,
+            paused_account: n.paused_account,
+        )))
+    }
+    if a == PlanDeriveCalls || a == PlanReopenDerive {
+        return Some(PlanObsDerived)
+    }
+    None
+}
+
+fn plan_boundary() -> std.model.Boundary[PlanState, PlanMove, (), PlanEvent] {
+    std.model.Boundary(
+        label: fn(_a: PlanMove) -> () {
+            ()
+        },
+        observe: plan_observe,
+        show: fn(_hint: (), event: PlanEvent, mut out: String) {
+            string.push(
+                mut out,
+                match event {
+                    PlanObsPost => "post",
+                    PlanObsSettled(_) => "settled",
+                    PlanObsDerived => "derived",
+                },
+            )
+        },
+    )
+}
+
+fn check_plan_events(trace: List[std.model.Seen[(), PlanEvent]]) -> Result[(), String] {
+    std.model.conforms_check(plan_model(), plan_bounds(), plan_boundary(), trace)
+        ?=> |_| "plan trace diverged"
+    Ok(())
+}
+
+fn plan_end_trace(e: PlanEnd) -> List[std.model.Seen[(), PlanEvent]] {
+    let mut trace: List[std.model.Seen[(), PlanEvent]] = list.new()
+    for _i in 0u64 .. e.posts {
+        list.push(mut trace, std.model.Seen(hint: (), seen: PlanObsPost))
+    }
+    list.push(mut trace, std.model.Seen(hint: (), seen: PlanObsSettled(e.settlement)))
+    if e.derived {
+        list.push(mut trace, std.model.Seen(hint: (), seen: PlanObsDerived))
+    }
+    take trace
+}
+
+fn check_plan_trace(e: PlanEnd) -> Result[(), String] {
+    check_plan_events(plan_end_trace(e))
+}
+
+fn plan_diverges(trace: List[std.model.Seen[(), PlanEvent]]) -> bool {
+    match std.model.conforms(plan_model(), plan_bounds(), plan_boundary(), trace) {
+        Diverged(_, _, NoTransition) => true,
+        _ => false,
+    }
+}
+
+@test
+fn test_plan_protocol_conformance_and_boundaries() -> Result[(), ()] {
+    // Cached and reasoning subtotals never add a second copy of parent tokens.
+    if plan_complete_tokens() != 15u64 || plan_fail_tokens() != 13u64 {
+        return fail("plan usage subtotals were double-counted")
+    }
+    // Conforming traces across every durable boundary from CASES.md.
+    let ok_cases: List[PlanEnd] = [
+        // Cancel before start: 0 attempts, 0 POSTs, free.
+        PlanEnd(
+            posts: 0u64,
+            settlement: PlanSettlement(
+                attempts: 0u64,
+                known: 0u64,
+                reserved: 0u64,
+                unresolved: 0u64,
+                unknown_spend: false,
+                published: false,
+                paused_account: false,
+            ),
+            derived: false,
+        ),
+        // Start, local access denied: 1 attempt, 0 POSTs, free.
+        PlanEnd(
+            posts: 0u64,
+            settlement: PlanSettlement(
+                attempts: 1u64,
+                known: 0u64,
+                reserved: 0u64,
+                unresolved: 0u64,
+                unknown_spend: false,
+                published: false,
+                paused_account: false,
+            ),
+            derived: false,
+        ),
+        // Start, lose worker before access reply: 1 attempt, 0 POSTs, conservative unresolved.
+        PlanEnd(
+            posts: 0u64,
+            settlement: PlanSettlement(
+                attempts: 1u64,
+                known: 0u64,
+                reserved: 0u64,
+                unresolved: PLAN_RESERVE,
+                unknown_spend: true,
+                published: false,
+                paused_account: false,
+            ),
+            derived: false,
+        ),
+        // POST, definite admission rejection: 1 attempt, 1 POST, free.
+        PlanEnd(
+            posts: 1u64,
+            settlement: PlanSettlement(
+                attempts: 1u64,
+                known: 0u64,
+                reserved: 0u64,
+                unresolved: 0u64,
+                unknown_spend: false,
+                published: false,
+                paused_account: false,
+            ),
+            derived: false,
+        ),
+        // POST, receive complete call item, lose worker: no publication, no tool intent.
+        PlanEnd(
+            posts: 1u64,
+            settlement: PlanSettlement(
+                attempts: 1u64,
+                known: 0u64,
+                reserved: 0u64,
+                unresolved: PLAN_RESERVE,
+                unknown_spend: true,
+                published: false,
+                paused_account: false,
+            ),
+            derived: false,
+        ),
+        // POST, fail after output with measured usage: no publication, one usage posting, paused.
+        PlanEnd(
+            posts: 1u64,
+            settlement: PlanSettlement(
+                attempts: 1u64,
+                known: 13u64,
+                reserved: 0u64,
+                unresolved: 0u64,
+                unknown_spend: false,
+                published: false,
+                paused_account: true,
+            ),
+            derived: false,
+        ),
+        // POST, complete with measured usage and derive calls.
+        PlanEnd(
+            posts: 1u64,
+            settlement: PlanSettlement(
+                attempts: 1u64,
+                known: 15u64,
+                reserved: 0u64,
+                unresolved: 0u64,
+                unknown_spend: false,
+                published: true,
+                paused_account: false,
+            ),
+            derived: true,
+        ),
+        // POST, complete without usage under zero reserve: explicit unknown indicator preserved.
+        PlanEnd(
+            posts: 1u64,
+            settlement: PlanSettlement(
+                attempts: 1u64,
+                known: 0u64,
+                reserved: 0u64,
+                unresolved: 0u64,
+                unknown_spend: true,
+                published: true,
+                paused_account: false,
+            ),
+            derived: true,
+        ),
+        // Completion wins the fence, cancel arrives before derivation: no retraction.
+        PlanEnd(
+            posts: 1u64,
+            settlement: PlanSettlement(
+                attempts: 1u64,
+                known: 15u64,
+                reserved: 0u64,
+                unresolved: 0u64,
+                unknown_spend: false,
+                published: true,
+                paused_account: false,
+            ),
+            derived: false,
+        ),
+    ]
+    for c in ok_cases {
+        if let Error(take why) = check_plan_trace(c) {
+            return fail(take why)
+        }
+    }
+    let committed = PlanSettlement(
+        attempts: 1u64,
+        known: 15u64,
+        reserved: 0u64,
+        unresolved: 0u64,
+        unknown_spend: false,
+        published: true,
+        paused_account: false,
+    )
+    let cancelled = PlanSettlement(
+        attempts: 1u64,
+        known: 0u64,
+        reserved: 0u64,
+        unresolved: PLAN_RESERVE,
+        unknown_spend: true,
+        published: false,
+        paused_account: false,
+    )
+    // Duplicate POST must diverge.
+    if !plan_diverges([
+        std.model.Seen(hint: (), seen: PlanObsPost),
+        std.model.Seen(hint: (), seen: PlanObsPost),
+    ]) {
+        return fail("duplicate POST was accepted")
+    }
+    // Executable call derivation without committed answer must diverge.
+    if !plan_diverges([
+        std.model.Seen(hint: (), seen: PlanObsPost),
+        std.model.Seen(hint: (), seen: PlanObsDerived),
+    ]) {
+        return fail("tool derivation before commit was accepted")
+    }
+    if !plan_diverges([
+        std.model.Seen(hint: (), seen: PlanObsPost),
+        std.model.Seen(hint: (), seen: PlanObsSettled(cancelled)),
+        std.model.Seen(hint: (), seen: PlanObsDerived),
+    ]) {
+        return fail("tool derivation after doubt/cancel was accepted")
+    }
+    // Stale completion publishing or posting a second charge after cancel must diverge.
+    if !plan_diverges([
+        std.model.Seen(hint: (), seen: PlanObsPost),
+        std.model.Seen(hint: (), seen: PlanObsSettled(cancelled)),
+        std.model.Seen(hint: (), seen: PlanObsSettled(committed)),
+    ]) {
+        return fail("second accounting transition after cancel was accepted")
+    }
+    // Reopen issuing a second POST after commit must diverge.
+    if !plan_diverges([
+        std.model.Seen(hint: (), seen: PlanObsPost),
+        std.model.Seen(hint: (), seen: PlanObsSettled(committed)),
+        std.model.Seen(hint: (), seen: PlanObsPost),
+        std.model.Seen(hint: (), seen: PlanObsDerived),
+    ]) {
+        return fail("reopen replay POST was accepted")
+    }
+    // Publishing without a POST must diverge.
+    if !plan_diverges([std.model.Seen(hint: (), seen: PlanObsSettled(committed))]) {
+        return fail("publication without POST was accepted")
+    }
+    // Synthesizing free zero usage on a published answer without unknown flag must diverge.
+    if !plan_diverges(plan_end_trace(PlanEnd(
+        posts: 1u64,
+        settlement: PlanSettlement(
+            attempts: 1u64,
+            known: 0u64,
+            reserved: 0u64,
+            unresolved: 0u64,
+            unknown_spend: false,
+            published: true,
+            paused_account: false,
+        ),
+        derived: true,
+    ))) {
+        return fail("published answer with synthesized free zero usage was accepted")
+    }
+    // Double-counting cached and reasoning subtotals (10+5+4+2 = 21) must diverge.
+    if !plan_diverges(plan_end_trace(PlanEnd(
+        posts: 1u64,
+        settlement: PlanSettlement(
+            attempts: 1u64,
+            known: 21u64,
+            reserved: 0u64,
+            unresolved: 0u64,
+            unknown_spend: false,
+            published: true,
+            paused_account: false,
+        ),
+        derived: true,
+    ))) {
+        return fail("double-counted usage subtotals were accepted")
+    }
+    Ok(())
+}

@@ -1,0 +1,376 @@
+// A valid grant, a grant for the wrong registration, then an app pause.
+// The final input stays queued across reopen. Only one POST can reach the peer.
+fn account_choice() -> provider.Choice {
+    provider.Choice(
+        account: provider.PlanAccount(owner: alice(), reference: b"work"),
+        slug: "gpt-law",
+        label: "Pick me",
+        tools: false,
+    )
+}
+
+fn plan_identity() -> lash.SessionIdentity {
+    lash.SessionIdentity(tenant: b"tenant", session: b"bound")
+}
+
+fn tool_grants(g: Grants) -> Grants {
+    Grants(
+        handles: clone(g.handles),
+        context: None,
+        model: channel.sender(g.model),
+        tool: channel.sender(g.tool),
+        blobs: None,
+    )
+}
+
+fn access_for(
+    g: Grants,
+    request: lash.AccessRequest,
+) -> Result[lash.Access, lash.AccessFault] waits {
+    let Generate(c, id, attempt, key, deadline) = view request else {
+        return Error(Disconnected)
+    }
+    let Some(ctx) = view g.context else {
+        return Error(Disconnected)
+    }
+    let Some(mock) = view g.blobs else {
+        return Error(Disconnected)
+    }
+    if c.account != account_choice().account
+        || c.slug != "gpt-law"
+        || c.label != ""
+        || id != plan_identity()
+        || runner.triggers.run_id(runner.trigger_attempt(ctx)) != attempt
+        || key.kind != lash.MODEL
+        || deadline <= host.wall_ms(mock.clock) {
+        return Error(Disconnected)
+    }
+    if key.run == 2u64 {
+        return Error(Paused)
+    }
+    if key.run > 2u64 {
+        return Error(Disconnected)
+    }
+    let mut account = clone(c.account)
+    if key.run == 1u64 {
+        account.reference = b"other-workspace"
+    }
+    let token = result.unwrap(secret.seal(b"synthetic-grant-law", "tls_send(api.openai.com)"))
+    Ok(lash.Access(net: mock.net, clock: mock.clock, account: take account, token: take token))
+}
+
+fn plan_agent() -> lash.Agent[Grants, ()] {
+    let backend = result
+        .unwrap(lash.chatgpt(
+        account_choice(),
+        code.describe(access_for),
+        code.describe(tool_grants),
+    ))
+    lash.agent("plan", take backend, ())
+}
+
+fn plan_wiring() -> Result[lash.Wiring, lash.Refused] {
+    lash.wiring(code.describe(plan_advance), code.describe(plan_effect))
+}
+
+fn plan_advance(
+    mut tx: store.Tx,
+    h: lash.Handles,
+    caller: store.Caller,
+    take wake: runner.park.ParkId,
+) -> Result[(), lash.Refused] {
+    lash.advance_park(mut tx, h, plan_agent(), plan_wiring()?, take wake)
+}
+
+fn plan_effect(
+    g: Grants,
+    caller: store.Caller,
+    take key: lash.EffectKey,
+) -> Result[lash.Worked, Capacity] waits {
+    let Some(ctx) = view g.context else {
+        fail("no plan attempt")
+    }
+    lash.effect(ctx, g.handles, g, take key, plan_agent(), code.describe(plan_settle), None)
+}
+
+fn plan_settle(
+    mut tx: store.Tx,
+    h: lash.Handles,
+    a: runner.triggers.Attempt,
+    take m: lash.Settle,
+) -> Result[lash.Filed, store.Error] {
+    lash.settle(mut tx, h, plan_agent(), result.unwrap(plan_wiring()), a, take m)
+}
+
+fn plan_place(mut r: runner.Registry[Grants, lash.Handles]) -> Result[(), runner.RegisterError] {
+    lash.register_standard(
+        mut r,
+        code.describe(plan_advance),
+        code.describe(plan_effect),
+        code.describe(plan_settle),
+        lash.select_handles,
+        BYTES,
+        BYTES,
+    )
+}
+
+fn enqueue_plan(mut tx: store.Tx, h: lash.Handles) -> Result[(), lash.Refused] {
+    let agent = plan_agent()
+    let w = plan_wiring()?
+    lash.open_plan_session(mut tx, h, plan_identity(), agent.backend, All)?
+    let wrong = store.Caller(issuer: 2u8, subject: b"alice")
+    let m = lash.Submit(client_key: "0", text: "hello")
+    if let Error(NotAllowed) = lash.submit(mut tx, h, agent, w, wrong, NextTurn, clone(m)) {} else {
+        return Error(Conflict)
+    }
+    if let Error(
+        NotAllowed,
+    ) = lash.submit(mut tx, h, crash_agent(), w, alice(), NextTurn, clone(m)) {} else {
+        return Error(Conflict)
+    }
+    let Placed(0u64) = lash.submit(mut tx, h, agent, w, alice(), NextTurn, clone(m))? else {
+        return Error(Conflict)
+    }
+    let Placed(0u64) = lash.submit(mut tx, h, agent, w, alice(), NextTurn, take m)? else {
+        return Error(Conflict)
+    }
+    for k in ["1", "2", "3"] {
+        let Queued(
+            _,
+        ) = lash.submit(
+            mut tx,
+            h,
+            agent,
+            w,
+            alice(),
+            NextTurn,
+            lash.Submit(client_key: clone(k), text: "later"),
+        )? else {
+            return Error(Conflict)
+        }
+    }
+    Ok(())
+}
+
+fn inspect_plan(mut tx: store.Tx, h: lash.Handles) -> Result[(), lash.Refused] {
+    let agent = plan_agent()
+    lash.open_plan_session(mut tx, h, plan_identity(), agent.backend, All)?
+    let Some((key, f, NoCharge)) = lash.plan_stop(tx, h, alice(), None)? else {
+        return Error(Storage)
+    }
+    if f.recovery != PausePlan || key.run != 2u64 {
+        return Error(Conflict)
+    }
+    let mut earlier = clone(key)
+    earlier.run = 1u64
+    let Some((_, mismatch, NoCharge)) = lash.plan_stop(tx, h, alice(), Some(clone(earlier)))? else {
+        return Error(Conflict)
+    }
+    if mismatch.recovery != CheckAccount || mismatch.shape != "access" {
+        return Error(Conflict)
+    }
+    let Some(first) = lash.test_fetch_run(tx, h, 0u64) ?=> |_| Storage else {
+        return Error(Storage)
+    }
+    let Some(second) = lash.test_fetch_run(tx, h, 1u64) ?=> |_| Storage else {
+        return Error(Storage)
+    }
+    let Finished(Answered) = view first.phase else {
+        return Error(Conflict)
+    }
+    let Finished(Stopped(_)) = view second.phase else {
+        return Error(Conflict)
+    }
+    let m = lash.local_usage(tx, h, alice(), plan_identity())?
+    if m.turns != 3u64
+        || m.tokens.input != 10u64
+        || m.tokens.output != 5u64
+        || !m.tokens.known
+        || first.spend.known != 15u64
+        || first.spend.reserved != 0u64
+        || first.spend.unresolved != 0u64
+        || second.spend.known != 0u64
+        || second.spend.reserved != 0u64
+        || second.spend.unresolved != 0u64
+        || option.is_some(lash.test_fetch_run(tx, h, 3u64) ?=> |_| Storage) {
+        return Error(Conflict)
+    }
+    if let Error(
+        NotAllowed,
+    ) = lash.submit(
+        mut tx,
+        h,
+        agent,
+        plan_wiring()?,
+        alice(),
+        NextTurn,
+        lash.Submit(client_key: "4", text: "no"),
+    ) {} else {
+        return Error(Conflict)
+    }
+    if let Queued(
+        _,
+    ) = lash.submit(
+        mut tx,
+        h,
+        agent,
+        plan_wiring()?,
+        alice(),
+        NextTurn,
+        lash.Submit(client_key: "3", text: "later"),
+    )? {} else {
+        return Error(Conflict)
+    }
+    let account = clone(account_choice().account)
+    if let Error(
+        Conflict,
+    ) = lash.resume_plan(mut tx, h, plan_wiring()?, alice(), account, earlier) {} else {
+        return Error(Conflict)
+    }
+    lash.resume_plan(mut tx, h, plan_wiring()?, alice(), account, key)?
+    if option.is_some(lash.plan_stop(tx, h, alice(), None)?) {
+        return Error(Conflict)
+    }
+    Ok(())
+}
+
+fn inspect_limited(mut tx: store.Tx, h: lash.Handles) -> Result[(), lash.Refused] {
+    let Some((key, f, Report(usage))) = lash.plan_stop(tx, h, alice(), None)? else {
+        return Error(Storage)
+    }
+    let Some(run) = lash.test_fetch_run(tx, h, 0u64) ?=> |_| Storage else {
+        return Error(Storage)
+    }
+    let Finished(Stopped(_)) = view run.phase else {
+        return Error(Conflict)
+    }
+    let m = lash.local_usage(tx, h, alice(), plan_identity())?
+    if key.run != 0u64
+        || f.recovery != PausePlan
+        || f.request_id != "req_origin"
+        || f.code != "subscription_sharing_usage_limit_exceeded"
+        || usage.input != 120u64
+        || usage.output != 45u64
+        || m.turns != 1u64
+        || m.tokens.input != usage.input
+        || m.tokens.output != usage.output
+        || run.spend.known != 165u64
+        || run.spend.unresolved != 0u64
+        || run.spend.reserved != 0u64
+        || option.is_some(lash.test_fetch_run(tx, h, 1u64) ?=> |_| Storage) {
+        return Error(Conflict)
+    }
+    for pos in 0u64 .. 4u64 {
+        if let Some(Assistant(_)) = lash.entry_in(tx, h, pos) ?=> |_| Storage {
+            return Error(Conflict)
+        }
+    }
+    Ok(())
+}
+
+fn check_plan_runner(
+    limited: bool,
+    parent: Dir,
+    clock: Clock,
+    random: Random,
+    tasks: Tasks,
+    net: Net,
+    telemetry: Telemetry,
+) -> Result[(), String] waits {
+    let mut name = string.with_capacity(32u64)
+    let dir = result.unwrap(host.mkdtemp(parent, mut name))
+    let mut db = result.unwrap(store.open(tasks, dir, clock, random, runner.triggers.law_options()))
+    let h = result.unwrap(store.bind_declaration(mut db, Migrate, lash.declare_tables))
+    let Committed(
+        saved,
+    ) = result.unwrap(store.run(mut db, None, store.copy_env(h), enqueue_plan)) else {
+        return Error("admission")
+    }
+    result.unwrap(store.durable(mut db, saved.ticket))
+    result.unwrap(store.close(take db))
+    let expected =
+        b"{\"model\":\"gpt-law\",\"stream\":true,\"store\":false,\"input\":[{\"type\":\"message\",\"role\":\"user\",\"content\":[{\"type\":\"input_text\",\"text\":\"hello\"}]}]}"
+    let terminal = if limited {
+        provider.limited_plan_trace()
+    } else {
+        "data: {\"type\":\"response.completed\",\"response\":{\"id\":\"resp_law1\",\"status\":\"completed\",\"output\":[{\"type\":\"message\",\"id\":\"msg_1\",\"role\":\"assistant\",\"phase\":\"final_answer\",\"status\":\"completed\",\"content\":[{\"type\":\"output_text\",\"text\":\"welcome\"}]}],\"usage\":{\"input_tokens\":10,\"output_tokens\":5,\"total_tokens\":15}}}\n\n"
+    }
+    provider.with_plan_origin(
+        tasks,
+        clock,
+        expected,
+        terminal,
+        fn(origin: Net) -> Result[(), String] waits {
+            let (service, models, tools) = open_peer(tasks, list.new(), BYTES)
+            let mut peer = take service
+            peer
+                .blobs = Some(BlobFixture(
+                net: origin,
+                tasks: tasks,
+                clock: clock,
+                random: random,
+                cut: None,
+                peer: None,
+            ))
+            let config = settings_of(
+                code.describe(plan_place),
+                lash.entries(result.unwrap(plan_wiring())),
+                dir,
+                clock,
+                random,
+                tasks,
+                net,
+                telemetry,
+                take peer,
+                Some(IDLE_MS),
+            )
+            let (running, stop, _) = launch(tasks, take config)
+            let result1 = task.join(take running)
+            let _ = take stop
+            let _ = task.join(take models)
+            let _ = task.join(take tools)
+            let Ok(Ok(Stopped(_))) = result1 else {
+                return Error("plan Runner stop")
+            }
+            Ok(())
+        },
+    )?
+    let mut after = result
+        .unwrap(store.open(tasks, dir, clock, random, runner.triggers.law_options()))
+    let loaded = result.unwrap(store.bind_declaration(mut after, Open, lash.declare_tables))
+    let state = if limited {
+        result.unwrap(store.run(mut after, None, store.copy_env(loaded), inspect_limited))
+    } else {
+        result.unwrap(store.run(mut after, None, store.copy_env(loaded), inspect_plan))
+    }
+    result.unwrap(store.close(take after))
+    result.unwrap(std.dir.remove_all(parent, name))
+    let Committed(_) = state else {
+        return Error("meter or pause after cold reopen")
+    }
+    Ok(())
+}
+
+@test
+fn test_plan_runner_reopen_and_pause(
+    parent: Dir,
+    clock: Clock,
+    random: Random,
+    tasks: Tasks,
+    net: Net,
+    telemetry: Telemetry,
+) -> Result[(), String] waits {
+    check_plan_runner(false, parent, clock, random, tasks, net, telemetry)
+}
+
+@test
+fn test_plan_runner_failed_after_calls(
+    parent: Dir,
+    clock: Clock,
+    random: Random,
+    tasks: Tasks,
+    net: Net,
+    telemetry: Telemetry,
+) -> Result[(), String] waits {
+    check_plan_runner(true, parent, clock, random, tasks, net, telemetry)
+}

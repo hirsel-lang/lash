@@ -5,7 +5,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from evidence import CHECKS, SEEDS, WITNESSES, run, verify
+from evidence import CHECKS, PLAN_WITNESSES, SEEDS, WITNESSES, run, verify
 
 
 def row(name, **fields):
@@ -36,6 +36,13 @@ class EvidenceTest(unittest.TestCase):
                        dict(engine="eval"), dict(definition="other")):
             with self.assertRaises(ValueError):
                 verify("transport", [{**rounds[0], **change}, *rounds[1:]])
+
+    def test_plan_requires_every_witness(self):
+        for missing in PLAN_WITNESSES:
+            law = {"class": "closed", "numbers": [128, 174, 7],
+                   "witnessed": dict.fromkeys(PLAN_WITNESSES - {missing}, 1)}
+            with self.subTest(missing=missing), self.assertRaisesRegex(ValueError, "missing witness"):
+                verify("plan-protocol", [row("plan-protocol", law_strength="closed", laws=[law])])
 
     def test_weak_observations(self):
         for name, strength, counts, witnesses in (

@@ -243,6 +243,10 @@ fn serve(
     entry: places.ServingEntry,
 ) -> Result[(), Exit] waits {
     let child = lash.class_session(seed) ?=> |_| Exit(status: 1u8)
+    // This example has no application account resolver. Refuse before DNS.
+    if option.is_some(lash.class_plan(child)) {
+        return Error(Exit(status: 1u8))
+    }
     // A seed naming a profile this release does not compile is never served.
     if !option.is_some(notes.main.profile_named(lash.class_profile(child))) {
         return Error(Exit(status: 1u8))

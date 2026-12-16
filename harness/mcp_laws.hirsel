@@ -49,7 +49,7 @@ fn mcp_blob_model(
 }
 
 fn mcp_blob_agent() -> lash.Agent[Grants, ()] {
-    let mut a = lash.agent("mcp-blob", "scripted", code.describe(mcp_blob_model), ())
+    let mut a = lash.agent("mcp-blob", lash.custom("scripted", code.describe(mcp_blob_model)), ())
     a.mcp_peer = Some(code.describe(mcp_peer))
     a.store_result = Some(code.describe(stage_blob))
     a
@@ -659,7 +659,14 @@ fn admission_answer(
                     ),
                 )
             }
-            let answer = lash.Answer(text: "", calls: take calls, stop: "tool_use", usage: usage())
+            let answer = lash.Answer(
+                layout: list.new(),
+                prefix: list.new(),
+                text: "",
+                calls: take calls,
+                stop: "tool_use",
+                usage: usage(),
+            )
             store.put(mut tx, call_env.0.entries, s.next_pos, Assistant(clone(answer)))?
             s.next_pos += 1u64
             e.phase = Settled(Model(take answer))
@@ -869,7 +876,7 @@ fn reconcile_bump(g: Grants, key: lash.EffectKey) -> Result[Option[Bytes], lash.
 }
 
 fn reconcile_agent() -> lash.Agent[Grants, ()] {
-    let mut a = lash.agent("reconcile", "scripted", code.describe(reconcile_model), ())
+    let mut a = lash.agent("reconcile", lash.custom("scripted", code.describe(reconcile_model)), ())
     list.push(
         mut a.tools,
         lash.Tool(

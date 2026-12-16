@@ -45,6 +45,7 @@ fn usage() -> lash.Usage {
         cache_read: 0u64,
         cache_write: 0u64,
         reasoning: 0u64,
+        known: true,
         input_excludes_cache: false,
     )
 }
@@ -56,11 +57,25 @@ fn call_of(take name: String) -> lash.Call {
 fn asking(take name: String) -> lash.Answer {
     let mut calls: List[lash.Call] = list.new()
     list.push(mut calls, call_of(take name))
-    lash.Answer(text: "", calls: take calls, stop: "end", usage: usage())
+    lash.Answer(
+        layout: list.new(),
+        prefix: list.new(),
+        text: "",
+        calls: take calls,
+        stop: "end",
+        usage: usage(),
+    )
 }
 
 fn finished() -> lash.Answer {
-    lash.Answer(text: "done", calls: list.new(), stop: "end", usage: usage())
+    lash.Answer(
+        layout: list.new(),
+        prefix: list.new(),
+        text: "done",
+        calls: list.new(),
+        stop: "end",
+        usage: usage(),
+    )
 }
 
 // The model must wait (LANG-8), so it asks a service that answers every ask at once.
@@ -137,6 +152,8 @@ fn scripted_model(
     if last_user == "truncate it" {
         ask_service(g.s.model) ?=> |_| Rejected("scripted model unavailable")
         return Ok(lash.Answer(
+            layout: list.new(),
+            prefix: list.new(),
             text: "partial cut",
             calls: list.new(),
             stop: "length",
@@ -153,7 +170,14 @@ fn scripted_model(
         mut calls,
         lash.Call(id: "c1", name: string.from(tool), args: Inline(string.into_bytes(take args))),
     )
-    Ok(lash.Answer(text: take text_out, calls: take calls, stop: "end", usage: usage()))
+    Ok(lash.Answer(
+        layout: list.new(),
+        prefix: list.new(),
+        text: take text_out,
+        calls: take calls,
+        stop: "end",
+        usage: usage(),
+    ))
 }
 
 fn preview_answer() -> lash.Answer {
@@ -161,7 +185,14 @@ fn preview_answer() -> lash.Answer {
     for i in 0u64 .. 10000u64 {
         string.push(mut text, "x")
     }
-    lash.Answer(text: take text, calls: list.new(), stop: "end", usage: usage())
+    lash.Answer(
+        layout: list.new(),
+        prefix: list.new(),
+        text: take text,
+        calls: list.new(),
+        stop: "end",
+        usage: usage(),
+    )
 }
 
 fn streaming_model(
@@ -298,7 +329,7 @@ fn hold_bump(tx: store.Tx, h: lash.Handles, app: (), ask: lash.Ask) -> lash.Verd
 
 // ---- the session place: the agent, its trigger entries and its wire entries ----
 fn gated_agent() -> lash.Agent[Grants, ()] {
-    let mut a = lash.agent("gated", "scripted", code.describe(scripted_model), ())
+    let mut a = lash.agent("gated", lash.custom("scripted", code.describe(scripted_model)), ())
     list.push(mut a.tools, lash.outside("bump", "adds one", "{}", Once, code.describe(bump)))
     list.push(mut a.tools, lash.outside("tally", "counts one", "{}", Once, code.describe(tally)))
     list.push(
@@ -363,7 +394,7 @@ fn submit_entry(
     let w = wired()?
     let mut a = gated_agent()
     if m.text == "preview fallback" {
-        a.charge = BoundedDuplicate(1u64)
+        a.backend = lash.repeatable("scripted", code.describe(scripted_model), 1u64)
     }
     lash.submit(mut tx, h, a, w, caller, NextTurn, take m)
 }

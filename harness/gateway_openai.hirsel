@@ -346,6 +346,7 @@ pub fn new_turn(clock: Clock, random: Random, from: u64) -> OpenAiTurn waits {
             cache_read: 0u64,
             cache_write: 0u64,
             reasoning: 0u64,
+            known: true,
             input_excludes_cache: false,
         ),
         calls: list.new(),
@@ -407,7 +408,7 @@ pub type Completion: codec + send {
     created: u64,
     model: String,
     choices: List[ChatChoice],
-    usage: WireUsage,
+    usage: Option[WireUsage],
 }
 
 fn api_usage(u: lash.Usage) -> WireUsage {
@@ -470,6 +471,9 @@ pub fn finish_event(chat: ChatRequest, turn: OpenAiTurn) -> Option[Bytes] {
 }
 
 pub fn usage_event(chat: ChatRequest, turn: OpenAiTurn) -> Option[Bytes] {
+    if !turn.usage.known {
+        return None
+    }
     chunk_event(chat, turn, None, Some(api_usage(turn.usage)))
 }
 
@@ -523,7 +527,8 @@ pub fn fold_rows(
             Line("user", text) => if text == lash.view_text(chat.prompt) && turn.user_pos == None {
                 turn.user_pos = Some(at - 1u64)
             },
-            SettledAssistantEvent(text, calls, usage, stop) => {
+            SettledAssistantEvent(text, calls, usage, stop)
+                | OrderedAssistantEvent(text, calls, usage, stop) => {
                 turn.finish_reason = if stop == "length" || stop == "max_tokens" {
                     "length"
                 } else {
@@ -552,6 +557,7 @@ pub fn fold_rows(
                 } else {
                     usage.input
                 }
+                turn.usage.known = turn.usage.known && usage.known
                 turn.usage.input = int.saturating_add(turn.usage.input, prompt)
                 turn.usage.output = int.saturating_add(turn.usage.output, usage.output)
                 turn.usage.cache_read = int.saturating_add(turn.usage.cache_read, usage.cache_read)
@@ -707,6 +713,10 @@ pub fn completion(chat: ChatRequest, turn: OpenAiTurn) -> Completion {
         created: turn.created,
         model: clone(chat.model),
         choices: take choices,
-        usage: api_usage(turn.usage),
+        usage: if turn.usage.known {
+            Some(api_usage(turn.usage))
+        } else {
+            None
+        },
     )
 }

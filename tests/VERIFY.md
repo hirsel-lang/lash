@@ -7,7 +7,7 @@ each law established.
 
 ```sh
 out=$(mktemp -d)
-for check in protocol budget eval-protocol eval-budget transport replay reopen deadline capacity; do
+for check in protocol plan-protocol budget eval-protocol eval-plan-protocol eval-budget transport replay plan-transport plan-replay reopen deadline capacity; do
   python3 -B tests/evidence.py "$check" "$out" || exit 1
 done
 ```
@@ -18,6 +18,27 @@ done
   without publishing it. The liveness check requires every accepted job
   in this model to reach a terminal state. The model covers one create,
   at most three polls, and a single cleanup call with a terminal reply.
+- **plan-protocol** explores the [ChatGPT plan effect model](../harness/plan_model.hirsel)
+  to closure under finite bounds (depth 16, 512 states; closes at 128 states,
+  174 edges, depth 7 across both non-zero and zero configured reservations).
+  It tracks attempt starts, wire POSTs, and accounting postings independently,
+  and checks invariants of at most one attempt and one POST, pre-send fence
+  recheck before dispatch, at most one charge posting with exact reservation
+  conservation (including an explicit unknown-spend flag when reserve is zero
+  and non-double-counted cached/reasoning subtotals), no executable call
+  derivation without a committed answer, and no retraction or second charge
+  on post-commit cancellation or stale settlement. It requires discriminating
+  witnesses for cancel before start, local access refusal, crash before access
+  reply, cancel before POST, free admission rejection, crash after receiving a
+  complete call item, failure after output with measured usage and account
+  pause, completed measured derivation, completion without usage, zero-reserve
+  unknown spend, post-commit cancellation, reopen derivation after lost
+  acknowledgement, and stale completion rejected after cancellation or fence
+  expiry. Three liveness checks verify that every sealed effect settles, every
+  started attempt releases its reservation and retires its worker, and every
+  committed answer derives or closes without retraction. The companion test
+  `hirsel.ai/lash@1/laws/test_plan_protocol_conformance_and_boundaries` checks
+  boundary conformance and divergence against the same model.
 - **reopen**, **deadline**, and **capacity** compare the fake provider's call
   journal and the final Store balances and publication decision against
   that model. The reopen law interrupts a running Place before and after
@@ -30,10 +51,17 @@ done
 - **transport** runs seeds 0–15 against a simulated TLS peer. It checks
   create attempts and post-send ambiguity without provider credentials.
   These seeds drive the network fixture. They do not enumerate schedules.
-- **eval-budget** and **eval-protocol** rerun both pure checks in the
-  CoreIR evaluator. The other checks use Cranelift.
-- **replay** records the unseeded simulated transport test and requires
-  a sealed replay, using Hirsel's temporary recording.
+- **eval-budget**, **eval-protocol**, and **eval-plan-protocol** rerun the
+  pure checks in the CoreIR evaluator. The other checks use Cranelift.
+- **plan-transport** runs seeds 0–15 against the fixed ChatGPT origin on
+  simulated TLS. It checks request bytes, one POST, protected headers,
+  admission refusals and interrupted sends.
+- **replay** and **plan-replay** require sealed replay of the corresponding
+  unseeded simulated transport test. Use a kit with the matching recording
+  runtime for replay, coverage and law witnesses.
+- The two `test_plan_runner_*` laws use a disk Store, real Runner and simulated
+  origin. They reopen after account changes and a streamed usage limit,
+  checking the single observed POST, sticky pause, queue and token totals.
 
 ## Guarded session forks
 

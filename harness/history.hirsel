@@ -185,7 +185,240 @@ fn read_raw_entry_at(
     store.get(reader, snap, h.history_entries, at)
 }
 
+// The view owns each call name and every displayed argument byte. For
+// truncated text keep just the suffix beyond the view's synthetic ellipsis.
+pub type OrderedArgs: codec + send = ShownArgs | ArgTail(Bytes) | OtherArgs(Payload)
+
+// An answer with a layout or a prefix keeps an ordered form. An empty layout
+// with an empty prefix is the canonical plain reply.
+fn is_ordered(a: Answer) -> bool {
+    list.len(a.layout) > 0u64 || list.len(a.prefix) > 0u64
+}
+
+// Only final-answer and unphased message parts are public; commentary and any
+// other phase stay private.
+pub fn public_phase(phase: String) -> bool {
+    string.byte_len(phase) == 0u64 || phase == "final_answer"
+}
+
+// Splits an ordered answer's text into its public and private bytes, each in
+// layout order. None when the layout does not own every text byte and call
+// exactly once, or a message part is not UTF-8.
+pub fn split_layout(a: Answer) -> Option[(String, String)] {
+    if list.len(a.layout) == 0u64 {
+        return Some((clone(a.text), string.new()))
+    }
+    let raw = string.as_bytes(a.text)
+    let total = list.len(raw)
+    let mut shown: Bytes = list.with_capacity(total)
+    let mut hidden: Bytes = list.new()
+    let mut at = 0u64
+    let mut invoked = 0u64
+    for part in a.layout {
+        match part {
+            Say(_, phase, lens) => {
+                let public = public_phase(phase)
+                for n in lens {
+                    if n > total - at {
+                        return None
+                    }
+                    let span = list.slice(raw, at, at + n)
+                    if option.is_none(string.view_utf8(span)) {
+                        return None
+                    }
+                    if public {
+                        list.append(mut shown, span)
+                    } else {
+                        list.append(mut hidden, span)
+                    }
+                    at += n
+                }
+            },
+            InvokeItem(_) => {
+                invoked += 1u64
+            },
+            Reasoning(_, _, _) => (),
+        }
+    }
+    if at != total || invoked != list.len(a.calls) {
+        return None
+    }
+    let Ok(take shown_text) = string.from_utf8(take shown) else {
+        return None
+    }
+    let Ok(take hidden_text) = string.from_utf8(take hidden) else {
+        return None
+    }
+    Some((take shown_text, take hidden_text))
+}
+
+// Rebuilds the answer text from the public view text and the private bytes by
+// walking the layout; the inverse of split_layout. None when the text is the
+// view text itself, because there are no private bytes.
+fn join_layout(
+    layout: List[Part],
+    shown: String,
+    hidden: String,
+    calls: u64,
+) -> Result[Option[String], store.Error] {
+    let shown_raw = string.as_bytes(shown)
+    let hidden_raw = string.as_bytes(hidden)
+    let shown_len = list.len(shown_raw)
+    let hidden_len = list.len(hidden_raw)
+    let mut out: Bytes = if hidden_len == 0u64 {
+        list.new()
+    } else {
+        list.with_capacity(shown_len + hidden_len)
+    }
+    let mut shown_at = 0u64
+    let mut hidden_at = 0u64
+    let mut invoked = 0u64
+    for part in layout {
+        match part {
+            Say(_, phase, lens) => {
+                let public = public_phase(phase)
+                for n in lens {
+                    if public {
+                        if n > shown_len - shown_at {
+                            return Error(Missing("assistant layout"))
+                        }
+                        if hidden_len > 0u64 {
+                            list.append(mut out, list.slice(shown_raw, shown_at, shown_at + n))
+                        }
+                        shown_at += n
+                    } else {
+                        if n > hidden_len - hidden_at {
+                            return Error(Missing("assistant layout"))
+                        }
+                        list.append(mut out, list.slice(hidden_raw, hidden_at, hidden_at + n))
+                        hidden_at += n
+                    }
+                }
+            },
+            InvokeItem(_) => {
+                invoked += 1u64
+            },
+            Reasoning(_, _, _) => (),
+        }
+    }
+    // An empty layout is the canonical order: all text is public.
+    let complete = if list.len(layout) == 0u64 {
+        hidden_len == 0u64
+    } else {
+        invoked == calls && shown_at == shown_len && hidden_at == hidden_len
+    }
+    if !complete {
+        return Error(Missing("assistant layout"))
+    }
+    if hidden_len == 0u64 {
+        return Ok(None)
+    }
+    match string.from_utf8(take out) {
+        Ok(take text) => Ok(Some(take text)),
+        Error(_) => Error(Missing("assistant layout")),
+    }
+}
+
+fn ordered_calls(
+    calls: List[Call],
+    events: List[CallEvent],
+) -> List[(Option[String], OrderedArgs)] {
+    let mut extra: List[(Option[String], OrderedArgs)] = list.with_capacity(list.len(calls))
+    for i in 0u64 .. list.len(calls) {
+        let c = view calls[i]
+        let id: Option[String] = if c.id == c.name {
+            None
+        } else {
+            Some(clone(c.id))
+        }
+        let args: OrderedArgs = match c.args {
+            Inline(raw) if string.view_utf8(raw) != None => {
+                let shown = string.as_bytes(events[i].args)
+                if shown == raw {
+                    ShownArgs
+                } else {
+                    let prefix = list.len(shown) - string.byte_len("…")
+                    ArgTail(clone(list.slice(raw, prefix, list.len(raw))))
+                }
+            },
+            _ => OtherArgs(clone(c.args)),
+        }
+        list.push(mut extra, (take id, take args))
+    }
+    take extra
+}
+
+fn store_ordered(mut tx: store.Tx, h: Handles, at: u64, a: Answer) -> Result[(), Refused] {
+    let Some((take shown_text, take hidden)) = split_layout(a) else {
+        return Error(Malformed("assistant layout"))
+    }
+    let events = call_events(a.calls)
+    let extra = ordered_calls(a.calls, events)
+    let shown = OrderedAssistantEvent(take shown_text, take events, clone(a.usage), clone(a.stop))
+    let detail = OrderedAssistantDetail(clone(a.layout), take hidden, take extra, clone(a.prefix))
+    kept(store.put(mut tx, h.views, at + 1u64, shown))?
+    kept(store.put(mut tx, h.entry_details, at, detail))
+}
+
+fn ordered_from_view(
+    take layout: List[Part],
+    hidden: String,
+    take stored: List[(Option[String], OrderedArgs)],
+    take prefix: Bytes,
+    take shown: View,
+) -> Result[Entry, store.Error] {
+    let OrderedAssistantEvent(take text, take events, take usage, take stop) = take shown else {
+        return Error(Missing("assistant view"))
+    }
+    let n = list.len(events)
+    let mut calls: List[Call] = list.with_capacity(n)
+    if list.len(stored) != n {
+        return Error(Missing("assistant call details"))
+    }
+    let mut i = 0u64
+    for take pair in take stored {
+        let (take saved_id, take detail) = take pair
+        let ev = view events[i]
+        let id = match take saved_id {
+            Some(take original) => take original,
+            None => clone(ev.name),
+        }
+        let args: Payload = match take detail {
+            ShownArgs => Inline(string.into_bytes(clone(ev.args))),
+            ArgTail(take tail) => {
+                if !string.ends_with(ev.args, "…") {
+                    return Error(Missing("assistant argument prefix"))
+                }
+                let shown = string.as_bytes(ev.args)
+                let mut raw = clone(list.slice(shown, 0u64, list.len(shown) - string.byte_len("…")))
+                list.append(mut raw, tail)
+                Inline(take raw)
+            },
+            OtherArgs(take original) => take original,
+        }
+        list.push(mut calls, Call(id: take id, name: clone(ev.name), args: take args))
+        i += 1u64
+    }
+    let full = match join_layout(layout, text, hidden, n)? {
+        Some(take joined) => take joined,
+        None => take text,
+    }
+    Ok(Assistant(Answer(
+        text: take full,
+        calls: take calls,
+        stop: take stop,
+        usage: take usage,
+        layout: take layout,
+        prefix: take prefix,
+    )))
+}
+
 fn store_entry(mut tx: store.Tx, h: Handles, at: u64, e: Entry) -> Result[(), Refused] {
+    if let Assistant(a) = view e {
+        if is_ordered(a) {
+            return store_ordered(mut tx, h, at, a)
+        }
+    }
     let Some(take shown) = line(tx, h, at, e)? else {
         return kept(store.put(mut tx, h.entries, at, clone(e)))
     }
@@ -279,6 +512,8 @@ fn entry_from_view_only(take shown: View) -> Option[Entry] {
                 calls: take calls,
                 stop: take stop,
                 usage: take usage,
+                layout: list.new(),
+                prefix: list.new(),
             )))
         },
         ToolEvent(take id, _, take text, error) => {
@@ -301,7 +536,13 @@ fn entry_from_view(take detail: EntryDetail, take shown: View) -> Result[Entry, 
             calls: take calls,
             stop: take stop,
             usage: take usage,
+            layout: list.new(),
+            prefix: list.new(),
         ))),
+        (
+            OrderedAssistantDetail(take layout, hidden, take stored, take prefix),
+            take shown,
+        ) => ordered_from_view(take layout, hidden, take stored, take prefix, take shown),
         (
             AssistantCallIds(take ids),
             SettledAssistantEvent(take text, take events, take usage, take stop),
@@ -326,6 +567,8 @@ fn entry_from_view(take detail: EntryDetail, take shown: View) -> Result[Entry, 
                 calls: take calls,
                 stop: take stop,
                 usage: take usage,
+                layout: list.new(),
+                prefix: list.new(),
             )))
         },
         (ResultDetail(take raw, take rendered), ToolEvent(take id, _, take text, error)) => {
@@ -352,6 +595,7 @@ pub fn entry_in(tx: store.Tx, h: Handles, at: u64) -> Result[Option[Entry], stor
             Line("user", _) | Line("info", _) => 2u8,
             SettledAssistantEvent(_, calls, _, _) if list.len(calls) == 0u64 => 1u8,
             SettledAssistantEvent(_, _, _, _) | ToolEvent(_, _, _, _) => 3u8,
+            OrderedAssistantEvent(_, _, _, _) => 4u8,
             _ => 0u8,
         }
         if kind == 1u8 {
@@ -365,12 +609,15 @@ pub fn entry_in(tx: store.Tx, h: Handles, at: u64) -> Result[Option[Entry], stor
             }
             return Ok(entry_from_view_only(take shown))
         }
-        if kind == 3u8 {
+        if kind >= 3u8 {
             if let Some(take row) = store.fetch(tx, h.entry_details, at)? {
                 return Ok(Some(entry_from_view(take row, take shown)?))
             }
             if let Some(take row) = store.fetch(tx, h.history_details, at)? {
                 return Ok(Some(entry_from_view(take row, take shown)?))
+            }
+            if kind == 4u8 {
+                return Error(Missing("assistant detail"))
             }
             return Ok(entry_from_view_only(take shown))
         }
@@ -391,6 +638,7 @@ pub fn read_entry(
             Line("user", _) | Line("info", _) => 2u8,
             SettledAssistantEvent(_, calls, _, _) if list.len(calls) == 0u64 => 1u8,
             SettledAssistantEvent(_, _, _, _) | ToolEvent(_, _, _, _) => 3u8,
+            OrderedAssistantEvent(_, _, _, _) => 4u8,
             _ => 0u8,
         }
         if kind == 1u8 {
@@ -404,12 +652,15 @@ pub fn read_entry(
             }
             return Ok(entry_from_view_only(take shown))
         }
-        if kind == 3u8 {
+        if kind >= 3u8 {
             if let Some(take row) = store.get(reader, snap, h.entry_details, at)? {
                 return Ok(Some(entry_from_view(take row, take shown)?))
             }
             if let Some(take row) = store.get(reader, snap, h.history_details, at)? {
                 return Ok(Some(entry_from_view(take row, take shown)?))
+            }
+            if kind == 4u8 {
+                return Error(Missing("assistant detail"))
             }
             return Ok(entry_from_view_only(take shown))
         }
@@ -1419,7 +1670,9 @@ fn view_size(v: View) -> u64 {
     match v {
         Status(text) => 16u64 + string.byte_len(text),
         Line(role, text) => 24u64 + string.byte_len(role) + string.byte_len(text),
-        AssistantEvent(text, calls, _) | SettledAssistantEvent(text, calls, _, _) => {
+        AssistantEvent(text, calls, _)
+            | SettledAssistantEvent(text, calls, _, _)
+            | OrderedAssistantEvent(text, calls, _, _) => {
             let mut size = 80u64 + string.byte_len(text)
             for c in calls {
                 size += 16u64 + string.byte_len(c.name) + string.byte_len(c.args)
@@ -1472,6 +1725,36 @@ fn detail_size(d: EntryDetail) -> u64 {
             size
         },
         CompressedResultDetail(raw) => 24u64 + list.len(raw),
+        OrderedAssistantDetail(layout, hidden, stored, prefix) => {
+            let mut size = 32u64 + string.byte_len(hidden) + list.len(prefix)
+            for part in layout {
+                size += match part {
+                    Say(id, phase, lens) => {
+                        16u64 + string.byte_len(id) + string.byte_len(phase) + 8u64 * list.len(lens)
+                    },
+                    InvokeItem(id) => 8u64 + string.byte_len(id),
+                    Reasoning(id, sealed, summaries) => {
+                        let mut n = 16u64 + string.byte_len(id) + string.byte_len(sealed)
+                        for s in summaries {
+                            n += 8u64 + string.byte_len(s)
+                        }
+                        n
+                    },
+                }
+            }
+            for pair in stored {
+                size += 16u64
+                if let Some(id) = view pair.0 {
+                    size += string.byte_len(id)
+                }
+                size += match pair.1 {
+                    ShownArgs => 0u64,
+                    ArgTail(raw) | OtherArgs(Inline(raw)) => list.len(raw),
+                    OtherArgs(Blob(r)) => 64u64 + string.byte_len(r.mime),
+                }
+            }
+            size
+        },
     }
 }
 
@@ -1704,6 +1987,8 @@ pub fn read_effect(
                 calls: list.new(),
                 usage: clone(usage),
                 stop: clone(stop),
+                layout: list.new(),
+                prefix: list.new(),
             )))
         },
         ToolAt(at) => {

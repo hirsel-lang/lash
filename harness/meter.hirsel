@@ -40,6 +40,7 @@ fn fresh_meter(identity: SessionIdentity) -> Meter {
                 cache_read: 0u64,
                 cache_write: 0u64,
                 reasoning: 0u64,
+                known: true,
                 input_excludes_cache: false,
             ),
             tool_calls: 0u64,
@@ -140,6 +141,7 @@ fn meter_model(mut tx: store.Tx, h: Handles, usage: Usage) -> Result[(), Refused
             cache_read: add_usage(previous.cache_read, usage.cache_read)?,
             cache_write: add_usage(previous.cache_write, usage.cache_write)?,
             reasoning: add_usage(previous.reasoning, usage.reasoning)?,
+            known: previous.known && usage.known,
             input_excludes_cache: false,
         )
         kept(store.put(mut tx, h.meters.session, 0u64, next))?
@@ -182,4 +184,33 @@ pub fn record_tool_steps(
     next.usage.reported_steps = add_usage(next.usage.reported_steps, steps)?
     kept(store.put(mut tx, h.meters.steps, key, steps))?
     kept(store.put(mut tx, h.meters.session, 0u64, next))
+}
+
+// Called only after winning the settlement fence. Cache and reasoning are
+// subtotals, never additional charges. Unknown survives even a zero reserve.
+fn account_for(
+    mut tx: store.Tx,
+    h: Handles,
+    mut spend: Spend,
+    reserve: u64,
+    charge: Charge,
+) -> Result[(), Refused] {
+    if spend.reserved < reserve {
+        return Error(Conflict)
+    }
+    spend.reserved -= reserve
+    match charge {
+        NoCharge => Ok(()),
+        Report(u) if u.known => {
+            let Some(total) = add_charge(spend.known, u.input, u.output) else {
+                return Error(TooLarge)
+            }
+            spend.known = total
+            meter_model(mut tx, h, u)
+        },
+        _ => {
+            spend.unresolved = add_usage(spend.unresolved, reserve)?
+            meter_model(mut tx, h, unknown_usage())
+        },
+    }
 }

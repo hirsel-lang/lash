@@ -10,18 +10,27 @@ pub fn job_route(project: String, model: String) -> String {
     "\(JOB_ROUTE)\(id:x)"
 }
 
-fn with_jobs(take a: lash.Agent[Grants, Tables], route: String) -> lash.Agent[Grants, Tables] {
+fn select_backend(take a: lash.Agent[Grants, Tables], route: String) -> lash.Agent[Grants, Tables] {
     let mut agent = take a
     if string.starts_with(route, JOB_ROUTE) {
-        agent.route = string.from(route)
         agent
-            .background = Some(lash.background(
-            "api.openai.com/v1/responses@1",
+            .backend = lash.ticketed(
             string.from(route),
-            code.describe(create_job),
-            code.describe(retrieve_job),
-            code.describe(cancel_job),
-        ))
+            lash.background(
+                "api.openai.com/v1/responses@1",
+                string.from(route),
+                code.describe(create_job),
+                code.describe(retrieve_job),
+                code.describe(cancel_job),
+            ),
+        )
+    } else if route != "scripted" {
+        agent
+            .backend = lash.prepared(
+            "openrouter@1/\(route)",
+            openrouter_model(route),
+            code.describe(live_send),
+        )
     }
     take agent
 }
@@ -82,16 +91,17 @@ fn cancel_job(g: Grants, id: String) -> Result[lash.provider.JobStatus, lash.Mod
     lash.provider.cancel_response(live.net, g.clock, job_provider(live), project, id)
 }
 
-fn jobs_for_attempt(take a: lash.Agent[Grants, Tables], g: Grants) -> lash.Agent[Grants, Tables] {
-    if let Some(live) = view g.live {
-        if let Some(project) = view live.project {
-            return with_jobs(take a, job_route(project, live.model))
-        }
+fn attempt_agent(take a: lash.Agent[Grants, Tables], g: Grants) -> lash.Agent[Grants, Tables] {
+    let Some(live) = view g.live else {
+        return take a
     }
-    take a
+    if let Some(project) = view live.project {
+        return select_backend(take a, job_route(project, live.model))
+    }
+    select_backend(take a, live.model)
 }
 
-fn session_jobs(
+fn session_agent(
     tx: store.Tx,
     h: Handles,
     take agent: lash.Agent[Grants, Tables],
@@ -99,5 +109,5 @@ fn session_jobs(
     let Some(s) = store.fetch(tx, h.harness.session, 0u64) ?=> |_| Storage else {
         return Error(Conflict)
     }
-    Ok(with_jobs(take agent, s.model))
+    Ok(select_backend(take agent, s.model))
 }

@@ -91,6 +91,7 @@ fn lodge[G: send, App: inert + send](
         return Ok(clone(seen.disposition))
     }
     let mut s = session_of(tx, h)?
+    require_backend(mut tx, s, a.backend, key.caller)?
     let had_warm = option.is_some(s.warm) || s.warm_left != 0u64
     cancel_warm(mut tx, h, mut s)?
     let seq = s.next_seq
@@ -240,6 +241,9 @@ fn boundary[G: send, App: inert + send](
     w: Wiring,
     mut s: Session,
 ) -> Result[(), Refused] {
+    if paused(s) {
+        return Ok(())
+    }
     let rows = queue_window(tx, h, a.limits)?
     if list.len(rows) == a.limits.ingress {
         let _ = arm_kick(mut tx, h, w)?

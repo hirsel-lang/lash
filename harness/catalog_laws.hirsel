@@ -47,7 +47,14 @@ fn ready_catalog_call(mut db: store.Db, round: u64, name: String) -> () waits {
                     args: Inline(string.into_bytes("{\"text\":\"hello\"}")),
                 ),
             )
-            let answer = lash.Answer(text: "", calls: take calls, stop: "tool_use", usage: usage())
+            let answer = lash.Answer(
+                layout: list.new(),
+                prefix: list.new(),
+                text: "",
+                calls: take calls,
+                stop: "tool_use",
+                usage: usage(),
+            )
             model_effect.phase = Settled(Model(take answer))
             lash.test_put_effect(mut tx, call_env.2, key, model_effect)?
             let Some(take old) = lash.test_fetch_run(tx, call_env.2, 0u64)? else {

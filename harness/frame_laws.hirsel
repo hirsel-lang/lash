@@ -146,7 +146,14 @@ pub fn law_frames_open_once(parent: Dir, clock: Clock, random: Random, tasks: Ta
                 mut tx,
                 call_env.entries,
                 2u64,
-                Assistant(lash.Answer(text: "a", calls: list.new(), stop: "end", usage: usage())),
+                Assistant(lash.Answer(
+                    layout: list.new(),
+                    prefix: list.new(),
+                    text: "a",
+                    calls: list.new(),
+                    stop: "end",
+                    usage: usage(),
+                )),
             )?
             store.put(mut tx, call_env.entries, 3u64, User("u2"))?
             let Some(take found) = lash.test_fetch_session(tx, call_env)? else {
@@ -252,7 +259,14 @@ fn answer_port(r: lash.Request) -> lash.Answer {
             _ => (),
         }
     }
-    lash.Answer(text: take port, calls: list.new(), stop: "end", usage: usage())
+    lash.Answer(
+        layout: list.new(),
+        prefix: list.new(),
+        text: take port,
+        calls: list.new(),
+        stop: "end",
+        usage: usage(),
+    )
 }
 
 @test
@@ -470,7 +484,14 @@ fn pressure_split_pair(tx: store.Tx, p: lash.Pressure) -> lash.Pressed {
 }
 
 fn pressure_call() -> lash.Entry {
-    Assistant(lash.Answer(text: "", calls: [bump_call("{}")], stop: "tool_use", usage: usage()))
+    Assistant(lash.Answer(
+        layout: list.new(),
+        prefix: list.new(),
+        text: "",
+        calls: [bump_call("{}")],
+        stop: "tool_use",
+        usage: usage(),
+    ))
 }
 
 fn pressure_result() -> lash.Entry {
@@ -570,21 +591,14 @@ fn test_pressure_threshold_and_tool_pair_cut(
     Ok(())
 }
 
-fn summary_peer_model(
-    g: Grants,
-    take r: lash.Request,
-    mut draft: Option[lash.preview.Source],
-) -> Result[lash.Answer, lash.ModelFault] waits {
-    let mut request = take r
-    request.route = "summary-peer"
-    scripted_model(g, take request, mut draft)
-}
-
 fn route_summary_fixture(take env: (Receiver[ModelAsk], Sender[ModelAsk], Sender[ModelAsk])) waits {
     let (take inbox, summary, chat) = take env
     while let Ok(take message) = channel.receive(inbox) {
         if let Ask(take request, take to) = take message {
-            if request.route == "summary-peer" {
+            let mut cursor = 0u64
+            let _ = result.unwrap(std.codec.take_u64(request.key, mut cursor))
+            let _ = result.unwrap(std.codec.take_u64(request.key, mut cursor))
+            if cursor < list.len(request.key) && request.key[cursor] == 4u8 {
                 let _ = channel.send(summary, Ask(take request, take to))
             } else {
                 let _ = channel.send(chat, Ask(take request, take to))
@@ -601,7 +615,14 @@ fn reduce_ports(request: lash.Request) -> lash.Answer {
     } else {
         "unexpected summary input"
     }
-    lash.Answer(text: port, calls: list.new(), stop: "end", usage: usage())
+    lash.Answer(
+        layout: list.new(),
+        prefix: list.new(),
+        text: port,
+        calls: list.new(),
+        stop: "end",
+        usage: usage(),
+    )
 }
 
 @test
@@ -790,6 +811,8 @@ fn context_peer(take inbox: Receiver[ModelAsk]) -> WindowObserved waits {
                 "fact lost"
             }
             answer = lash.Answer(
+                layout: list.new(),
+                prefix: list.new(),
                 text: clone(awaiting_seed),
                 calls: list.new(),
                 stop: "end",
@@ -1206,7 +1229,14 @@ fn test_result_detail_zstd_round_trip(
         frames: list.new(),
         entries: [
             User("run tools"),
-            Assistant(lash.Answer(text: "", calls: take calls, stop: "tool_use", usage: usage())),
+            Assistant(lash.Answer(
+                layout: list.new(),
+                prefix: list.new(),
+                text: "",
+                calls: take calls,
+                stop: "tool_use",
+                usage: usage(),
+            )),
             clone(small_entry),
             clone(comp_entry),
             clone(written_entry),
@@ -1356,6 +1386,8 @@ fn test_overflow_entries_fast_skip_and_read_through(
             User("normal user line"),
             System(take patch),
             Assistant(lash.Answer(
+                layout: list.new(),
+                prefix: list.new(),
                 text: "normal reply",
                 calls: list.new(),
                 stop: "end",

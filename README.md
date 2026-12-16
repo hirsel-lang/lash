@@ -6,6 +6,8 @@ A durable LLM agent harness written in [Hirsel](https://hirsel.ai), and an examp
   with a development gateway (`harness/serve`) and a TypeScript client (`harness/ts-client`).
 - [notes](notes/README.md): an offline notes agent with tools and an approval step.
 
+Apps that handle OpenAI sign-in can [use the user’s ChatGPT plan](harness/README.md#using-a-chatgpt-plan-after-sign-in) through the library. This changes the stored schema and requires a fresh Store.
+
 The OpenWebUI gateway runs as a Fleet Place. `lash_hub` authenticates HTTP requests,
 streams OpenAI completions, and stores each caller’s chat-to-Place bindings.
 Each `lash_session` child owns its notes, transcript, and pending approvals.
@@ -39,7 +41,7 @@ hirsel test notes --frozen --rerun
 ```
 
 See [Verifying Lash](tests/VERIFY.md) for recovery traces, simulated transport,
-coverage, failure replay, and the Lean proof of the read budget.
+coverage, failure replay, and Lean proofs of the read budget and usage arithmetic.
 
 For reproducible paired trials, see [Comparing notes profiles](tests/PROFILES.md).
 The [Responses gateway](harness/README.md#recovering-an-accepted-model-request)

@@ -552,6 +552,7 @@ pub fn stream(d: Dialect, b: Bounds) -> Stream {
             cache_read: 0u64,
             cache_write: 0u64,
             reasoning: 0u64,
+            known: true,
             input_excludes_cache: d == Anthropic,
         ),
         retry_delay: DEFAULT_RETRY_SECONDS,
@@ -817,6 +818,8 @@ pub fn answer(take st: Stream) -> Result[lash.Answer, lash.ModelFault] {
     let mut calls: List[lash.Call] = list.new()
     if truncated {
         return Ok(lash.Answer(
+            layout: list.new(),
+            prefix: list.new(),
             text: take text,
             calls: take calls,
             stop: take stop,
@@ -841,7 +844,14 @@ pub fn answer(take st: Stream) -> Result[lash.Answer, lash.ModelFault] {
             ),
         )
     }
-    Ok(lash.Answer(text: take text, calls: take calls, stop: take stop, usage: take usage))
+    Ok(lash.Answer(
+        layout: list.new(),
+        prefix: list.new(),
+        text: take text,
+        calls: take calls,
+        stop: take stop,
+        usage: take usage,
+    ))
 }
 
 // A whole response body at once: what the transport does chunk by chunk.

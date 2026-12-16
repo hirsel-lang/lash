@@ -1,0 +1,640 @@
+// Module provider: one-scan bounded encoder for the ChatGPT plan Responses
+// wire format (POST https://api.openai.com/v1/responses).
+//
+// Builds the JSON request body in one ordered scan of history entries into
+// bounded byte chunks without keeping a second copy of the history. Enforces:
+//   - Approved top-level allowlist only: `model`, optional `instructions`,
+//     `input` (array), `stream: true`, `store: false`. No bare top-level
+//     `tools`, no `max_output_tokens`, `temperature`, `top_p`, `background`,
+//     `previous_response_id`, `metadata`, `user`, `include`, etc.
+//   - Tool definitions are sent only when `tools_supported` is true, as one
+//     leading `{"type":"additional_tools","role":"developer","tools":[...]}`
+//     input item containing the complete current set of function definitions.
+//     If `tools` is non-empty while `tools_supported` is false, encoding fails.
+//   - Exact assistant item order from `Answer.layout` (commentary/final_answer
+//     messages with `id`/`phase`/`output_text` parts, `function_call` items
+//     with `id`/`call_id`/`name`/`arguments`/`status`, and `reasoning` items
+//     with `id`/`summary`/`encrypted_content`), or canonical plain order
+//     (assistant message text then calls) when `layout` is empty.
+//   - Strict preflight pairing of every assistant `function_call` with its
+//     `function_call_output` results: rejects orphan results, duplicate call
+//     IDs, duplicate results, missing/incomplete results, or corrupt layouts
+//     before any byte is sent. (The caller omits known canceled rounds before
+//     pushing entries.)
+//   - Explicit checked byte and item-count bounds covering both raw history
+//     and JSON-escaped output.
+
+pub const PLAN_BODY_LIMIT: u64 = 8388608u64
+
+pub const PLAN_MAX_ITEMS: u64 = 4096u64
+
+pub const PLAN_MAX_TOOLS: u64 = 256u64
+
+const PLAN_CHUNK_BYTES: u64 = 65536u64
+
+const PLAN_MAX_MODEL_BYTES: u64 = 200u64
+
+const PLAN_MAX_ID_BYTES: u64 = 256u64
+
+const PLAN_MAX_ARGS_BYTES: u64 = 262144u64
+
+const PLAN_MAX_TOOL_NAME_BYTES: u64 = 128u64
+
+const PLAN_MAX_REASONING_BYTES: u64 = 524288u64
+
+pub opaque type PlanEncoder: send {
+    chunks: List[Bytes],
+    out: Bytes,
+    body_bytes: u64,
+    items: u64,
+    first: bool,
+    // Call IDs emitted by an assistant turn that have not yet received a
+    // matching ToolResult. Must be empty before the next non-ToolResult entry
+    // and at finish.
+    pending_calls: Map[String, ()],
+    // Every call_id emitted across the request; rejects duplicate call IDs.
+    seen_calls: Map[String, ()],
+    // First local validation refusal in scan order.
+    fault: Option[lash.ModelFault],
+}
+
+pub fn plan_encoder() -> PlanEncoder {
+    PlanEncoder(
+        chunks: list.new(),
+        out: list.new(),
+        body_bytes: 0u64,
+        items: 0u64,
+        first: true,
+        pending_calls: map.new(),
+        seen_calls: map.new(),
+        fault: None,
+    )
+}
+
+fn encode_fault(code: String, param: String) -> lash.ModelFault {
+    plan_fault(0u16, "encode", code, param, "", ChangeRequest, NoCharge)
+}
+
+fn check_size(total: u64, add: u64) -> Result[u64, lash.ModelFault] {
+    let Some(next) = int.checked_add(total, add) else {
+        return Error(encode_fault("request_too_large", "input"))
+    }
+    if next > PLAN_BODY_LIMIT {
+        return Error(encode_fault("request_too_large", "input"))
+    }
+    Ok(next)
+}
+
+fn push_bytes(mut enc: PlanEncoder, raw: Bytes) -> Result[(), lash.ModelFault] {
+    let next = check_size(enc.body_bytes, list.len(raw))?
+    list.append(mut enc.out, raw)
+    enc.body_bytes = next
+    Ok(())
+}
+
+fn push_str(mut enc: PlanEncoder, s: String) -> Result[(), lash.ModelFault] {
+    push_bytes(mut enc, string.as_bytes(s))
+}
+
+fn push_byte(mut enc: PlanEncoder, b: u8) -> Result[(), lash.ModelFault] {
+    let next = check_size(enc.body_bytes, 1u64)?
+    list.push(mut enc.out, b)
+    enc.body_bytes = next
+    Ok(())
+}
+
+fn push_quoted_checked(mut enc: PlanEncoder, value: String) -> Result[(), lash.ModelFault] {
+    // Check raw lower bound first so huge unescaped inputs fail before growing.
+    let _ = check_size(enc.body_bytes, string.byte_len(value) + 2u64)?
+    let before = list.len(enc.out)
+    std.json.append_quoted(mut enc.out, value)
+    let added = list.len(enc.out) - before
+    let next = check_size(enc.body_bytes, added)?
+    enc.body_bytes = next
+    Ok(())
+}
+
+fn flush_chunk(mut enc: PlanEncoder) {
+    if list.len(enc.out) >= PLAN_CHUNK_BYTES {
+        let chunk = replace(mut enc.out, list.new())
+        list.push(mut enc.chunks, take chunk)
+    }
+}
+
+fn begin_item(mut enc: PlanEncoder) -> Result[(), lash.ModelFault] {
+    if enc.items >= PLAN_MAX_ITEMS {
+        return Error(encode_fault("too_many_items", "input"))
+    }
+    flush_chunk(mut enc)
+    if enc.first {
+        enc.first = false
+    } else {
+        push_byte(mut enc, b',')?
+    }
+    enc.items += 1u64
+    Ok(())
+}
+
+fn require_no_pending(enc: PlanEncoder) -> Result[(), lash.ModelFault] {
+    if map.len(enc.pending_calls) > 0u64 {
+        return Error(encode_fault("unmatched_tool_call", "input"))
+    }
+    Ok(())
+}
+
+fn valid_id(id: String) -> bool {
+    let n = string.byte_len(id)
+    if n == 0u64 || n > PLAN_MAX_ID_BYTES {
+        return false
+    }
+    for b in string.as_bytes(id) {
+        if b < 33u8 || b > 126u8 {
+            return false
+        }
+    }
+    true
+}
+
+fn valid_tool_name(name: String) -> bool {
+    let n = string.byte_len(name)
+    if n == 0u64 || n > PLAN_MAX_TOOL_NAME_BYTES {
+        return false
+    }
+    for b in string.as_bytes(name) {
+        if !(int.is_ascii_alpha(b) || int.is_ascii_digit(b) || b == b'_' || b == b'-') {
+            return false
+        }
+    }
+    true
+}
+
+fn valid_phase(phase: String) -> bool {
+    phase == "" || phase == "commentary" || phase == "final_answer"
+}
+
+fn check_call_args(p: lash.Payload) -> Result[String, lash.ModelFault] {
+    let Inline(b) = view p else {
+        return Error(encode_fault("non_inline_arguments", "input"))
+    }
+    if list.len(b) > PLAN_MAX_ARGS_BYTES {
+        return Error(encode_fault("arguments_too_large", "input"))
+    }
+    let Some(s) = string.view_utf8(b) else {
+        return Error(encode_fault("invalid_arguments_utf8", "input"))
+    }
+    region r {
+        let Ok(doc) = std.json.parse(r, s) else {
+            return Error(encode_fault("invalid_arguments_json", "input"))
+        }
+        if let Error(_) = unambiguous_object(doc) {
+            return Error(encode_fault("arguments_not_object", "input"))
+        }
+    }
+    Ok(string.from(s))
+}
+
+fn emit_user_message(mut enc: PlanEncoder, text: String) -> Result[(), lash.ModelFault] {
+    begin_item(mut enc)?
+    push_str(
+        mut enc,
+        "{\"type\":\"message\",\"role\":\"user\",\"content\":[{\"type\":\"input_text\",\"text\":",
+    )?
+    push_quoted_checked(mut enc, text)?
+    push_str(mut enc, "}]}")
+}
+
+fn emit_assistant_message(
+    mut enc: PlanEncoder,
+    item_id: String,
+    phase: String,
+    full_text: String,
+    start_pos: u64,
+    spans: List[u64],
+) -> Result[u64, lash.ModelFault] {
+    if string.byte_len(item_id) > 0u64 && !valid_id(item_id) {
+        return Error(encode_fault("invalid_item_id", "input"))
+    }
+    if !valid_phase(phase) {
+        return Error(encode_fault("invalid_phase", "input"))
+    }
+    if list.is_empty(spans) {
+        return Error(encode_fault("invalid_layout", "input"))
+    }
+    let total = string.byte_len(full_text)
+    let mut text_pos = start_pos
+    begin_item(mut enc)?
+    push_str(mut enc, "{\"type\":\"message\"")?
+    if string.byte_len(item_id) > 0u64 {
+        push_str(mut enc, ",\"id\":")?
+        push_quoted_checked(mut enc, item_id)?
+    }
+    push_str(mut enc, ",\"role\":\"assistant\",\"status\":\"completed\"")?
+    if string.byte_len(phase) > 0u64 {
+        push_str(mut enc, ",\"phase\":")?
+        push_quoted_checked(mut enc, phase)?
+    }
+    push_str(mut enc, ",\"content\":[")?
+    for i in 0u64 .. list.len(spans) {
+        let len = spans[i]
+        let Some(end) = int.checked_add(text_pos, len) else {
+            return Error(encode_fault("invalid_layout", "input"))
+        }
+        if end > total {
+            return Error(encode_fault("invalid_layout", "input"))
+        }
+        // Reject spans that slice inside a UTF-8 scalar.
+        if string.floor_boundary(full_text, text_pos) != text_pos
+            || string.floor_boundary(full_text, end) != end {
+            return Error(encode_fault("invalid_layout", "input"))
+        }
+        if i > 0u64 {
+            push_byte(mut enc, b',')?
+        }
+        push_str(mut enc, "{\"type\":\"output_text\",\"text\":")?
+        push_quoted_checked(mut enc, string.slice(full_text, text_pos, end))?
+        push_str(mut enc, ",\"annotations\":[]}")?
+        text_pos = end
+    }
+    push_str(mut enc, "]}")?
+    Ok(text_pos)
+}
+
+fn emit_function_call(
+    mut enc: PlanEncoder,
+    item_id: String,
+    call: lash.Call,
+) -> Result[(), lash.ModelFault] {
+    if string.byte_len(item_id) > 0u64 && !valid_id(item_id) {
+        return Error(encode_fault("invalid_item_id", "input"))
+    }
+    if !valid_id(call.id) {
+        return Error(encode_fault("invalid_call_id", "input"))
+    }
+    if !valid_tool_name(call.name) {
+        return Error(encode_fault("invalid_tool_name", "input"))
+    }
+    if map.contains(enc.seen_calls, call.id) {
+        return Error(encode_fault("duplicate_call_id", "input"))
+    }
+    map.insert(mut enc.seen_calls, clone(call.id), ())
+    map.insert(mut enc.pending_calls, clone(call.id), ())
+    let args = check_call_args(call.args)?
+    begin_item(mut enc)?
+    push_str(mut enc, "{\"type\":\"function_call\"")?
+    if string.byte_len(item_id) > 0u64 {
+        push_str(mut enc, ",\"id\":")?
+        push_quoted_checked(mut enc, item_id)?
+    }
+    push_str(mut enc, ",\"call_id\":")?
+    push_quoted_checked(mut enc, call.id)?
+    push_str(mut enc, ",\"name\":")?
+    push_quoted_checked(mut enc, call.name)?
+    push_str(mut enc, ",\"arguments\":")?
+    push_quoted_checked(mut enc, args)?
+    push_str(mut enc, ",\"status\":\"completed\"}")
+}
+
+fn emit_reasoning(
+    mut enc: PlanEncoder,
+    item_id: String,
+    encrypted_content: String,
+    summaries: List[String],
+) -> Result[(), lash.ModelFault] {
+    if string.byte_len(item_id) > 0u64 && !valid_id(item_id) {
+        return Error(encode_fault("invalid_item_id", "input"))
+    }
+    let enc_len = string.byte_len(encrypted_content)
+    if enc_len > PLAN_MAX_REASONING_BYTES {
+        return Error(encode_fault("reasoning_too_large", "input"))
+    }
+    // Reject corrupt reasoning items that carry neither replayable encrypted
+    // content nor any summary text.
+    if enc_len == 0u64 && list.is_empty(summaries) {
+        return Error(encode_fault("invalid_reasoning_item", "input"))
+    }
+    let mut sum_bytes = 0u64
+    for s in summaries {
+        let Some(next) = int.checked_add(sum_bytes, string.byte_len(s)) else {
+            return Error(encode_fault("reasoning_too_large", "input"))
+        }
+        if next > PLAN_MAX_REASONING_BYTES {
+            return Error(encode_fault("reasoning_too_large", "input"))
+        }
+        sum_bytes = next
+    }
+    begin_item(mut enc)?
+    push_str(mut enc, "{\"type\":\"reasoning\"")?
+    if string.byte_len(item_id) > 0u64 {
+        push_str(mut enc, ",\"id\":")?
+        push_quoted_checked(mut enc, item_id)?
+    }
+    push_str(mut enc, ",\"summary\":[")?
+    for i in 0u64 .. list.len(summaries) {
+        if i > 0u64 {
+            push_byte(mut enc, b',')?
+        }
+        push_str(mut enc, "{\"type\":\"summary_text\",\"text\":")?
+        push_quoted_checked(mut enc, summaries[i])?
+        push_byte(mut enc, b'}')?
+    }
+    push_byte(mut enc, b']')?
+    if enc_len > 0u64 {
+        push_str(mut enc, ",\"encrypted_content\":")?
+        push_quoted_checked(mut enc, encrypted_content)?
+    }
+    push_byte(mut enc, b'}')
+}
+
+fn emit_assistant(mut enc: PlanEncoder, a: lash.Answer) -> Result[(), lash.ModelFault] {
+    if list.is_empty(a.layout) {
+        if string.byte_len(a.text) > 0u64 {
+            let mut spans: List[u64] = list.new()
+            list.push(mut spans, string.byte_len(a.text))
+            let _ = emit_assistant_message(mut enc, "", "", a.text, 0u64, spans)?
+        }
+        for c in a.calls {
+            emit_function_call(mut enc, "", c)?
+        }
+        return Ok(())
+    }
+    let mut text_pos = 0u64
+    let mut call_idx = 0u64
+    let call_count = list.len(a.calls)
+    for part in a.layout {
+        match part {
+            Say(item_id, phase, spans) => {
+                text_pos = emit_assistant_message(mut enc, item_id, phase, a.text, text_pos, spans)?
+            },
+            InvokeItem(item_id) => {
+                if call_idx >= call_count {
+                    return Error(encode_fault("invalid_layout", "input"))
+                }
+                emit_function_call(mut enc, item_id, a.calls[call_idx])?
+                call_idx += 1u64
+            },
+            Reasoning(item_id, encrypted_content, summaries) => {
+                emit_reasoning(mut enc, item_id, encrypted_content, summaries)?
+            },
+        }
+    }
+    if text_pos != string.byte_len(a.text) || call_idx != call_count {
+        return Error(encode_fault("invalid_layout", "input"))
+    }
+    Ok(())
+}
+
+fn emit_tool_result(
+    mut enc: PlanEncoder,
+    call_id: String,
+    shown: lash.Presented,
+) -> Result[(), lash.ModelFault] {
+    if !valid_id(call_id) {
+        return Error(encode_fault("invalid_call_id", "input"))
+    }
+    if !option.is_some(map.remove(mut enc.pending_calls, call_id)) {
+        if map.contains(enc.seen_calls, call_id) {
+            return Error(encode_fault("duplicate_tool_result", "input"))
+        }
+        return Error(encode_fault("orphan_tool_result", "input"))
+    }
+    begin_item(mut enc)?
+    push_str(mut enc, "{\"type\":\"function_call_output\",\"call_id\":")?
+    push_quoted_checked(mut enc, call_id)?
+    push_str(mut enc, ",\"output\":")?
+    push_quoted_checked(mut enc, shown.text)?
+    push_byte(mut enc, b'}')
+}
+
+fn push_entry(mut enc: PlanEncoder, take e: lash.Entry) -> Result[(), lash.ModelFault] {
+    match take e {
+        User(take text) | Inform(take text) => {
+            require_no_pending(enc)?
+            emit_user_message(mut enc, text)
+        },
+        Assistant(take a) => {
+            require_no_pending(enc)?
+            emit_assistant(mut enc, a)
+        },
+        ToolResult(take id, _, take shown) => emit_tool_result(mut enc, id, shown),
+        System(_) | Note(_, _) => Ok(()),
+    }
+}
+
+pub fn plan_push(mut enc: PlanEncoder, take e: lash.Entry) {
+    if option.is_some(enc.fault) {
+        return ()
+    }
+    if let Error(take f) = push_entry(mut enc, take e) {
+        enc.fault = Some(take f)
+    }
+}
+
+pub fn valid_plan_model(model: String) -> bool {
+    let n = string.byte_len(model)
+    if n == 0u64 || n > PLAN_MAX_MODEL_BYTES {
+        return false
+    }
+    for b in string.as_bytes(model) {
+        if b < 33u8 || b > 126u8 {
+            return false
+        }
+    }
+    true
+}
+
+fn check_plan_tools(
+    tools_supported: bool,
+    tools: List[lash.ToolDef],
+) -> Result[(), lash.ModelFault] {
+    let count = list.len(tools)
+    if count == 0u64 {
+        return Ok(())
+    }
+    if !tools_supported {
+        return Error(encode_fault("tools_not_supported", "tools"))
+    }
+    if count > PLAN_MAX_TOOLS {
+        return Error(encode_fault("too_many_tools", "tools"))
+    }
+    let mut names: std.set.Set[String] = std.set.new()
+    for t in tools {
+        if !valid_tool_name(t.name) {
+            return Error(encode_fault("invalid_tool_name", "tools"))
+        }
+        if !std.set.insert(mut names, clone(t.name)) {
+            return Error(encode_fault("duplicate_tool_name", "tools"))
+        }
+        region r {
+            let Ok(schema) = std.json.parse(r, t.input) else {
+                return Error(encode_fault("invalid_tool_schema", "tools"))
+            }
+            let Obj(members) = view schema else {
+                return Error(encode_fault("invalid_tool_schema", "tools"))
+            }
+            if std.json.has_duplicates(std.json.index(members)) {
+                return Error(encode_fault("invalid_tool_schema", "tools"))
+            }
+            if let Some(kind) = str_at(schema, "/type") {
+                if kind != "object" {
+                    return Error(encode_fault("invalid_tool_schema", "tools"))
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+fn append_head_bytes(mut head: Bytes, raw: Bytes, max: u64) -> Result[(), lash.ModelFault] {
+    let Some(next) = int.checked_add(list.len(head), list.len(raw)) else {
+        return Error(encode_fault("request_too_large", "input"))
+    }
+    if next > max {
+        return Error(encode_fault("request_too_large", "input"))
+    }
+    list.append(mut head, raw)
+    Ok(())
+}
+
+fn append_head_str(mut head: Bytes, s: String, max: u64) -> Result[(), lash.ModelFault] {
+    append_head_bytes(mut head, string.as_bytes(s), max)
+}
+
+fn append_head_quoted(mut head: Bytes, s: String, max: u64) -> Result[(), lash.ModelFault] {
+    let Some(min_next) = int.checked_add(list.len(head), string.byte_len(s) + 2u64) else {
+        return Error(encode_fault("request_too_large", "input"))
+    }
+    if min_next > max {
+        return Error(encode_fault("request_too_large", "input"))
+    }
+    std.json.append_quoted(mut head, s)
+    if list.len(head) > max {
+        return Error(encode_fault("request_too_large", "input"))
+    }
+    Ok(())
+}
+
+fn build_head(
+    model: String,
+    system: List[String],
+    tools: List[lash.ToolDef],
+    has_history_items: bool,
+    max_head: u64,
+) -> Result[Bytes, lash.ModelFault] {
+    let mut head: Bytes = list.new()
+    append_head_str(mut head, "{\"model\":", max_head)?
+    append_head_quoted(mut head, model, max_head)?
+    if !list.is_empty(system) {
+        let mut raw_len = 0u64
+        for i in 0u64 .. list.len(system) {
+            let add = string.byte_len(system[i])
+                + (
+                    if i > 0u64 {
+                        2u64
+                    } else {
+                        0u64
+                    }
+                )
+            let Some(next) = int.checked_add(raw_len, add) else {
+                return Error(encode_fault("request_too_large", "instructions"))
+            }
+            if next > max_head {
+                return Error(encode_fault("request_too_large", "instructions"))
+            }
+            raw_len = next
+        }
+        let mut instructions = string.with_capacity(raw_len)
+        string.join(mut instructions, system, "\n\n")
+        if string.byte_len(instructions) > 0u64 {
+            append_head_str(mut head, ",\"instructions\":", max_head)?
+            append_head_quoted(mut head, instructions, max_head)?
+        }
+    }
+    append_head_str(mut head, ",\"stream\":true,\"store\":false,\"input\":[", max_head)?
+    if !list.is_empty(tools) {
+        append_head_str(
+            mut head,
+            "{\"type\":\"additional_tools\",\"role\":\"developer\",\"tools\":[",
+            max_head,
+        )?
+        for i in 0u64 .. list.len(tools) {
+            let t = view tools[i]
+            if i > 0u64 {
+                append_head_bytes(mut head, b",", max_head)?
+            }
+            append_head_str(mut head, "{\"type\":\"function\",\"name\":", max_head)?
+            append_head_quoted(mut head, t.name, max_head)?
+            append_head_str(mut head, ",\"description\":", max_head)?
+            append_head_quoted(mut head, t.about, max_head)?
+            append_head_str(mut head, ",\"parameters\":", max_head)?
+            append_head_str(mut head, t.input, max_head)?
+            append_head_str(mut head, ",\"strict\":false}", max_head)?
+        }
+        append_head_str(mut head, "]}", max_head)?
+        if has_history_items {
+            append_head_bytes(mut head, b",", max_head)?
+        }
+    }
+    Ok(take head)
+}
+
+pub fn plan_finish(
+    take encoder: PlanEncoder,
+    model: String,
+    tools_supported: bool,
+    system: List[String],
+    tools: List[lash.ToolDef],
+) -> Result[PlanBody, lash.ModelFault] {
+    if !valid_plan_model(model) {
+        return Error(encode_fault("invalid_model", "model"))
+    }
+    check_plan_tools(tools_supported, tools)?
+    let mut enc = take encoder
+    if let Some(take f) = replace(mut enc.fault, None) {
+        return Error(take f)
+    }
+    require_no_pending(enc)?
+    if enc.items == 0u64 {
+        return Error(encode_fault("empty_input", "input"))
+    }
+    let extra_items = if list.is_empty(tools) {
+        0u64
+    } else {
+        1u64
+    }
+    if enc.items + extra_items > PLAN_MAX_ITEMS {
+        return Error(encode_fault("too_many_items", "input"))
+    }
+    // Closing `]}` takes 2 bytes; reserve it from the body budget before
+    // building the head so total size is always <= PLAN_BODY_LIMIT.
+    push_str(mut enc, "]}")?
+    let max_head = PLAN_BODY_LIMIT - enc.body_bytes
+    let head = build_head(model, system, tools, !enc.first, max_head)?
+    let head_len = list.len(head)
+    let total = check_size(enc.body_bytes, head_len)?
+    let tail = replace(mut enc.out, list.new())
+    let PlanEncoder(
+        chunks: take body_chunks,
+        out: _,
+        body_bytes: _,
+        items: _,
+        first: _,
+        pending_calls: _,
+        seen_calls: _,
+        fault: _,
+    ) = take enc
+    let mut chunks: List[Bytes] = list.with_capacity(list.len(body_chunks) + 2u64)
+    if list.is_empty(body_chunks) && head_len + list.len(tail) <= PLAN_CHUNK_BYTES {
+        let mut combined = take head
+        list.append(mut combined, tail)
+        list.push(mut chunks, take combined)
+    } else {
+        list.push(mut chunks, take head)
+        for take chunk in take body_chunks {
+            list.push(mut chunks, take chunk)
+        }
+        if !list.is_empty(tail) {
+            list.push(mut chunks, take tail)
+        }
+    }
+    Ok(PlanBody(chunks: take chunks, size: total, model: string.from(model)))
+}

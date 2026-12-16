@@ -25,6 +25,8 @@ fn answered_calls(
         (store.copy_env(calls), store.copy_env(h)),
         fn(mut tx, call_env) -> Result[(), store.Error] {
             let answer = lash.Answer(
+                layout: list.new(),
+                prefix: list.new(),
                 text: "",
                 calls: clone(call_env.0),
                 stop: "tool_use",
@@ -37,6 +39,7 @@ fn answered_calls(
                 call_env.1.session,
                 0u64,
                 lash.Session(
+                    binding: None,
                     model: "scripted",
                     tools_narrow: All,
                     admitted: list.new(),
@@ -300,7 +303,7 @@ fn sec_gamma(tx: store.Tx, h: lash.Handles, app: ()) -> Result[Option[String], s
 // The live agent and three candidates: one swaps the `bump` tool, one changes section s2's
 // text, one inserts a section s3 before s2.
 fn projected_agent(kind: u8) -> lash.Agent[Grants, ()] {
-    let mut a = lash.agent("crash", "scripted", code.describe(scripted_model), ())
+    let mut a = lash.agent("crash", lash.custom("scripted", code.describe(scripted_model)), ())
     let about: String = if kind == 1u8 {
         "adds two"
     } else {
@@ -403,7 +406,7 @@ fn sec_row(tx: store.Tx, h: lash.Handles, app: ()) -> Result[Option[String], sto
 // The live agent (s1 "alpha", s2 "beta") and two candidates that read s2 from its row: one
 // leaves s1 alone, one changes s1's text to "alpha two".
 fn fork_agent(kind: u8) -> lash.Agent[Grants, ()] {
-    let mut a = lash.agent("crash", "scripted", code.describe(scripted_model), ())
+    let mut a = lash.agent("crash", lash.custom("scripted", code.describe(scripted_model)), ())
     list.push(mut a.tools, lash.outside("bump", "adds one", "{}", Once, code.describe(bump)))
     if kind == 2u8 {
         list.push(mut a.sections, lash.Section(key: "s1", render: code.describe(sec_alpha_two)))

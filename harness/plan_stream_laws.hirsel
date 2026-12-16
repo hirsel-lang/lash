@@ -1,0 +1,842 @@
+// Laws for the plan stream reducer. They run inside module provider so they
+// can read a stream with small bounds. Fixtures follow the streamed Responses
+// event shapes of the OpenAI Python SDK (types/responses: ResponseCreatedEvent,
+// ResponseOutputItemAddedEvent, ResponseOutputItemDoneEvent,
+// ResponseContentPartAddedEvent, ResponseTextDeltaEvent, ResponseTextDoneEvent,
+// ResponseFunctionCallArgumentsDeltaEvent and DoneEvent, ResponseCompletedEvent,
+// ResponseIncompleteEvent, ResponseFailedEvent, ResponseErrorEvent) and the plan
+// contract's terminal rules, never this code. Expected answers are written out
+// by hand.
+const PSL_REQUEST: String = "req_law_stream"
+
+const PSL_USAGE: String =
+    "{\"input_tokens\":120,\"input_tokens_details\":{\"cached_tokens\":20},\"output_tokens\":45,\"output_tokens_details\":{\"reasoning_tokens\":10},\"total_tokens\":165}"
+
+// The trace answer, hand-derived: commentary, reasoning, two calls in output
+// order and a final answer. "Let me check." is 13 bytes; "Done ✓." is 9.
+const PSL_TRACE: String =
+    "Let me check.Done ✓.|tool_calls|call_a get_weather {\"city\":\"Paris\"};call_b get_time {};|Say(msg_c,commentary,13);Reasoning(rs_1,ENC_A,);Invoke(fc_a);Invoke(fc_b);Say(msg_f,final_answer,9);|120/45/20/10"
+
+type PslBody {
+    text: String,
+    seq: u64,
+}
+
+fn psl_new() -> PslBody {
+    PslBody(text: string.new(), seq: 0u64)
+}
+
+// One data-only event. `rest` holds the members after type and sequence.
+fn psl_ev(mut b: PslBody, kind: String, rest: String) {
+    string.push(mut b.text, "data: {\"type\":\"\(kind)\",\"sequence_number\":\(b.seq)\(rest)}\n\n")
+    b.seq += 1u64
+}
+
+fn psl_q(s: String) -> String {
+    std.json.quote(s)
+}
+
+fn psl_text_part(text: String) -> String {
+    "{\"type\":\"output_text\",\"text\":\(psl_q(text)),\"annotations\":[]}"
+}
+
+fn psl_message(id: String, phase: String, status: String, content: String) -> String {
+    let shown = if phase == "" {
+        string.new()
+    } else {
+        "\"phase\":\"\(phase)\","
+    }
+    "{\"type\":\"message\",\"id\":\"\(id)\",\"status\":\"\(status)\",\"role\":\"assistant\",\(shown)\"content\":[\(content)]}"
+}
+
+fn psl_call(id: String, call_id: String, name: String, args: String, status: String) -> String {
+    "{\"type\":\"function_call\",\"id\":\"\(id)\",\"call_id\":\"\(call_id)\",\"name\":\"\(name)\",\"arguments\":\(psl_q(args)),\"status\":\"\(status)\"}"
+}
+
+fn psl_reasoning(id: String, sealed: String) -> String {
+    let shown = if sealed == "" {
+        string.new()
+    } else {
+        ",\"encrypted_content\":\(psl_q(sealed))"
+    }
+    "{\"type\":\"reasoning\",\"id\":\"\(id)\",\"summary\":[]\(shown)}"
+}
+
+fn psl_created(mut b: PslBody, id: String) {
+    psl_ev(
+        mut b,
+        "response.created", ",\"response\":{\"id\":\"\(id)\",\"object\":\"response\",\"status\":\"in_progress\",\"output\":[]}",
+    )
+}
+
+fn psl_added(mut b: PslBody, index: u64, item: String) {
+    psl_ev(mut b, "response.output_item.added", ",\"output_index\":\(index),\"item\":\(item)")
+}
+
+fn psl_done(mut b: PslBody, index: u64, item: String) {
+    psl_ev(mut b, "response.output_item.done", ",\"output_index\":\(index),\"item\":\(item)")
+}
+
+fn psl_text_delta(mut b: PslBody, index: u64, id: String, delta: String) {
+    psl_ev(
+        mut b,
+        "response.output_text.delta", ",\"item_id\":\"\(id)\",\"output_index\":\(index),\"content_index\":0,\"delta\":\(psl_q(delta)),\"logprobs\":[]",
+    )
+}
+
+fn psl_args_delta(mut b: PslBody, index: u64, id: String, delta: String) {
+    psl_ev(
+        mut b,
+        "response.function_call_arguments.delta", ",\"item_id\":\"\(id)\",\"output_index\":\(index),\"delta\":\(psl_q(delta))",
+    )
+}
+
+fn psl_args_done(mut b: PslBody, index: u64, id: String, args: String) {
+    psl_ev(
+        mut b,
+        "response.function_call_arguments.done", ",\"item_id\":\"\(id)\",\"output_index\":\(index),\"arguments\":\(psl_q(args))",
+    )
+}
+
+fn psl_terminal(mut b: PslBody, kind: String, status: String, output: String, extra: String) {
+    psl_ev(
+        mut b,
+        kind, ",\"response\":{\"id\":\"resp_law1\",\"object\":\"response\",\"status\":\"\(status)\",\"output\":[\(output)]\(extra)}",
+    )
+}
+
+fn psl_usage() -> String {
+    ",\"usage\":\(PSL_USAGE)"
+}
+
+// The trace of the acceptance cases up to its terminal: commentary, a
+// reasoning item, two calls whose argument deltas interleave and which finish
+// in reverse order, and a final answer whose part opens with its first delta.
+// `sealed` is the encrypted reasoning output_item.done carries.
+fn psl_trace(sealed: String) -> PslBody {
+    let mut b = psl_new()
+    psl_created(mut b, "resp_law1")
+    psl_added(mut b, 0u64, psl_message("msg_c", "commentary", "in_progress", ""))
+    psl_ev(
+        mut b,
+        "response.content_part.added",
+        ",\"item_id\":\"msg_c\",\"output_index\":0,\"content_index\":0,\"part\":{\"type\":\"output_text\",\"text\":\"\",\"annotations\":[]}",
+    )
+    psl_text_delta(mut b, 0u64, "msg_c", "Let me")
+    psl_text_delta(mut b, 0u64, "msg_c", " check.")
+    psl_ev(
+        mut b,
+        "response.output_text.done",
+        ",\"item_id\":\"msg_c\",\"output_index\":0,\"content_index\":0,\"text\":\"Let me check.\"",
+    )
+    psl_done(
+        mut b,
+        0u64,
+        psl_message("msg_c", "commentary", "completed", psl_text_part("Let me check.")),
+    )
+    psl_added(mut b, 1u64, psl_reasoning("rs_1", ""))
+    psl_done(mut b, 1u64, psl_reasoning("rs_1", sealed))
+    psl_added(mut b, 2u64, psl_call("fc_a", "call_a", "get_weather", "", "in_progress"))
+    psl_added(mut b, 3u64, psl_call("fc_b", "call_b", "get_time", "", "in_progress"))
+    psl_args_delta(mut b, 2u64, "fc_a", "{\"city\":")
+    psl_args_delta(mut b, 3u64, "fc_b", "{}")
+    psl_args_delta(mut b, 2u64, "fc_a", "\"Paris\"}")
+    psl_args_done(mut b, 3u64, "fc_b", "{}")
+    psl_done(mut b, 3u64, psl_call("fc_b", "call_b", "get_time", "{}", "completed"))
+    psl_args_done(mut b, 2u64, "fc_a", "{\"city\":\"Paris\"}")
+    psl_done(
+        mut b,
+        2u64,
+        psl_call("fc_a", "call_a", "get_weather", "{\"city\":\"Paris\"}", "completed"),
+    )
+    psl_added(mut b, 4u64, psl_message("msg_f", "final_answer", "in_progress", ""))
+    psl_text_delta(mut b, 4u64, "msg_f", "Done ✓.")
+    psl_done(
+        mut b,
+        4u64,
+        psl_message("msg_f", "final_answer", "completed", psl_text_part("Done ✓.")),
+    )
+    take b
+}
+
+// The whole trace output as a terminal repeats it.
+fn psl_trace_output() -> String {
+    let mut out = string.new()
+    string.push(
+        mut out,
+        psl_message("msg_c", "commentary", "completed", psl_text_part("Let me check.")),
+    )
+    string.push(mut out, ",")
+    string.push(mut out, psl_reasoning("rs_1", "ENC_A"))
+    string.push(mut out, ",")
+    string.push(
+        mut out,
+        psl_call("fc_a", "call_a", "get_weather", "{\"city\":\"Paris\"}", "completed"),
+    )
+    string.push(mut out, ",")
+    string.push(mut out, psl_call("fc_b", "call_b", "get_time", "{}", "completed"))
+    string.push(mut out, ",")
+    string.push(
+        mut out,
+        psl_message("msg_f", "final_answer", "completed", psl_text_part("Done ✓.")),
+    )
+    take out
+}
+
+fn psl_completed(take b: PslBody, output: String, extra: String) -> String {
+    let mut b = take b
+    psl_terminal(mut b, "response.completed", "completed", output, extra)
+    let PslBody(text: take text, ..) = take b
+    take text
+}
+
+fn psl_read(take st: PlanStream, chunks: List[Bytes]) -> Result[lash.Answer, lash.ModelFault] {
+    let mut st = take st
+    let mut sink: Option[preview.Source] = None
+    for c in chunks {
+        match plan_feed(mut st, c, mut sink) {
+            Ok(true) => break,
+            Ok(false) => (),
+            Error(take f) => return Error(take f),
+        }
+    }
+    plan_answer(take st)
+}
+
+fn psl_one(body: String) -> List[Bytes] {
+    let mut chunks: List[Bytes] = list.new()
+    list.push(mut chunks, string.into_bytes(string.from(body)))
+    take chunks
+}
+
+fn psl_run(body: String) -> Result[lash.Answer, lash.ModelFault] {
+    psl_read(plan_stream(PSL_REQUEST), psl_one(body))
+}
+
+fn psl_run_with(take limits: PsLimits, body: String) -> Result[lash.Answer, lash.ModelFault] {
+    psl_read(ps_stream(PSL_REQUEST, take limits), psl_one(body))
+}
+
+fn psl_recovery(r: lash.Recovery) -> String {
+    match r {
+        CheckAccount => "CheckAccount",
+        EnablePlan => "EnablePlan",
+        PolicyDenied => "PolicyDenied",
+        PausePlan => "PausePlan",
+        RetryLater => "RetryLater",
+        ChangeRequest => "ChangeRequest",
+        OutcomeUnknown => "OutcomeUnknown",
+        Incomplete => "Incomplete",
+        Refusal => "Refusal",
+    }
+}
+
+fn psl_charge(c: lash.Charge) -> String {
+    match c {
+        NoCharge => "none",
+        Report(u) => "report \(u.input)/\(u.output)",
+        Unresolved => "unresolved",
+    }
+}
+
+// A plan fault with this shape, code, recovery and charge. An empty shape or
+// recovery and a code of "*" match anything.
+fn psl_is(
+    r: Result[lash.Answer, lash.ModelFault],
+    shape: String,
+    code: String,
+    recovery: String,
+    charge: String,
+) -> bool {
+    match r {
+        Error(
+            Plan(f, c),
+        ) => (shape == "" || f.shape == shape)
+            && (code == "*" || f.code == code)
+            && (recovery == "" || psl_recovery(f.recovery) == recovery)
+            && psl_charge(c) == charge
+            && f.request_id == PSL_REQUEST,
+        _ => false,
+    }
+}
+
+fn psl_show(a: lash.Answer) -> String {
+    let mut out = string.new()
+    string.push(mut out, a.text)
+    string.push(mut out, "|")
+    string.push(mut out, a.stop)
+    string.push(mut out, "|")
+    for c in a.calls {
+        string.push(mut out, c.id)
+        string.push(mut out, " ")
+        string.push(mut out, c.name)
+        string.push(mut out, " ")
+        match c.args {
+            Inline(raw) => match string.view_utf8(raw) {
+                Some(s) => string.push(mut out, s),
+                None => string.push(mut out, "?"),
+            },
+            Blob(_) => string.push(mut out, "blob"),
+        }
+        string.push(mut out, ";")
+    }
+    string.push(mut out, "|")
+    for p in a.layout {
+        match p {
+            Say(id, phase, lens) => {
+                string.push(mut out, "Say(\(id),\(phase)")
+                for n in lens {
+                    string.push(mut out, ",\(n)")
+                }
+                string.push(mut out, ")")
+            },
+            InvokeItem(id) => string.push(mut out, "Invoke(\(id))"),
+            Reasoning(id, sealed, summaries) => {
+                string.push(mut out, "Reasoning(\(id),\(sealed),")
+                for i in 0u64 .. list.len(summaries) {
+                    if i > 0u64 {
+                        string.push(mut out, ",")
+                    }
+                    string.push(mut out, summaries[i])
+                }
+                string.push(mut out, ")")
+            },
+        }
+        string.push(mut out, ";")
+    }
+    string.push(mut out, "|")
+    if a.usage.known {
+        string.push(
+            mut out, "\(a.usage.input)/\(a.usage.output)/\(a.usage.cache_read)/\(a.usage.reasoning)",
+        )
+    } else {
+        string.push(mut out, "unknown")
+    }
+    take out
+}
+
+fn psl_ok(r: Result[lash.Answer, lash.ModelFault]) -> bool {
+    match r {
+        Ok(_) => true,
+        Error(_) => false,
+    }
+}
+
+fn psl_bytes(raw: Bytes, lo: u64, hi: u64) -> Bytes {
+    let mut out: Bytes = list.new()
+    list.append(mut out, list.slice(raw, lo, hi))
+    take out
+}
+
+fn psl_answers(r: Result[lash.Answer, lash.ModelFault], want: String) -> bool {
+    match r {
+        Ok(a) => psl_show(a) == want,
+        _ => false,
+    }
+}
+
+// Law PS1: finalized items stand when the terminal's output is empty, and a
+// terminal that repeats them adds nothing twice and may supply encrypted
+// reasoning the item event lacked. The answer keeps output order, not the
+// order calls finished, and does not depend on where chunks split, including
+// inside a UTF-8 scalar.
+@test
+fn test_plan_stream_answer_keeps_output_order() -> Result[(), u64] {
+    let body = psl_completed(psl_trace("ENC_A"), "", psl_usage())
+    if !psl_answers(psl_run(body), PSL_TRACE) {
+        return Error(1u64)
+    }
+    let repeated = psl_completed(psl_trace(""), psl_trace_output(), psl_usage())
+    if !psl_answers(psl_run(repeated), PSL_TRACE) {
+        return Error(2u64)
+    }
+    let raw = string.as_bytes(body)
+    let n = list.len(raw)
+    for k in 1u64 .. n {
+        let mut chunks: List[Bytes] = list.new()
+        list.push(mut chunks, psl_bytes(raw, 0u64, k))
+        list.push(mut chunks, psl_bytes(raw, k, n))
+        if !psl_answers(psl_read(plan_stream(PSL_REQUEST), chunks), PSL_TRACE) {
+            return Error(3u64)
+        }
+    }
+    let mut singles: List[Bytes] = list.new()
+    for k in 0u64 .. n {
+        list.push(mut singles, psl_bytes(raw, k, k + 1u64))
+    }
+    if !psl_answers(psl_read(plan_stream(PSL_REQUEST), singles), PSL_TRACE) {
+        return Error(4u64)
+    }
+    Ok(())
+}
+
+pub fn limited_plan_trace() -> String {
+    let mut limited = psl_trace("ENC_A")
+    psl_terminal(
+        mut limited,
+        "response.failed",
+        "failed",
+        "", ",\"error\":{\"code\":\"subscription_sharing_usage_limit_exceeded\",\"message\":\"limit\"}\(psl_usage())",
+    )
+    replace(mut limited.text, string.new())
+}
+
+// Law PS2: only a valid response.completed answers. The same items followed by
+// a failure, an incomplete terminal, a refusal, [DONE] or EOF publish nothing;
+// each fault carries the terminal's usage when it reported some, and leaves
+// spend unresolved otherwise.
+@test
+fn test_plan_stream_only_completed_answers() -> Result[(), u64] {
+    if !psl_is(
+        psl_run(limited_plan_trace()),
+        "",
+        "subscription_sharing_usage_limit_exceeded",
+        "PausePlan",
+        "report 120/45",
+    ) {
+        return Error(1u64)
+    }
+    let mut failed = psl_trace("ENC_A")
+    psl_terminal(
+        mut failed,
+        "response.failed",
+        "failed",
+        "",
+        ",\"error\":{\"code\":\"subscription_sharing_usage_limit_exceeded\",\"message\":\"limit\"},\"usage\":null",
+    )
+    if !psl_is(psl_run(failed.text), "", "*", "", "unresolved") {
+        return Error(2u64)
+    }
+    let mut cut = psl_trace("ENC_A")
+    psl_terminal(
+        mut cut,
+        "response.incomplete",
+        "incomplete",
+        "", ",\"incomplete_details\":{\"reason\":\"max_output_tokens\"}\(psl_usage())",
+    )
+    if !psl_is(
+        psl_run(cut.text),
+        "incomplete",
+        "max_output_tokens",
+        "Incomplete",
+        "report 120/45",
+    ) {
+        return Error(3u64)
+    }
+    let eof = psl_trace("ENC_A")
+    if !psl_is(psl_run(eof.text), "stream", "interrupted", "OutcomeUnknown", "unresolved") {
+        return Error(4u64)
+    }
+    if !psl_is(
+        psl_run("data: [DONE]\n\n"),
+        "stream",
+        "interrupted",
+        "OutcomeUnknown",
+        "unresolved",
+    ) {
+        return Error(5u64)
+    }
+    if !psl_is(psl_run(""), "stream", "interrupted", "OutcomeUnknown", "unresolved") {
+        return Error(6u64)
+    }
+    // A completed event whose block never ends is not dispatched at EOF.
+    let whole = psl_completed(psl_trace("ENC_A"), "", psl_usage())
+    let open = string.slice(whole, 0u64, string.byte_len(whole) - 1u64)
+    if !psl_is(psl_run(open), "stream", "interrupted", "OutcomeUnknown", "unresolved") {
+        return Error(7u64)
+    }
+    let mut erred = psl_trace("ENC_A")
+    psl_ev(mut erred, "error", ",\"code\":\"server_error\",\"message\":\"boom\",\"param\":null")
+    if !psl_is(psl_run(erred.text), "", "*", "", "unresolved") {
+        return Error(8u64)
+    }
+    let mut refused = psl_new()
+    psl_created(mut refused, "resp_law1")
+    let said = "{\"type\":\"refusal\",\"refusal\":\"I can't help with that.\"}"
+    psl_added(mut refused, 0u64, psl_message("msg_r", "", "in_progress", ""))
+    psl_done(mut refused, 0u64, psl_message("msg_r", "", "completed", said))
+    if !psl_is(
+        psl_run(psl_completed(take refused, "", psl_usage())),
+        "refusal",
+        "refusal",
+        "Refusal",
+        "report 120/45",
+    ) {
+        return Error(9u64)
+    }
+    Ok(())
+}
+
+// A completed stream of one call item, with the call's arguments, for the
+// contradiction cases.
+fn psl_one_call(args: String) -> String {
+    let mut b = psl_new()
+    psl_created(mut b, "resp_law1")
+    psl_added(mut b, 0u64, psl_call("fc_a", "call_a", "get_weather", "", "in_progress"))
+    psl_done(mut b, 0u64, psl_call("fc_a", "call_a", "get_weather", args, "completed"))
+    psl_completed(take b, "", psl_usage())
+}
+
+// Law PS3: items that disagree, repeat, stay unfinished or are not supported
+// never become an answer. Answers the index of the first case that did not fail
+// with its expected code.
+@test
+fn test_plan_stream_items_must_agree() -> Result[(), u64] {
+    let mut cases: List[(String, String, String)] = list.new()
+    // 0: a call that started and never finished
+    let mut b = psl_new()
+    psl_created(mut b, "resp_law1")
+    psl_added(mut b, 0u64, psl_call("fc_a", "call_a", "get_weather", "", "in_progress"))
+    psl_args_delta(mut b, 0u64, "fc_a", "{}")
+    list.push(
+        mut cases,
+        (psl_completed(take b, "", psl_usage()), "unfinished_item", "report 120/45"),
+    )
+    // 1: two calls with one call id
+    let mut b = psl_new()
+    psl_added(mut b, 0u64, psl_call("fc_a", "call_a", "get_weather", "", "in_progress"))
+    psl_done(mut b, 0u64, psl_call("fc_a", "call_a", "get_weather", "{}", "completed"))
+    psl_added(mut b, 1u64, psl_call("fc_b", "call_a", "get_time", "", "in_progress"))
+    psl_done(mut b, 1u64, psl_call("fc_b", "call_a", "get_time", "{}", "completed"))
+    list.push(mut cases, (psl_completed(take b, "", psl_usage()), "duplicate_call", "unresolved"))
+    // 2: one item finished twice
+    let mut b = psl_new()
+    psl_added(mut b, 0u64, psl_call("fc_a", "call_a", "get_weather", "", "in_progress"))
+    psl_done(mut b, 0u64, psl_call("fc_a", "call_a", "get_weather", "{}", "completed"))
+    psl_done(mut b, 0u64, psl_call("fc_a", "call_a", "get_weather", "{}", "completed"))
+    list.push(mut cases, (psl_completed(take b, "", psl_usage()), "contradiction", "unresolved"))
+    // 3: argument deltas that disagree with the finished call
+    let mut b = psl_new()
+    psl_added(mut b, 0u64, psl_call("fc_a", "call_a", "get_weather", "", "in_progress"))
+    psl_args_delta(mut b, 0u64, "fc_a", "{\"city\":\"Rome\"}")
+    psl_done(
+        mut b,
+        0u64,
+        psl_call("fc_a", "call_a", "get_weather", "{\"city\":\"Paris\"}", "completed"),
+    )
+    list.push(mut cases, (psl_completed(take b, "", psl_usage()), "contradiction", "unresolved"))
+    // 4: a terminal that repeats an item with other text
+    let mut b = psl_new()
+    psl_added(mut b, 0u64, psl_message("msg_f", "", "in_progress", ""))
+    psl_done(mut b, 0u64, psl_message("msg_f", "", "completed", psl_text_part("Sunny.")))
+    list.push(
+        mut cases,
+        (
+            psl_completed(
+                take b,
+                psl_message("msg_f", "", "completed", psl_text_part("Rainy.")),
+                psl_usage(),
+            ),
+            "contradiction",
+            "report 120/45",
+        ),
+    )
+    // 5: a terminal that repeats fewer items than were finalized
+    let repeated = psl_message("msg_c", "commentary", "completed", psl_text_part("Let me check."))
+    list.push(
+        mut cases,
+        (
+            psl_completed(psl_trace("ENC_A"), repeated, psl_usage()),
+            "contradiction",
+            "report 120/45",
+        ),
+    )
+    // 6: encrypted reasoning that differs between the item event and the terminal
+    list.push(
+        mut cases,
+        (
+            psl_completed(psl_trace("ENC_B"), psl_trace_output(), psl_usage()),
+            "contradiction",
+            "report 120/45",
+        ),
+    )
+    // 7: cached input above input
+    list.push(
+        mut cases,
+        (
+            psl_completed(
+                psl_trace("ENC_A"),
+                "",
+                ",\"usage\":{\"input_tokens\":10,\"input_tokens_details\":{\"cached_tokens\":20},\"output_tokens\":5,\"total_tokens\":15}",
+            ),
+            "bad_usage",
+            "unresolved",
+        ),
+    )
+    // 8: a hosted tool item Lash never offers
+    let mut b = psl_new()
+    psl_added(
+        mut b,
+        0u64,
+        "{\"type\":\"web_search_call\",\"id\":\"ws_1\",\"status\":\"in_progress\"}",
+    )
+    list.push(mut cases, (psl_completed(take b, "", psl_usage()), "unsupported_item", "unresolved"))
+    // 9: arguments that are not one JSON object
+    list.push(mut cases, (psl_one_call("[1]"), "bad_arguments", "report 120/45"))
+    // 10: arguments that repeat a member
+    list.push(mut cases, (psl_one_call("{\"a\":1,\"a\":2}"), "bad_arguments", "report 120/45"))
+    // 11: an SSE event name that is not the data's type
+    let mut named = string.from("event: response.completed\n")
+    string.push(mut named, psl_one_call("{}"))
+    list.push(mut cases, (take named, "malformed", "unresolved"))
+    // 12: a sequence number that goes back
+    let mut b = psl_new()
+    psl_created(mut b, "resp_law1")
+    b.seq = 0u64
+    psl_added(mut b, 0u64, psl_message("msg_f", "", "in_progress", ""))
+    list.push(mut cases, (psl_completed(take b, "", psl_usage()), "protocol", "unresolved"))
+    // 13: an output index that skips one
+    let mut b = psl_new()
+    psl_added(mut b, 1u64, psl_message("msg_f", "", "in_progress", ""))
+    list.push(mut cases, (psl_completed(take b, "", psl_usage()), "protocol", "unresolved"))
+    // 14: a phase the reducer cannot replay
+    let mut b = psl_new()
+    psl_added(mut b, 0u64, psl_message("msg_f", "draft", "in_progress", ""))
+    list.push(
+        mut cases,
+        (psl_completed(take b, "", psl_usage()), "unsupported_phase", "unresolved"),
+    )
+    // 15: a delta for an item already finished
+    let mut b = psl_new()
+    psl_added(mut b, 0u64, psl_message("msg_f", "", "in_progress", ""))
+    psl_done(mut b, 0u64, psl_message("msg_f", "", "completed", psl_text_part("Sunny.")))
+    psl_text_delta(mut b, 0u64, "msg_f", "!")
+    list.push(mut cases, (psl_completed(take b, "", psl_usage()), "protocol", "unresolved"))
+    // 16: a response id that changes at the terminal
+    let mut b = psl_new()
+    psl_created(mut b, "resp_other")
+    list.push(mut cases, (psl_completed(take b, "", psl_usage()), "contradiction", "report 120/45"))
+    // 17: two items with one item id
+    let mut b = psl_new()
+    psl_added(mut b, 0u64, psl_message("msg_f", "", "in_progress", ""))
+    psl_added(mut b, 1u64, psl_call("msg_f", "call_a", "get_weather", "", "in_progress"))
+    list.push(mut cases, (psl_completed(take b, "", psl_usage()), "duplicate_item", "unresolved"))
+    // 18: a tool name that cannot be replayed as a client function
+    let invalid = psl_call("fc_a", "call_a", "invalid.name", "{}", "completed")
+    list.push(
+        mut cases,
+        (psl_completed(psl_new(), invalid, psl_usage()), "protocol", "report 120/45"),
+    )
+    for i in 0u64 .. list.len(cases) {
+        let (body, code, charge) = cases[i]
+        if !psl_is(psl_run(body), "", code, "", charge) {
+            return Error(i)
+        }
+    }
+    Ok(())
+}
+
+// Law PS4: a stream that sent no item events takes its whole output from the
+// terminal, and a completed answer without usage says so instead of
+// reporting zero.
+@test
+fn test_plan_stream_terminal_output_and_unknown_usage() -> Result[(), u64] {
+    let mut b = psl_new()
+    psl_created(mut b, "resp_law1")
+    let mut output = psl_message("msg_f", "final_answer", "completed", psl_text_part("Sunny."))
+    string.push(mut output, ",")
+    string.push(mut output, psl_call("fc_a", "call_a", "get_weather", "{}", "completed"))
+    let body = psl_completed(take b, output, "")
+    if !psl_answers(
+        psl_run(body),
+        "Sunny.|tool_calls|call_a get_weather {};|Say(msg_f,final_answer,6);Invoke(fc_a);|unknown",
+    ) {
+        return Error(1u64)
+    }
+    let only_id = psl_completed(psl_new(), psl_reasoning("rs_1", ""), "")
+    if !psl_answers(psl_run(only_id), "|stop|||unknown") {
+        return Error(3u64)
+    }
+    let empty = psl_completed(psl_new(), "", ",\"usage\":null")
+    if !psl_answers(psl_run(empty), "|stop|||unknown") {
+        return Error(2u64)
+    }
+    Ok(())
+}
+
+fn psl_limits() -> PsLimits {
+    PsLimits(
+        stream_bytes: 1048576u64,
+        event_bytes: 65536u64,
+        text_bytes: 10u64,
+        items: 3u64,
+        calls: 1u64,
+        args_bytes: 8u64,
+        reasoning_bytes: 6u64,
+        receipt_bytes: 65536u64,
+    )
+}
+
+fn psl_text_body(text: String) -> String {
+    let mut b = psl_new()
+    psl_added(mut b, 0u64, psl_message("msg_f", "", "in_progress", ""))
+    psl_text_delta(mut b, 0u64, "msg_f", text)
+    psl_done(mut b, 0u64, psl_message("msg_f", "", "completed", psl_text_part(text)))
+    psl_completed(take b, "", psl_usage())
+}
+
+fn psl_items_body(n: u64) -> String {
+    let mut b = psl_new()
+    for i in 0u64 .. n {
+        let item = psl_reasoning("rs_\(i)", "")
+        psl_added(mut b, i, item)
+        psl_done(mut b, i, item)
+    }
+    psl_completed(take b, "", psl_usage())
+}
+
+fn psl_reasoning_body(sealed: String) -> String {
+    let mut b = psl_new()
+    psl_added(mut b, 0u64, psl_reasoning("rs_1", ""))
+    psl_done(mut b, 0u64, psl_reasoning("rs_1", sealed))
+    psl_completed(take b, "", psl_usage())
+}
+
+fn psl_two_calls() -> String {
+    let mut b = psl_new()
+    psl_added(mut b, 0u64, psl_call("fc_a", "call_a", "get_weather", "", "in_progress"))
+    psl_done(mut b, 0u64, psl_call("fc_a", "call_a", "get_weather", "{}", "completed"))
+    psl_added(mut b, 1u64, psl_call("fc_b", "call_b", "get_time", "", "in_progress"))
+    psl_done(mut b, 1u64, psl_call("fc_b", "call_b", "get_time", "{}", "completed"))
+    psl_completed(take b, "", psl_usage())
+}
+
+fn psl_longest_line(body: String) -> u64 {
+    let mut longest = 0u64
+    let mut start = 0u64
+    let raw = string.as_bytes(body)
+    for i in 0u64 .. list.len(raw) {
+        if raw[i] == b'\n' {
+            longest = order.max(longest, i - start)
+            start = i + 1u64
+        }
+    }
+    longest
+}
+
+fn psl_limit_hit(r: Result[lash.Answer, lash.ModelFault], code: String) -> bool {
+    psl_is(r, "limit", code, "ChangeRequest", "unresolved")
+        || psl_is(r, "limit", code, "ChangeRequest", "report 120/45")
+}
+
+// Law PS5: every bound admits its largest value and refuses the next byte or
+// item, as a typed limit fault whose spend is not dropped.
+@test
+fn test_plan_stream_bounds_admit_max_and_refuse_next() -> Result[(), u64] {
+    if !psl_ok(psl_run_with(psl_limits(), psl_text_body("0123456789"))) {
+        return Error(1u64)
+    }
+    if !psl_limit_hit(psl_run_with(psl_limits(), psl_text_body("0123456789a")), "text_bytes") {
+        return Error(2u64)
+    }
+    // {"a":12} is eight bytes.
+    if !psl_ok(psl_run_with(psl_limits(), psl_one_call("{\"a\":12}"))) {
+        return Error(3u64)
+    }
+    if !psl_limit_hit(psl_run_with(psl_limits(), psl_one_call("{\"a\":123}")), "args_bytes") {
+        return Error(4u64)
+    }
+    if !psl_limit_hit(psl_run_with(psl_limits(), psl_two_calls()), "calls") {
+        return Error(5u64)
+    }
+    if !psl_ok(psl_run_with(psl_limits(), psl_items_body(3u64))) {
+        return Error(6u64)
+    }
+    if !psl_limit_hit(psl_run_with(psl_limits(), psl_items_body(4u64)), "items") {
+        return Error(7u64)
+    }
+    if !psl_ok(psl_run_with(psl_limits(), psl_reasoning_body("ABCDEF"))) {
+        return Error(8u64)
+    }
+    if !psl_limit_hit(
+        psl_run_with(psl_limits(), psl_reasoning_body("ABCDEFG")),
+        "reasoning_bytes",
+    ) {
+        return Error(9u64)
+    }
+    // The whole response, and its longest line, exactly at their bounds.
+    let body = psl_text_body("0123456789")
+    let mut exact = psl_limits()
+    exact.stream_bytes = string.byte_len(body)
+    exact.event_bytes = psl_longest_line(body)
+    if !psl_ok(psl_run_with(take exact, body)) {
+        return Error(10u64)
+    }
+    let mut short = psl_limits()
+    short.stream_bytes = string.byte_len(body) - 1u64
+    if !psl_limit_hit(psl_run_with(take short, body), "stream_bytes") {
+        return Error(11u64)
+    }
+    let mut narrow = psl_limits()
+    narrow.event_bytes = psl_longest_line(body) - 1u64
+    if !psl_limit_hit(psl_run_with(take narrow, body), "event_bytes") {
+        return Error(12u64)
+    }
+    let mut small = psl_limits()
+    small.receipt_bytes = 1u64
+    if !psl_limit_hit(psl_run_with(take small, psl_text_body("0123456789")), "receipt_bytes") {
+        return Error(13u64)
+    }
+    Ok(())
+}
+
+// A terminal may repeat an entire legal message with every byte escaped.
+// Put usage last, as it is independent of the order of object members.
+@test
+fn test_plan_large_terminal_repeats_once() -> Result[(), u64] {
+    let n = 262144u64
+    let mut decoded = string.with_capacity(n)
+    let mut escaped = string.with_capacity(n * 6u64)
+    for _ in 0u64 .. n {
+        string.push(mut decoded, "a")
+        string.push(mut escaped, "\\u0061")
+    }
+    let mut b = psl_new()
+    psl_added(mut b, 0u64, psl_message("msg_big", "final_answer", "in_progress", ""))
+    psl_done(
+        mut b,
+        0u64,
+        psl_message("msg_big", "final_answer", "completed", psl_text_part(decoded)),
+    )
+    let part = "{\"type\":\"output_text\",\"text\":\"\(escaped)\"}"
+    let terminal = psl_message("msg_big", "final_answer", "completed", part)
+    let Ok(a) = psl_run(psl_completed(take b, terminal, psl_usage())) else {
+        return Error(1u64)
+    }
+    if a.text != decoded
+        || list.len(a.layout) != 1u64
+        || a.usage.input != 120u64
+        || !a.usage.known {
+        return Error(2u64)
+    }
+    Ok(())
+}
+
+@test
+fn test_plan_preview_is_a_public_prefix() -> Result[(), u64] {
+    for phase in ["commentary", "", "final_answer"] {
+        let mut st = plan_stream(PSL_REQUEST)
+        for i in 0u64 .. 2u64 {
+            let id = "msg_\(i)"
+            let p = if i == 0u64 {
+                string.from(phase)
+            } else {
+                string.from("final_answer")
+            }
+            let item = psl_message(id, p, "in_progress", "")
+            let added = "{\"type\":\"response.output_item.added\",\"output_index\":\(i),\"item\":\(item)}"
+            ps_event(mut st, b"message", string.as_bytes(added)) ?=> |_| 1u64
+            let delta = "{\"type\":\"response.output_text.delta\",\"item_id\":\"\(id)\",\"output_index\":\(i),\"content_index\":0,\"delta\":\"text\(i)\"}"
+            ps_event(mut st, b"message", string.as_bytes(delta)) ?=> |_| 2u64
+        }
+        let want = match phase {
+            "commentary" => "text1",
+            "final_answer" => "text0",
+            _ => "",
+        }
+        if st.fresh != want {
+            return Error(3u64)
+        }
+    }
+    Ok(())
+}

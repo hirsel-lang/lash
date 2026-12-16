@@ -270,10 +270,36 @@ fn reconcile_tool[G: send, App: inert + send](
     }
 }
 
+fn first_once(e: Effect, attempt: u64, kind: u8) -> bool {
+    match (view e.phase, view e.repeat) {
+        (Sealed, Once) => attempt == 1u64 && e.dispatches == 0u64 && kind != WARM,
+        _ => false,
+    }
+}
+
 // The body of the app's granted effect entry: begin, read the sealed cutoff
 // through the fenced snapshot, make the one outside call, settle.
 // A target streams the model's draft and each tool's progress to the preview hub.
 pub fn effect[G: send, App: inert + send, F](
+    ctx: runner.TriggerContext,
+    h: Handles,
+    port: G,
+    take key: EffectKey,
+    a: Agent[G, App],
+    settle_entry: StaticFn[F],
+    target: Option[preview.Target],
+) -> Result[Worked, Capacity] waits {
+    if key.kind == TOOL {
+        if let Direct(Subscriber(_, _, project)) = view a.backend.delivery {
+            let restrict = code.callable(project)
+            let tools = restrict(port)
+            return perform(ctx, h, tools, key, a, settle_entry, target)
+        }
+    }
+    perform(ctx, h, port, key, a, settle_entry, target)
+}
+
+fn perform[G: send, App: inert + send, F](
     ctx: runner.TriggerContext,
     h: Handles,
     port: G,
@@ -323,14 +349,7 @@ pub fn effect[G: send, App: inert + send, F](
     if !is_active {
         return Ok(Skipped)
     }
-    let is_once = match initial_e.repeat {
-        Once => true,
-        _ => false,
-    }
-    let fast_first = match initial_e.phase {
-        Sealed => is_once && attempt_n == 1u64 && initial_e.dispatches == 0u64 && key.kind != WARM,
-        _ => false,
-    }
+    let fast_first = first_once(initial_e, attempt_n, key.kind)
     let (recover, dispatches, take read_handle, snap, take e) = if fast_first {
         // Runner's `triggers.start` durably committed attempt=1 and `trigger_snapshot`
         // enforced both the release gate and the attempt fence; skip `harness.begin`.
@@ -363,71 +382,96 @@ pub fn effect[G: send, App: inert + send, F](
         }
         take recovered
     } else if charged_model(key.kind) || key.kind == WARM {
-        let race = match e.repeat {
-            Repeatable(max) if key.kind == MODEL && e.stream && dispatches < max => a.hedged_model,
-            _ => None,
+        let mut sink = model_sink(read_handle, target, snap, h, ctx, key)
+        let deadline = e.deadline
+        let tid = runner.triggers.run_id(attempt)
+        let Ok(Some(stored)) = store.get(read_handle, snap, h.session, 0u64) else {
+            return Ok(Lost)
         }
-        let custom = if key.kind == SUMMARY {
-            a.summarizer
-        } else {
-            None
-        }
-        // The standard path, when the agent has one and names a model for this
-        // port: no hedge race and no custom summarizer applies.
-        let mut direct: Option[provider.Model] = None
-        if let (None, None, Some(s)) = (race, custom, view a.standard) {
-            let pick = code.callable(s.model)
-            direct = pick(port)
-        }
-        // The reader and the effect are released before the outside call waits.
-        let answered = if let Some(take m) = take direct {
-            let Ok(take prepared) = standard_body(read_handle, snap, h, key, e, take m) else {
-                return Ok(Lost)
-            }
-            let mut sink = model_sink(read_handle, target, snap, h, ctx, key)
-            let _ = take read_handle
-            let _ = take e
-            let Some(s) = view a.standard else {
-                return Ok(Lost)
-            }
-            match take prepared {
-                Ok(take ready) => {
-                    let go = code.callable(s.send)
-                    go(port, take ready, mut sink)
-                },
-                Error(take why) => Error(Rejected(take why)),
-            }
-        } else {
-            let Ok(take asked) = request(read_handle, snap, h, key, e) else {
-                return Ok(Lost)
-            }
-            let mut sink = model_sink(read_handle, target, snap, h, ctx, key)
-            let _ = take read_handle
-            let _ = take e
-            match race {
-                Some(f) => {
-                    let call = code.callable(f)
-                    call(
-                        port,
-                        take asked,
-                        mut sink,
-                        Hedge(
-                            context: runner.share_trigger_context(ctx),
-                            key: key,
-                            dispatches: dispatches,
+        let answered: Result[
+            Answer,
+            ModelFault,
+        ] = match (view a.backend.delivery, view stored.binding) {
+            (Direct(Subscriber(choice, authorize, _)), Some(binding)) => {
+                let Ok(Some(run)) = read_run(read_handle, snap, h, key.run) else {
+                    return Ok(Lost)
+                }
+                if !dispatch_allowed(binding, choice, run.caller, tid, attempt_n, e, key) {
+                    Error(access_fault(Disconnected))
+                } else {
+                    let Ok(
+                        (take prepared, take prefix),
+                    ) = plan_body(read_handle, snap, h, key, e, binding) else {
+                        return Ok(Lost)
+                    }
+                    let _ = take read_handle
+                    let _ = take e
+                    match take prepared {
+                        Error(take fault) => Error(take fault),
+                        Ok(
+                            take body,
+                        ) => generate(
+                            ctx,
+                            port,
+                            authorize,
+                            binding,
+                            tid,
+                            key,
+                            deadline,
+                            take body,
+                            take prefix,
+                            mut sink,
                         ),
-                    )
-                },
-                None => {
-                    let call = code.callable(
-                        match custom {
-                            Some(f) => f,
-                            None => a.model
-                        },
-                    )
-                    call(port, take asked, mut sink)
-                },
-            }
+                    }
+                }
+            },
+            (Direct(Prepared(m, send_model)), None) if a.backend.route == e.cutoff.route => {
+                let Ok(take prepared) = standard_body(read_handle, snap, h, key, e, clone(m)) else {
+                    return Ok(Lost)
+                }
+                let _ = take read_handle
+                let _ = take e
+                match take prepared {
+                    Error(take why) => Error(Rejected(take why)),
+                    Ok(take ready) => {
+                        let go = code.callable(send_model)
+                        go(port, take ready, mut sink)
+                    },
+                }
+            },
+            (Direct(Structured(send_model)), None) if a.backend.route == e.cutoff.route => {
+                let race = match e.repeat {
+                    Repeatable(
+                        max,
+                    ) if key.kind == MODEL && e.stream && dispatches < max => a.backend.race,
+                    _ => None,
+                }
+                let Ok(take asked) = request(read_handle, snap, h, key, e) else {
+                    return Ok(Lost)
+                }
+                let _ = take read_handle
+                let _ = take e
+                match race {
+                    Some(f) => {
+                        let call = code.callable(f)
+                        call(
+                            port,
+                            take asked,
+                            mut sink,
+                            Hedge(
+                                context: runner.share_trigger_context(ctx),
+                                key: key,
+                                dispatches: dispatches,
+                            ),
+                        )
+                    },
+                    None => {
+                        let call = code.callable(send_model)
+                        call(port, take asked, mut sink)
+                    },
+                }
+            },
+            _ => Error(access_fault(Disconnected)),
         }
         match take answered {
             Ok(take answer) => Model(take answer),
@@ -453,6 +497,16 @@ pub fn effect[G: send, App: inert + send, F](
         let _ = take progress
         take outcome
     }
+    let fallback: Option[Charge] = match (view a.backend.delivery, view receipt) {
+        (Direct(Subscriber(_, _, _)), Model(a1)) => Some(
+            if a1.usage.known {
+                Report(clone(a1.usage))
+            } else {
+                Unresolved
+            },
+        ),
+        _ => None,
+    }
     let done: Result[
         Option[Filed],
         Capacity,
@@ -461,6 +515,27 @@ pub fn effect[G: send, App: inert + send, F](
         Ok(Some(_)) => Ok(Sent),
         Ok(None) => Ok(Lost),
         Error(cap) => {
+            if let Some(charge) = view fallback {
+                let fault = provider.plan_fault(
+                    0u16,
+                    "settle",
+                    "receipt_too_large",
+                    "",
+                    "",
+                    ChangeRequest,
+                    charge,
+                )
+                let small: Option[
+                    Filed,
+                ] = call_attempt(
+                    ctx,
+                    settle_entry,
+                    Settle(key: key, report: Got(ModelFailed(take fault))),
+                )
+                if option.is_some(small) {
+                    return Ok(Sent)
+                }
+            }
             // The outside call already ran. Use its fence once more with
             // an empty receipt to close in doubt without replaying the call.
             if let Doubted = doubt(ctx, settle_entry, key) {
@@ -501,13 +576,15 @@ fn job_effect[G: send, App: inert + send, F](
     snap: store.Snapshot,
     take e: Effect,
 ) -> Result[Worked, Capacity] waits {
-    let Some(bg) = view a.background else {
+    let Ticketed(bg) = view a.backend.delivery else {
         return Ok(doubt(ctx, settle_entry, key))
     }
     let Some(bind) = view e.job else {
         return Ok(Skipped)
     }
-    if bg.adapter != bind.adapter || bg.account != bind.account || a.route != e.cutoff.route {
+    if bg.adapter != bind.adapter
+        || bg.account != bind.account
+        || a.backend.route != e.cutoff.route {
         return Ok(doubt(ctx, settle_entry, key))
     }
     let mut asked: Option[Request] = None
@@ -532,7 +609,7 @@ fn job_effect[G: send, App: inert + send, F](
             key: key,
             adapter: clone(bg.adapter),
             account: clone(bg.account),
-            route: clone(a.route),
+            route: clone(a.backend.route),
             fingerprint: take fingerprint,
         ),
     )

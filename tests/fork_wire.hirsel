@@ -2,6 +2,7 @@ pub fn fork_wire(sessions: places.Places, clock: Clock) -> Result[(), Exit] wait
     let source = lash.SessionIdentity(tenant: b"a", session: b"root")
     let target = lash.SessionIdentity(tenant: b"a", session: b"arm")
     let seed = lash.ClassSessionSeed(
+        plan: None,
         model: "scripted",
         narrow: All,
         reader: store.Caller(issuer: 1u8, subject: b"reader"),

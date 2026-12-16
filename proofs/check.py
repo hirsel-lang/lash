@@ -1,4 +1,4 @@
-"""Extract the actual notes budget rule and check its Lean contract from scratch."""
+"""Extract the actual notes budget and charge rules and check their Lean contracts from scratch."""
 
 import json
 import os
@@ -11,6 +11,24 @@ import tempfile
 ROOT = Path(__file__).resolve().parents[1]
 
 
+def extract(hcfg, compiler, source, work, pkg_dir, rule, stem, function):
+    pkg = hcfg.package(ROOT / pkg_dir, compiler)
+    resolved_module = pkg["sources"][rule]
+    core = dict(name="core", version="1")
+    app = dict(name=pkg["name"], version=pkg["version"].split(".")[0])
+    inputs = work / f"{stem.lower()}-inputs.json"
+    inputs.write_text(json.dumps(dict(core=core, packages=[
+        dict(package=core, dependencies=[], sources=hcfg.library_sources(source / "core/core", True)),
+        dict(package=app, dependencies=[core], sources=[
+            dict(file=str(ROOT / pkg_dir / rule), modules=resolved_module.split("."), signatures=False)
+        ]),
+    ])))
+    name = f"{app['name']}@{app['version']}/{resolved_module}"
+    subprocess.run([compiler, "lean", "extract", name, "--inputs", inputs,
+                    "--store", work / f"{stem.lower()}-store",
+                    "-o", work / f"{stem}.lean", "--", function], check=True)
+
+
 def check(source, work):
     revision = (ROOT / "hirsel.rev").read_text().strip()
     if subprocess.check_output(["git", "-C", source, "rev-parse", "HEAD"], text=True).strip() != revision:
@@ -21,29 +39,17 @@ def check(source, work):
     from tools.lib import hcfg
 
     compiler = os.environ.get("HIRSEL", "hirsel")
-    notes = hcfg.package(ROOT / "notes", compiler)
-    rule = "read_budget.hirsel"
-    module = notes["sources"][rule]
-    core = dict(name="core", version="1")
-    app = dict(name=notes["name"], version=notes["version"].split(".")[0])
-    inputs = work / "inputs.json"
-    inputs.write_text(json.dumps(dict(core=core, packages=[
-        dict(package=core, dependencies=[], sources=hcfg.library_sources(source / "core/core", True)),
-        dict(package=app, dependencies=[core], sources=[
-            dict(file=str(ROOT / "notes" / rule), modules=module.split("."), signatures=False)
-        ]),
-    ])))
-    name = f"{app['name']}@{app['version']}/{module}"
-    subprocess.run([compiler, "lean", "extract", name, "--inputs", inputs, "--store", work / "store",
-                    "-o", work / "Budget.lean", "--", "next_read_count"], check=True)
+    extract(hcfg, compiler, source, work, "notes", "read_budget.hirsel", "Budget", "next_read_count")
+    extract(hcfg, compiler, source, work, "harness", "charge.hirsel", "Charge", "add_charge")
 
     for file in ("lean-toolchain", "Hirsel.lean", "Store.lean"):
         shutil.copyfile(source / "tools/lean" / file, work / file)
-    shutil.copyfile(ROOT / "proofs/BudgetProofs.lean", work / "BudgetProofs.lean")
+    for proof in ("BudgetProofs.lean", "ChargeProofs.lean"):
+        shutil.copyfile(ROOT / "proofs" / proof, work / proof)
     env = {k: v for k, v in os.environ.items()
            if not k.startswith(("LEAN_", "LAKE_")) and k != "ELAN_TOOLCHAIN"}
     env["LEAN_PATH"] = str(work)
-    for unit in ("Hirsel", "Store", "Budget", "BudgetProofs"):
+    for unit in ("Hirsel", "Store", "Budget", "BudgetProofs", "Charge", "ChargeProofs"):
         subprocess.run(["lean", "-DwarningAsError=true", "-o", unit + ".olean", unit + ".lean"],
                        cwd=work, env=env, check=True)
 

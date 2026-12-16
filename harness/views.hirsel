@@ -132,21 +132,20 @@ fn line(tx: store.Tx, h: Handles, at: u64, e: Entry) -> Result[Option[View], Ref
         match e {
             User(text) => Some(Line("user", view_text(text))),
             Inform(text) => Some(Line("info", view_text(text))),
-            Assistant(answer) => {
-                let mut calls: List[CallEvent] = list.new()
-                for call in answer.calls {
-                    let args = match call.args {
-                        Inline(raw) => match string.view_utf8(raw) {
-                            Some(t) => event_summary(t),
-                            None => "Non-text arguments",
-                        },
-                        Blob(_) => "Stored arguments",
-                    }
-                    list.push(mut calls, CallEvent(name: clone(call.name), args: take args))
+            Assistant(answer) => if is_ordered(answer) {
+                let Some((take shown, _)) = split_layout(answer) else {
+                    return Error(Malformed("assistant layout"))
                 }
+                Some(OrderedAssistantEvent(
+                    take shown,
+                    call_events(answer.calls),
+                    clone(answer.usage),
+                    clone(answer.stop),
+                ))
+            } else {
                 Some(SettledAssistantEvent(
                     clone(answer.text),
-                    take calls,
+                    call_events(answer.calls),
                     clone(answer.usage),
                     clone(answer.stop),
                 ))
@@ -176,6 +175,22 @@ fn line(tx: store.Tx, h: Handles, at: u64, e: Entry) -> Result[Option[View], Ref
             _ => None,
         },
     )
+}
+
+// The public form of each call: its name and a bounded argument summary.
+fn call_events(calls: List[Call]) -> List[CallEvent] {
+    let mut events: List[CallEvent] = list.with_capacity(list.len(calls))
+    for call in calls {
+        let args = match call.args {
+            Inline(raw) => match string.view_utf8(raw) {
+                Some(t) => event_summary(t),
+                None => "Non-text arguments",
+            },
+            Blob(_) => "Stored arguments",
+        }
+        list.push(mut events, CallEvent(name: clone(call.name), args: take args))
+    }
+    take events
 }
 
 fn shown_tool_name(tx: store.Tx, h: Handles, at: u64, id: String) -> Result[String, Refused] {
@@ -213,6 +228,8 @@ fn event_summary(text: String) -> String {
 // The native HTTP transcript preserves tool call names/arguments, tool
 // outcomes (name, bounded summary, error flag), and truncated stop reasons
 // while keeping plain assistant replies in the compact Line("assistant", text) form.
+// An ordered reply shows only its final answer. One with no final-answer text
+// and no calls keeps its ordered form, so commentary never reads as an answer.
 pub fn native_line(take v: View) -> View {
     match take v {
         AssistantEvent(take text, take calls, take usage) => if list.len(calls) == 0u64 {
@@ -229,6 +246,19 @@ pub fn native_line(take v: View) -> View {
             Line("assistant", take text)
         } else {
             SettledAssistantEvent(take text, take calls, take usage, take stop)
+        },
+        OrderedAssistantEvent(
+            take text,
+            take calls,
+            take usage,
+            take stop,
+        ) => if list.len(calls) == 0u64
+            && string.byte_len(text) > 0u64
+            && stop != "length"
+            && stop != "max_tokens" {
+            Line("assistant", take text)
+        } else {
+            OrderedAssistantEvent(take text, take calls, take usage, take stop)
         },
         ToolEvent(
             take id,

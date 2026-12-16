@@ -1,0 +1,857 @@
+// Laws for the ChatGPT plan transport and model catalog. They run inside
+// module provider so they can drive the transport with small bounds and
+// without a Runner attempt. No law reaches a network: the exchanges run on
+// std.sim.net, which resolves api.openai.com to a fake peer on port 443 and
+// answers its TLS handshake. The simulator confirms a SendSecret without
+// delivering it, so the fake never sees the request head that carries the
+// token; it sees the body bytes, counts connections, and the simulator counts
+// secret sends. Fixtures follow the plan contract (models-and-inference and
+// errors-and-recovery) with synthetic tokens, never this code.
+const LAW_TOKEN: String = "synthetic-plan-token-0001"
+
+const LAW_REQUEST_ID: String = "req_law_0001"
+
+fn law_bytes(s: String) -> Bytes {
+    string.into_bytes(clone(s))
+}
+
+fn law_token(policy: String) -> Secret {
+    result.unwrap(secret.seal(law_bytes(LAW_TOKEN), policy))
+}
+
+fn law_account() -> PlanAccount {
+    PlanAccount(owner: store.Caller(issuer: 1u8, subject: b"alice"), reference: law_bytes("work"))
+}
+
+// A body split across two chunks, so a transport that sent only one would be
+// seen by the fake.
+fn law_body() -> PlanBody {
+    let mut chunks: List[Bytes] = list.new()
+    list.push(mut chunks, law_bytes("{\"model\":\"gpt-law\",\"input\":[],"))
+    list.push(mut chunks, law_bytes("\"stream\":true,\"store\":false}"))
+    let mut size = 0u64
+    for c in chunks {
+        size += list.len(c)
+    }
+    PlanBody(chunks: take chunks, size: size, model: "gpt-law")
+}
+
+fn law_body_bytes() -> Bytes {
+    let body = law_body()
+    let mut out: Bytes = list.new()
+    for c in body.chunks {
+        list.append(mut out, c)
+    }
+    take out
+}
+
+// ---- simulated network ----
+type LawLink: send {
+    tasks: Tasks,
+    net: Net,
+    port: Served[NetOp],
+    clock: Clock,
+    plan: std.sim.world.Plan
+}
+
+fn law_clock(take input: std.sim.world.World) waits {
+    let mut world = take input
+    std.sim.world.run(mut world)
+}
+
+// Serves the simulated network and answers how many secret sends it confirmed.
+fn law_link(take input: LawLink) -> u64 waits {
+    let LawLink(tasks, net, port: take port, clock: clock, plan: take initial) = take input
+    let mut plan = take initial
+    let mut cfg = std.sim.net.defaults()
+    cfg.queue_bytes = 4096u64
+    cfg.fragment_bytes = 7u64
+    let mut link = std.sim.net.new(cfg)
+    std.sim.net.handshake_as(
+        mut link,
+        string.from(PLAN_HOST),
+        Ok(Handshake(protocol: Some(0), peer: (0, 0, 0, 0))),
+    )
+    let mut addrs: List[Ip] = list.new()
+    list.push(mut addrs, std.net.LOCALHOST_V4)
+    std.sim.net.resolve_as(mut link, string.from(PLAN_HOST), take addrs)
+    std.sim.net.serve(tasks, net, link, mut plan, clock, take port)
+}
+
+// What the fake does after reading the request body: answer with bytes and
+// close, close without answering, or hold the connection open until the
+// client gives up.
+type LawScript: send = Reply(Bytes) | Silent | Hold
+
+type LawPeer: send {
+    listener: Listener,
+    clock: Clock,
+    expect: u64,
+    script: LawScript,
+    heard: Sender[(Bytes, u64)]
+}
+
+fn law_until(clock: Clock) -> Until {
+    At(clock, host.mono_ns(clock) + 30000000000u64)
+}
+
+fn law_peer(take s: LawPeer) -> () waits {
+    let LawPeer(
+        listener: take l,
+        clock: clock,
+        expect: expect,
+        script: take script,
+        heard: heard,
+    ) = take s
+    let mut listener = take l
+    let mut got: Bytes = list.with_capacity(65536u64)
+    let mut connections = 0u64
+    if let Ok((socket, _)) = host.accept(mut listener, law_until(clock)) {
+        connections += 1u64
+        let (take input, take output) = net.split(take socket)
+        let mut r = take input
+        let mut w = take output
+        while list.len(got) < expect {
+            let Ok(k) = host.recv_bounded(mut r, mut got, 65536u64, law_until(clock)) else {
+                break
+            }
+            if k == 0u64 {
+                break
+            }
+        }
+        match take script {
+            Reply(take reply) => {
+                let end = list.len(reply)
+                let mut at = 0u64
+                while at < end {
+                    let Ok(
+                        k,
+                    ) = host.send_pair(
+                        mut w,
+                        list.slice(reply, at, end),
+                        b"",
+                        law_until(clock),
+                    ) else {
+                        break
+                    }
+                    if k == 0u64 {
+                        break
+                    }
+                    at += k
+                }
+            },
+            Silent => (),
+            Hold => {
+                let mut rest: Bytes = list.with_capacity(1024u64)
+                while let Ok(k) = host.recv_bounded(mut r, mut rest, 1024u64, law_until(clock)) {
+                    if k == 0u64 {
+                        break
+                    }
+                    list.clear(mut rest)
+                }
+            },
+        }
+    }
+    // A client that tried again behind the caller's back is counted here.
+    while let Ok(
+        (_, _),
+    ) = host.accept(mut listener, At(clock, host.mono_ns(clock) + 5000000000u64)) {
+        connections += 1u64
+    }
+    let _ = channel.send(heard, (take got, connections))
+}
+
+fn law_reply(status: String, fields: String, body: String) -> Bytes {
+    let mut out = string.from("HTTP/1.1 ")
+    string.push(mut out, status)
+    string.push(mut out, "\r\n")
+    string.push(mut out, fields)
+    string.push(mut out, "Connection: close\r\n\r\n")
+    string.push(mut out, body)
+    string.into_bytes(take out)
+}
+
+type LawCall: send = Post(Secret, PlanBody, u64, PlanLimits) | List(Secret, PlanLimits)
+
+type LawOutcome: send =
+    Posted(Result[lash.Answer, lash.ModelFault])
+    | Listed(Result[List[Choice], lash.ModelFault])
+
+type LawRun: send {
+    outcome: LawOutcome,
+    heard: Bytes,
+    connections: u64,
+    secret_sends: u64
+}
+
+// One call in a fresh simulated world. With `script` = None nobody listens.
+fn law_exchange(
+    tasks: Tasks,
+    seed: u64,
+    take call: LawCall,
+    take script: Option[LawScript],
+) -> LawRun waits {
+    let (initial, clock) = std.sim.world.new(seed, 0u64, 0u64)
+    let mut world = take initial
+    let plan = std.sim.world.detach(mut world)
+    let timer = task.spawn(tasks, bytes 65536u64, take world, law_clock)
+    let (n, port) = provide.net(bytes 4096u64)
+    let link = task.spawn(
+        tasks,
+        bytes 4194304u64,
+        LawLink(tasks, net: n, port: take port, clock: clock, plan: take plan),
+        law_link,
+    )
+    let (listener, _) = result.unwrap(host.listen(n, std.net.localhost(PLAN_PORT), 1u16))
+    let expect = match call {
+        Post(_, body, _, _) => body.size,
+        List(_, _) => 0u64,
+    }
+    let mut heard: Bytes = list.new()
+    let mut connections = 0u64
+    let outcome = match take script {
+        None => {
+            let _ = take listener
+            law_call(n, clock, take call)
+        },
+        Some(take plan_script) => {
+            let (tell, hears): (Sender[(Bytes, u64)], Receiver[(Bytes, u64)]) = channel.new(1u64)
+            let server = task.spawn(
+                tasks,
+                bytes 1048576u64,
+                LawPeer(
+                    listener: take listener,
+                    clock: clock,
+                    expect: expect,
+                    script: take plan_script,
+                    heard: take tell,
+                ),
+                law_peer,
+            )
+            let answered = law_call(n, clock, take call)
+            if let Ok((take b, count)) = channel.receive(hears) {
+                heard = take b
+                connections = count
+            }
+            let _ = task.join(take server)
+            take answered
+        },
+    }
+    drop(take n)
+    let secret_sends = match task.join(take link) {
+        Ok(count) => count,
+        Error(_) => 0u64,
+    }
+    let _ = task.join(take timer)
+    LawRun(
+        outcome: take outcome,
+        heard: take heard,
+        connections: connections,
+        secret_sends: secret_sends,
+    )
+}
+
+fn law_call(n: Net, clock: Clock, take call: LawCall) -> LawOutcome waits {
+    let mut sink: Option[preview.Source] = None
+    match take call {
+        Post(
+            take token,
+            take body,
+            deadline_ms,
+            limits,
+        ) => Posted(plan_exchange(n, clock, take token, take body, deadline_ms, limits, mut sink)),
+        List(
+            take token,
+            limits,
+        ) => Listed(catalog(n, clock, take token, law_account(), 5000u64, limits)),
+    }
+}
+
+fn post(take token: Secret) -> LawCall {
+    Post(take token, law_body(), 5000u64, plan_limits())
+}
+
+fn small(stream_bytes: u64, catalog_bytes: u64) -> PlanLimits {
+    PlanLimits(stream_bytes: stream_bytes, error_bytes: 4096u64, catalog_bytes: catalog_bytes)
+}
+
+// The plan fault a run ended with: its status, code, request id and charge.
+fn law_fault(o: LawOutcome) -> Option[(u16, String, String, lash.Charge)] {
+    let fault = match o {
+        Posted(Error(f)) => f,
+        Listed(Error(f)) => f,
+        _ => return None
+    }
+    match fault {
+        Plan(p, charge) => Some((p.status, clone(p.code), clone(p.request_id), clone(charge))),
+        _ => None
+    }
+}
+
+fn charged(o: LawOutcome, status: u16, code: String, charge: lash.Charge) -> bool {
+    match law_fault(o) {
+        Some((s, c, _, k)) => s == status && c == code && same_charge(k, charge),
+        None => false
+    }
+}
+
+fn same_charge(a: lash.Charge, b: lash.Charge) -> bool {
+    match (a, b) {
+        (NoCharge, NoCharge) => true,
+        (Unresolved, Unresolved) => true,
+        _ => false
+    }
+}
+
+fn law_seed(seed_grant: Env) -> u64 {
+    match std.sim.world.test_seed(seed_grant) {
+        Some(n) => n,
+        None => 0u64
+    }
+}
+
+// Law PT1: a plan exchange sends at most one request, only to the fixed
+// origin, carrying the whole body. Anything refused before a request byte
+// can leave costs nothing and opens no connection; once the body may have
+// been sent, a failure with no definite answer leaves the spend unresolved
+// and nothing is sent again. A 4xx head is a definite refusal that carries
+// the server's request id. Answers the failing check.
+@test
+fn test_plan_post_is_one_request_to_the_fixed_origin(
+    tasks: Tasks,
+    seed_grant: Env,
+) -> Result[(), u64] waits {
+    let seed = law_seed(seed_grant)
+    let refused = law_exchange(
+        tasks,
+        seed,
+        post(law_token(PLAN_POLICY)),
+        Some(Reply(law_reply(
+            "401 Unauthorized",
+            "Content-Type: application/json\r\nx-request-id: req_law_0001\r\n",
+            "{\"error\":{\"code\":\"subscription_sharing_invalid_user\",\"message\":\"no\"}}",
+        ))),
+    )
+    match law_fault(refused.outcome) {
+        Some((401u16, _, rid, NoCharge)) if rid == LAW_REQUEST_ID => (),
+        _ => return Error(1u64)
+    }
+    if refused.heard != law_body_bytes() || refused.connections != 1u64 {
+        return Error(2u64)
+    }
+    if refused.secret_sends != 1u64 {
+        return Error(3u64)
+    }
+    // A wider scope is narrowed to the fixed host and still sends once.
+    let wide = law_exchange(
+        tasks,
+        seed,
+        post(law_token("tls_send(*.openai.com)")),
+        Some(Reply(law_reply("403 Forbidden", "", "{\"detail\":\"denied\"}"))),
+    )
+    if !charged(wide.outcome, 403u16, "", NoCharge) || wide.secret_sends != 1u64 {
+        return Error(4u64)
+    }
+    // A token scoped elsewhere never opens a connection.
+    let elsewhere = law_exchange(
+        tasks,
+        seed,
+        post(law_token("tls_send(api.example.com)")),
+        Some(Reply(law_reply("200 OK", "", ""))),
+    )
+    if !charged(elsewhere.outcome, 0u16, "token_scope", NoCharge)
+        || elsewhere.connections != 0u64
+        || elsewhere.secret_sends != 0u64 {
+        return Error(5u64)
+    }
+    // A body whose chunks disagree with its size is refused before connecting.
+    let mut short = law_body()
+    short.size += 1u64
+    let uneven = law_exchange(
+        tasks,
+        seed,
+        Post(law_token(PLAN_POLICY), take short, 5000u64, plan_limits()),
+        Some(Reply(law_reply("200 OK", "", ""))),
+    )
+    if !charged(uneven.outcome, 0u16, "body_size", NoCharge) || uneven.connections != 0u64 {
+        return Error(6u64)
+    }
+    let nobody = law_exchange(tasks, seed, post(law_token(PLAN_POLICY)), None)
+    if !charged(nobody.outcome, 0u16, "connect", NoCharge) || nobody.secret_sends != 0u64 {
+        return Error(7u64)
+    }
+    let silent = law_exchange(tasks, seed, post(law_token(PLAN_POLICY)), Some(Silent))
+    match law_fault(silent.outcome) {
+        Some((_, _, _, Unresolved)) => (),
+        _ => return Error(8u64)
+    }
+    if silent.connections != 1u64 || silent.heard != law_body_bytes() {
+        return Error(9u64)
+    }
+    let held = law_exchange(
+        tasks,
+        seed,
+        Post(law_token(PLAN_POLICY), law_body(), 2000u64, plan_limits()),
+        Some(Hold),
+    )
+    if !charged(held.outcome, 0u16, "deadline", Unresolved) || held.connections != 1u64 {
+        return Error(10u64)
+    }
+    let unavailable = law_exchange(
+        tasks,
+        seed,
+        post(law_token(PLAN_POLICY)),
+        Some(Reply(law_reply(
+            "503 Service Unavailable",
+            "Content-Type: text/html\r\n",
+            "<html>busy</html>",
+        ))),
+    )
+    match law_fault(unavailable.outcome) {
+        Some((503u16, _, _, Unresolved)) => (),
+        _ => return Error(11u64)
+    }
+    if unavailable.connections != 1u64 {
+        return Error(12u64)
+    }
+    // A redirect is never followed.
+    let moved = law_exchange(
+        tasks,
+        seed,
+        post(law_token(PLAN_POLICY)),
+        Some(Reply(law_reply(
+            "307 Temporary Redirect",
+            "Location: https://api.example.com/v1/responses\r\n",
+            "",
+        ))),
+    )
+    match law_fault(moved.outcome) {
+        Some((307u16, _, _, Unresolved)) => (),
+        _ => return Error(13u64)
+    }
+    if moved.connections != 1u64 || moved.secret_sends != 1u64 {
+        return Error(14u64)
+    }
+    Ok(())
+}
+
+// Law PT2: a 200 head must name text/event-stream, in any case and with any
+// parameters, or name no type at all; any other type is refused as possibly
+// billed. The decoded body is bounded: the bound itself is read, one byte
+// past it is refused as too large. Answers the failing check.
+@test
+fn test_plan_stream_media_type_and_body_bound(
+    tasks: Tasks,
+    seed_grant: Env,
+) -> Result[(), u64] waits {
+    let seed = law_seed(seed_grant)
+    let json = law_exchange(
+        tasks,
+        seed,
+        post(law_token(PLAN_POLICY)),
+        Some(Reply(law_reply("200 OK", "Content-Type: application/json\r\n", "{}"))),
+    )
+    if !charged(json.outcome, 200u16, "unexpected_media_type", Unresolved) {
+        return Error(1u64)
+    }
+    for (
+        index,
+        fields,
+    ) in [(2u64, "Content-Type: Text/Event-Stream; charset=utf-8\r\n"), (3u64, "")] {
+        let run = law_exchange(
+            tasks,
+            seed,
+            post(law_token(PLAN_POLICY)),
+            Some(Reply(law_reply("200 OK", fields, ": open\n\n"))),
+        )
+        match law_fault(run.outcome) {
+            Some((_, code, _, _)) if code == "unexpected_media_type" => return Error(index),
+            _ => (),
+        }
+    }
+    // SSE comment lines, which every event-stream reader skips.
+    let mut pad = string.new()
+    for _ in 0u64 .. 32u64 {
+        string.push(mut pad, ": padding padding padding pad\n")
+    }
+    let bound = string.byte_len(pad)
+    let at_bound = law_exchange(
+        tasks,
+        seed,
+        Post(law_token(PLAN_POLICY), law_body(), 5000u64, small(bound, 4096u64)),
+        Some(Reply(law_reply("200 OK", "Content-Type: text/event-stream\r\n", pad))),
+    )
+    match law_fault(at_bound.outcome) {
+        Some((_, code, _, _)) if code == "too_large" => return Error(4u64),
+        _ => (),
+    }
+    let past = law_exchange(
+        tasks,
+        seed,
+        Post(law_token(PLAN_POLICY), law_body(), 5000u64, small(bound - 1u64, 4096u64)),
+        Some(Reply(law_reply("200 OK", "Content-Type: text/event-stream\r\n", pad))),
+    )
+    match law_fault(past.outcome) {
+        Some((_, code, _, Unresolved)) if code == "too_large" => (),
+        _ => return Error(5u64)
+    }
+    Ok(())
+}
+
+// Law PT3: the catalog lists the account's visible models in server order,
+// with no claim of tool support, over one GET that carries no body. A
+// refusal keeps its status and request id, and the catalog never charges.
+// Answers the failing check.
+@test
+fn test_catalog_lists_visible_models_in_server_order(
+    tasks: Tasks,
+    seed_grant: Env,
+) -> Result[(), u64] waits {
+    let seed = law_seed(seed_grant)
+    let listing =
+        "{\"models\":[{\"slug\":\"gpt-b\",\"display_name\":\"Model B\",\"visibility\":\"list\"},{\"slug\":\"gpt-hidden\",\"display_name\":\"Hidden\",\"visibility\":\"hide\"},7,{\"slug\":\"gpt-a\",\"display_name\":\"Model A\",\"visibility\":\"list\"}]}"
+    let listed = law_exchange(
+        tasks,
+        seed,
+        List(law_token(PLAN_POLICY), plan_limits()),
+        Some(Reply(law_reply("200 OK", "Content-Type: application/json\r\n", listing))),
+    )
+    let Listed(Ok(choices)) = view listed.outcome else {
+        return Error(1u64)
+    }
+    if list.len(choices) != 2u64
+        || choices[0u64].slug != "gpt-b"
+        || choices[0u64].label != "Model B"
+        || choices[1u64].slug != "gpt-a"
+        || choices[1u64].label != "Model A" {
+        return Error(2u64)
+    }
+    for c in choices {
+        if c.tools || c.account.reference != law_bytes("work") {
+            return Error(3u64)
+        }
+    }
+    if listed.connections != 1u64 || listed.secret_sends != 1u64 || list.len(listed.heard) != 0u64 {
+        return Error(4u64)
+    }
+    let denied = law_exchange(
+        tasks,
+        seed,
+        List(law_token(PLAN_POLICY), plan_limits()),
+        Some(Reply(law_reply(
+            "403 Forbidden",
+            "x-request-id: req_law_0001\r\n",
+            "{\"error\":{\"code\":\"subscription_sharing_user_not_eligible\"}}",
+        ))),
+    )
+    match law_fault(denied.outcome) {
+        Some((403u16, _, rid, NoCharge)) if rid == LAW_REQUEST_ID => (),
+        _ => return Error(5u64)
+    }
+    let size = string.byte_len(listing)
+    let at_bound = law_exchange(
+        tasks,
+        seed,
+        List(law_token(PLAN_POLICY), small(4096u64, size)),
+        Some(Reply(law_reply("200 OK", "", listing))),
+    )
+    let Listed(Ok(_)) = view at_bound.outcome else {
+        return Error(6u64)
+    }
+    let past = law_exchange(
+        tasks,
+        seed,
+        List(law_token(PLAN_POLICY), small(4096u64, size - 1u64)),
+        Some(Reply(law_reply("200 OK", "", listing))),
+    )
+    if !charged(past.outcome, 200u16, "too_large", NoCharge) {
+        return Error(7u64)
+    }
+    let silent = law_exchange(
+        tasks,
+        seed,
+        List(law_token(PLAN_POLICY), plan_limits()),
+        Some(Silent),
+    )
+    match law_fault(silent.outcome) {
+        Some((_, _, _, NoCharge)) => (),
+        _ => return Error(8u64)
+    }
+    Ok(())
+}
+
+// Law PT4: a catalog that a picker could not show or send unambiguously is
+// refused whole: the Platform list shape, a repeated member, a listed entry
+// with a blank, missing, control-bearing or over-long slug or label, or a
+// slug listed twice. Lengths count characters, not bytes. Answers the index
+// of the first wrong verdict.
+@test
+fn test_catalog_refuses_ambiguous_listings() -> Result[(), u64] {
+    let mut long = string.new()
+    let mut wide = string.new()
+    for _ in 0u64 .. 200u64 {
+        string.push(mut long, "x")
+        string.push(mut wide, "\u{e9}")
+    }
+    let mut over = string.from(long)
+    string.push(mut over, "x")
+    let entry = fn(slug: String, label: String) -> String {
+        let mut out = string.from("{\"models\":[{\"slug\":")
+        std.json.push_quoted(mut out, slug)
+        string.push(mut out, ",\"display_name\":")
+        std.json.push_quoted(mut out, label)
+        string.push(mut out, ",\"visibility\":\"list\"}]}")
+        take out
+    }
+    let accepted = [entry(long, "Long"), entry("gpt-wide", wide), string.from("{\"models\":[]}")]
+    let mut i = 0u64
+    for doc in accepted {
+        i += 1u64
+        if let Error(_) = decode_catalog(law_account(), law_bytes(doc), "") {
+            return Error(i)
+        }
+    }
+    let refused = [
+        string.from("{\"object\":\"list\",\"data\":[{\"id\":\"gpt-x\"}]}"),
+        string.from("{\"models\":{\"slug\":\"gpt-x\"}}"),
+        string.from(
+            "{\"models\":[],\"models\":[{\"slug\":\"gpt-x\",\"display_name\":\"X\",\"visibility\":\"list\"}]}",
+        ),
+        entry("  ", "Blank"),
+        entry("gpt-x", ""),
+        entry(over, "Over"),
+        entry("gpt-x\u{7}", "Bell"),
+        string.from("{\"models\":[{\"slug\":\"gpt-x\",\"visibility\":\"list\"}]}"),
+        string.from(
+            "{\"models\":[{\"slug\":\"gpt-x\",\"slug\":\"gpt-y\",\"display_name\":\"X\",\"visibility\":\"list\"}]}",
+        ),
+        string.from(
+            "{\"models\":[{\"slug\":\"gpt-x\",\"display_name\":\"X\",\"visibility\":\"list\"},{\"slug\":\"gpt-x\",\"display_name\":\"Y\",\"visibility\":\"list\"}]}",
+        ),
+        string.from("{\"models\":["),
+    ]
+    i = 10u64
+    for doc in refused {
+        i += 1u64
+        match decode_catalog(law_account(), law_bytes(doc), LAW_REQUEST_ID) {
+            Error(
+                Plan(p, NoCharge),
+            ) if p.code == "invalid_model_catalog" && p.request_id == LAW_REQUEST_ID => (),
+            _ => return Error(i),
+        }
+    }
+    Ok(())
+}
+
+// Law PT5: the request head names only the fixed path, the protected bearer
+// token and the media types; no organization, project or other header can
+// ride along, and the body length is declared. The simulator never shows a
+// head that carries a secret, so this is the only check of it. Answers the
+// failing check.
+@test
+fn test_plan_request_heads_carry_only_the_bearer_and_media_types() -> Result[(), u64] {
+    let token = law_token(PLAN_POLICY)
+    for (
+        index,
+        method,
+        target,
+        accept,
+        length,
+    ) in [
+        (1u64, "POST", "/v1/responses", "text/event-stream", 61u64),
+        (2u64, "GET", "/v1/models", "application/json", 0u64),
+    ] {
+        let head = plan_request(token, method, target, accept, length)
+        if head.method != method || head.target != target {
+            return Error(index * 10u64)
+        }
+        let Fixed(declared) = view head.body else {
+            return Error(index * 10u64 + 1u64)
+        }
+        if declared != length {
+            return Error(index * 10u64 + 2u64)
+        }
+        let mut bearer = 0u64
+        let mut accepts = 0u64
+        let mut types = 0u64
+        for field in head.headers {
+            if field.name == "Authorization" {
+                let Protected(prefix, _) = view field.value else {
+                    return Error(index * 10u64 + 3u64)
+                }
+                if prefix != b"Bearer " {
+                    return Error(index * 10u64 + 4u64)
+                }
+                bearer += 1u64
+            } else if field.name == "Accept" {
+                let Public(v) = view field.value else {
+                    return Error(index * 10u64 + 5u64)
+                }
+                if v != law_bytes(accept) {
+                    return Error(index * 10u64 + 5u64)
+                }
+                accepts += 1u64
+            } else if field.name == "Content-Type" {
+                let Public(v) = view field.value else {
+                    return Error(index * 10u64 + 6u64)
+                }
+                if v != b"application/json" || length == 0u64 {
+                    return Error(index * 10u64 + 6u64)
+                }
+                types += 1u64
+            } else {
+                return Error(index * 10u64 + 7u64)
+            }
+        }
+        if bearer != 1u64
+            || accepts != 1u64
+            || types
+                != (
+                    if length > 0u64 {
+                        1u64
+                    } else {
+                        0u64
+                    }
+                ) {
+            return Error(index * 10u64 + 8u64)
+        }
+    }
+    Ok(())
+}
+
+// A real Runner can use this simulated origin through its attempt grants.
+// The peer is listening before the first attempt starts. Its waiting clock
+// is the caller's, independent of the simulated network's event schedule.
+pub fn with_plan_origin(
+    tasks: Tasks,
+    clock: Clock,
+    expected: Bytes,
+    response: String,
+    run: scoped fn(Net) -> Result[(), String] waits,
+) -> Result[(), String] waits {
+    let (initial, sim_clock) = std.sim.world.new(0u64, 0u64, 0u64)
+    let mut world = take initial
+    let plan = std.sim.world.detach(mut world)
+    let timer = task.spawn(tasks, bytes 65536u64, take world, law_clock)
+    let (n, port) = provide.net(bytes 4096u64)
+    let link = task.spawn(
+        tasks,
+        bytes 4194304u64,
+        LawLink(tasks, net: n, port: take port, clock: sim_clock, plan: take plan),
+        law_link,
+    )
+    let (listener, _) = result.unwrap(host.listen(n, std.net.localhost(PLAN_PORT), 1u16))
+    let (tell, hears): (Sender[(Bytes, u64)], Receiver[(Bytes, u64)]) = channel.new(1u64)
+    let server = task.spawn(
+        tasks,
+        bytes 1048576u64,
+        LawPeer(
+            listener: take listener,
+            clock: clock,
+            expect: list.len(expected),
+            script: Reply(law_reply("200 OK", "x-request-id: req_origin\r\n", response)),
+            heard: take tell,
+        ),
+        law_peer,
+    )
+    let result1 = run(n)
+    let observed = channel.receive(hears)
+    let _ = task.join(take server)
+    drop(take n)
+    let sends = task.join(take link)
+    let _ = task.join(take timer)
+    result1?
+    let Ok((got, 1u64)) = observed else {
+        return Error("plan POST count")
+    }
+    if got != expected {
+        return Error("plan POST bytes")
+    }
+    let Ok(1u64) = sends else {
+        return Error("plan protected header count")
+    }
+    Ok(())
+}
+
+@test
+fn test_plan_refusals_preserve_evidence_without_echoes() -> Result[(), u64] {
+    let direct = plan_error(503u16, b"{\"detail\":\"private prompt\"}", "req_503", Admission)
+    let Plan(f, NoCharge) = direct else {
+        return Error(1u64)
+    }
+    if f.shape != "detail"
+        || f.code != ""
+        || f.param != ""
+        || f.recovery != RetryLater
+        || f.request_id != "req_503" {
+        return Error(2u64)
+    }
+    let denial = plan_error(
+        422u16,
+        b"{\"error\":{\"message\":\"private prompt\",\"code\":\"invalid_request\",\"param\":\"input[1].role\"}}",
+        "Bearer private",
+        Admission,
+    )
+    let Plan(d, NoCharge) = denial else {
+        return Error(3u64)
+    }
+    if d.shape != "error"
+        || d.request_id != ""
+        || d.param != "input[1].role"
+        || d.recovery != ChangeRequest {
+        return Error(4u64)
+    }
+    for code in [
+        "subscription_sharing_usage_limit_exceeded",
+        "subscription_sharing_workplace_individual_usage_limit_exceeded",
+    ] {
+        let wire = string.into_bytes("{\"error\":{\"code\":\"\(code)\"}}")
+        let Plan(p, NoCharge) = plan_error(429u16, wire, "", Admission) else {
+            return Error(5u64)
+        }
+        if p.recovery != PausePlan {
+            return Error(6u64)
+        }
+    }
+    let Plan(
+        late,
+        Unresolved,
+    ) = plan_error(
+        200u16,
+        b"{\"response\":{\"error\":{\"code\":\"subscription_sharing_usage_unavailable\"}}}",
+        "req_late",
+        StreamEvent,
+    ) else {
+        return Error(7u64)
+    }
+    if late.recovery != RetryLater || late.shape != "response.failed" {
+        return Error(8u64)
+    }
+    let raw =
+        b"{\"usage\":{\"input_tokens\":3,\"output_tokens\":2},\"error\":{\"code\":\"subscription_sharing_usage_limit_exceeded\"}}"
+    let Plan(limit, Report(u)) = plan_error(429u16, raw, "", Admission) else {
+        return Error(9u64)
+    }
+    if limit.recovery != PausePlan || u.input != 3u64 || u.output != 2u64 {
+        return Error(10u64)
+    }
+    let Plan(_, NoCharge) = plan_error(429u16, raw, "", Listing) else {
+        return Error(11u64)
+    }
+    Ok(())
+}
+
+// plan_send without an attempt: what the laws drive on a simulated network.
+fn plan_exchange(
+    net: Net,
+    clock: Clock,
+    take token: Secret,
+    take body: PlanBody,
+    deadline_ms: u64,
+    limits: PlanLimits,
+    mut sink: Option[preview.Source],
+) -> Result[lash.Answer, lash.ModelFault] waits {
+    check_body(body)?
+    let line = plan_line(net, clock, take token, deadline_ms)?
+    plan_post(take line, take body, limits, mut sink)
+}

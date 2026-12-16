@@ -29,7 +29,7 @@ jobs:
       - uses: ./.github/actions/setup-hirsel
         with:
           proofs: true
-      - name: Prove the extracted read budget rule
+      - name: Prove the extracted read budget and charge rules
         run: |
           curl -fsSL -o "$RUNNER_TEMP/elan.tar.gz" \
             https://github.com/leanprover/elan/releases/download/v4.2.4/elan-x86_64-unknown-linux-gnu.tar.gz
@@ -99,7 +99,7 @@ jobs:
         run: python3 -B tests/fork_wire.py
       - name: Check protocol witnesses, real traces, read limits and seeded transport
         run: |
-          for check in protocol budget eval-protocol eval-budget transport replay reopen deadline capacity; do
+          for check in protocol plan-protocol budget eval-protocol eval-plan-protocol eval-budget transport replay plan-transport plan-replay reopen deadline capacity; do
             python3 -B tests/evidence.py "$check" "$RUNNER_TEMP/evidence"
           done
       - uses: actions/upload-artifact@v4
@@ -147,7 +147,7 @@ jobs:
         run: |
           out="$RUNNER_TEMP/ts-client"
           mkdir -p "$out/data"
-          hirsel build gateway --frozen --dir "$out/data" --grant Stdin --grant Stdout --grant Clock \
+          hirsel build gateway --frozen --backend cranelift --no-debug-bundle --dir "$out/data" --grant Stdin --grant Stdout --grant Clock \
               --grant Random --grant Tasks --grant Telemetry --grant 'Net=Listen 127.0.0.0/8 0-65535;Connect 127.0.0.0/8 0-65535' \
               -o "$out/gateway"
           node test.ts "$out/gateway"

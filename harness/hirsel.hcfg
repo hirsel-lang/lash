@@ -7,6 +7,8 @@ pkg_v1.Package(
     charge: ChargeV1,
     sources: [
         ("harness.hirsel", "lash"),
+        ("charge.hirsel", "lash"),
+        ("backend.hirsel", "lash"),
         ("children.hirsel", "lash"),
         ("cell.hirsel", "lash"),
         ("class-session.hirsel", "lash"),
@@ -22,6 +24,10 @@ pkg_v1.Package(
         ("harness-project.hirsel", "lash"),
         ("mcp.hirsel", "mcp_tools"),
         ("provider.hirsel", "provider"),
+        ("plan_types.hirsel", "provider"),
+        ("plan_encode.hirsel", "provider"),
+        ("plan_http.hirsel", "provider"),
+        ("plan_stream.hirsel", "provider"),
         ("provider_fault.hirsel", "provider"),
         ("wire_diff.hirsel", "provider"),
         ("provider_hedge.hirsel", "provider"),
@@ -73,6 +79,13 @@ pkg_v1.Package(
     tests: Some(Tests(
         sources: [
             ("laws.hirsel", "laws"),
+            ("backend_laws.hirsel", "lash"),
+            ("plan_laws.hirsel", "laws"),
+            ("plan_stream_laws.hirsel", "provider"),
+            ("plan_http_laws.hirsel", "provider"),
+            ("plan_encode_laws.hirsel", "provider"),
+            ("layout_laws.hirsel", "lash"),
+            ("plan_model.hirsel", "laws"),
             ("scripted_peer.hirsel", "laws"),
             ("class-laws.hirsel", "laws"),
             ("class-key-laws.hirsel", "lash"),
@@ -108,7 +121,7 @@ pkg_v1.Package(
             Connect(cidr: "127.0.0.0/8", first_port: 0, last_port: 65535))],
         runs: [("hirsel.ai/lash@1/laws/test_class_session_meter", TestRun(
             place_seed: Some(PlaceSeed(key: b"\x06tenant\x07session",
-                body: b"\x08\x00\x00\x00scripted\x00\x00\x00\x00\x01\x00\x00\x00\x00\x03\x00\x00\x00law\x20\x00\x00\x00\xe3\xb0\xc4B\x98\xfc\x1c\x14\x9a\xfb\xf4\xc8\x99o\xb9\x24\x27\xaeA\xe4d\x9b\x93L\xa4\x95\x99\x1bxR\xb8U\x00\x00\x00\x00\x00\x00\x00\x00")),
+                body: b"\x08\x00\x00\x00scripted\x00\x00\x00\x00\x01\x00\x00\x00\x00\x03\x00\x00\x00law\x00\x00\x00\x00\x20\x00\x00\x00\xe3\xb0\xc4B\x98\xfc\x1c\x14\x9a\xfb\xf4\xc8\x99o\xb9\x24\x27\xaeA\xe4d\x9b\x93L\xa4\x95\x99\x1bxR\xb8U\x00\x00\x00\x00\x00\x00\x00\x00")),
         ))],
     )),
 )

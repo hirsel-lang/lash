@@ -429,7 +429,14 @@ fn chat_log(dir: Dir, clock: Clock, random: Random, tasks: Tasks) -> List[lash.E
 }
 
 fn chat_answer(text: String) -> lash.Entry {
-    Assistant(lash.Answer(text: clone(text), calls: list.new(), stop: "end", usage: usage()))
+    Assistant(lash.Answer(
+        layout: list.new(),
+        prefix: list.new(),
+        text: clone(text),
+        calls: list.new(),
+        stop: "end",
+        usage: usage(),
+    ))
 }
 
 fn answer_color(r: lash.Request) -> lash.Answer {
@@ -445,7 +452,14 @@ fn answer_color(r: lash.Request) -> lash.Answer {
             _ => (),
         }
     }
-    lash.Answer(text: take color, calls: list.new(), stop: "end", usage: usage())
+    lash.Answer(
+        layout: list.new(),
+        prefix: list.new(),
+        text: take color,
+        calls: list.new(),
+        stop: "end",
+        usage: usage(),
+    )
 }
 
 @test
@@ -721,6 +735,8 @@ fn test_early_input_joins_only_its_callers_checkpoint(
                 0u64,
                 0u64,
                 Typed(Ok(lash.Answer(
+                    layout: list.new(),
+                    prefix: list.new(),
                     text: "",
                     calls: clone(calls),
                     stop: "tool_use",

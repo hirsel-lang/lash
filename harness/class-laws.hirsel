@@ -2,7 +2,13 @@
 fn test_class_session_lifecycle(class: places.Places) -> Result[(), String] waits {
     let a = lash.SessionIdentity(tenant: b"a", session: b"same")
     let b = lash.SessionIdentity(tenant: b"a\x00nested", session: b"same")
-    let seed = lash.ClassSessionSeed(model: "scripted", narrow: All, reader: alice(), profile: "a")
+    let seed = lash.ClassSessionSeed(
+        plan: None,
+        model: "scripted",
+        narrow: All,
+        reader: alice(),
+        profile: "a",
+    )
     let Ok(Created(first)) = lash.ensure_class_session(class, a, seed) else {
         return Error("first registration")
     }
@@ -29,6 +35,7 @@ fn test_class_session_lifecycle(class: places.Places) -> Result[(), String] wait
         return Error("accepted a short resolution ID")
     }
     let changed = lash.ClassSessionSeed(
+        plan: None,
         model: "replacement",
         narrow: All,
         reader: alice(),
@@ -41,6 +48,7 @@ fn test_class_session_lifecycle(class: places.Places) -> Result[(), String] wait
     }
     // A child's profile is a one-time assignment: a conflicting one never rebinds it.
     let rebound = lash.ClassSessionSeed(
+        plan: None,
         model: "scripted",
         narrow: All,
         reader: alice(),
@@ -234,7 +242,13 @@ fn test_class_session_meter(
 
 @test
 fn test_class_session_pages(class: places.Places) -> Result[(), String] waits {
-    let seed = lash.ClassSessionSeed(model: "scripted", narrow: All, reader: alice(), profile: "a")
+    let seed = lash.ClassSessionSeed(
+        plan: None,
+        model: "scripted",
+        narrow: All,
+        reader: alice(),
+        profile: "a",
+    )
     let foreign = lash.SessionIdentity(tenant: b"ab", session: b"foreign")
     let _ = lash.ensure_class_session(class, foreign, seed) ?=> |_| "foreign tenant"
     let narrowed = places.within(class, b"\x01a")

@@ -92,14 +92,14 @@ the accepted base, compares the two projections and releases the pin.
 
 ## What a harness author writes
 
-An agent is a plain value built by `lash.agent(name, route, model, app)`. Tools
+An agent is a plain value built by `lash.agent(name, backend, app)`. Tools
 are added with `lash.outside` or `lash.inside`, and limits are set on
 `agent.limits`. The agent is never stored: each entry below builds it again,
 so a new release changes the agent without a migration.
 
 ```
 fn my_agent() -> lash.Agent[Grants, ()] {
-    let mut a = lash.agent("notes", "scripted", code.describe(model), ())
+    let mut a = lash.agent("notes", lash.custom("scripted", code.describe(model)), ())
     list.push(mut a.tools, lash.outside("bump", "adds one", "{}", Once, code.describe(bump)))
     a
 }
@@ -160,7 +160,7 @@ way.
   latest completed tool round, then prepares the pending request again from the
   new frame. `Compact(Some(cut))` requests an explicit summary before the
   exclusive cut. `Compact(None)` uses the tail at the turn boundary. Both use
-  the main model unless `Agent.summarizer` is set. Only a complete text answer
+  the selected foreground backend without tools. Ticketed jobs cannot summarize. Only a complete text answer
   opens the frame.
 - A tool result entry is `ToolResult(id, outcome, presented)`. `present`
   words each settled outcome once, with `Agent.presenter` (bounded like a
@@ -168,9 +168,10 @@ way.
   transaction. Providers send the recorded text, so resume, resend, forks and
   releases never change prompt bytes.
 - `Limits.no_progress` (default `Bounded(3)`) stops a run after that many
-  consecutive tool rounds with no `Returned` outcome. `Agent.charge` bounds
-  model resends: `RequireGuarantee` seals the model effect `Once`,
-  `BoundedDuplicate(n)` seals it `Repeatable(n + 1)`.
+  consecutive tool rounds with no `Returned` outcome. A direct backend
+  defaults to `Once`. The project constructor `lash.repeatable` allows
+  up to the requested number of duplicates. `lash.raced` and `lash.warmed`
+  opt eligible project backends into hedging and idle calls respectively.
 - `effect` is the granted worker. It calls `begin`, which records the
   dispatch durably. It then reads the frame seed and `entries[frame..=tail_pos]` through
   `runner.trigger_snapshot`, makes the one outside call, and calls `settle`.
@@ -423,19 +424,93 @@ each response chunk to `provider.feed` and asks `provider.answer` at the end.
   non-streaming request. The key is a `Secret` sent as a protected header
   over verified TLS.
 
-For a standard provider, set `Agent.standard` to a model selector and a send
-callback. The [notes agent](../notes/profile.hirsel) uses this path for
+For a standard provider, use `lash.prepared(route, model, send)`. The [notes agent](../notes/jobs.hirsel) uses this path for
 OpenRouter. Lash reads the sealed frame from one snapshot, folds system and
 tool changes and encodes visible messages in order. The callback receives a
 validated `provider.Prepared` body. Call `provider.send` with the same model.
 The sender checks the model and fixed length before sending the fragments.
-Custom model callbacks, custom summaries and hedge races can still consume
+Custom model callbacks and hedge races can still consume
 a structured request. No encoded history is persisted or shared across Places.
 
 Use `provider.wire_diff` to compare two Chat Completions or Anthropic
 requests offline. It returns the common prefix length, total byte lengths and
 first differing provider field and array index on either side. Indexes reflect
 provider grouping. The result contains no prompt or response text.
+
+## Using a ChatGPT plan after sign-in
+
+Your application owns [sign-in and consent](https://developers.openai.com/siwc/token-sharing-open-source/sign-in),
+refresh, revocation and account-wide pauses. Require the granted
+`chatgpt.tokens.use.direct` scope. Bind a verified `store.Caller` and an opaque
+1–128 byte reference to a single user, workspace and issued client registration.
+Never reassign that reference. A refreshed credential keeps the same reference.
+A different registration needs a fresh session.
+
+1. Call `lash.models(grants, account, deadline, code.describe(authorize))` for
+   the account's visible models in server order. Deadlines are absolute wall
+   clock milliseconds. Display `label` and select by `slug`. Choices start
+   with `tools: false`. Enable tools only after confirming that the selected
+   model supports developer `additional_tools` with client functions.
+2. Build the agent with the selected choice. The example uses the same
+   `Grants` type for tools, with the account service removed by `tools_only`.
+3. Inside a trusted initialization transaction call
+   `lash.open_plan_session(mut tx, h, identity, agent.backend, narrow)`.
+   Class sessions instead take `ClassSessionSeed.plan: Some(choice)` with
+   matching model and reader. Use `lash.class_plan(child)` to reconstruct
+   the backend. Omit the display label from enrollment. The session binds
+   the account to its owner, Store and branch. Use ordinary submit, preview,
+   approval and cancellation after opening.
+
+```hirsel
+fn session_agent(take choice: lash.provider.Choice) -> Result[lash.Agent[Grants, ()], lash.Refused] {
+    let backend = lash.chatgpt(take choice, code.describe(authorize), code.describe(tools_only))?
+    Ok(lash.agent("assistant", take backend, ()))
+}
+```
+
+The [disk-backed example](plan_laws.hirsel) exercises the complete path with
+a simulated origin. Supply a static function with signature
+`fn authorize(g: Grants, request: lash.AccessRequest) -> Result[lash.Access, lash.AccessFault] waits`.
+On `Catalog(account, deadline)` or
+`Generate(choice, identity, trigger, effect, deadline)`, check the requested
+registration and current permission. Return a fresh `Access` with that account,
+Net, Clock and a `Secret` scoped to `tls_send(api.openai.com)`. Return
+`Disconnected`, `ConsentRequired`, `Paused` or `Unavailable` if access is unavailable.
+The app must verify the token belongs to the account. Lash compares the
+account names and never decodes a token. The shipped notes gateway has no
+OAuth resolver and refuses plan enrollment.
+
+The backend uses only GET /v1/models and POST /v1/responses on the verified
+public origin. It always streams with `store: false`. Only a completed response
+with all items finalized can publish an answer or start tools. The private
+history stores bounded replay fields, including encrypted reasoning when
+returned. Exports, reactions and public views exclude encrypted replay.
+A changed prompt prefix or a new branch excludes earlier private replay.
+A class fork requires fresh enrollment for the same owner, account and model.
+Summaries use that account too. There is no idle call, race, automatic resend
+or alternate payer.
+
+Read `lash.plan_stop(tx, h, caller, Some(effect))` for a typed fault and charge,
+or pass `None` for a pending account pause. `plan_stop_query` adapts this
+to Runner. Apply `PausePlan` durably in your account service across sessions,
+keyed by registration, session and effect. The local queue stays stopped until
+the app calls `lash.resume_plan` with the same owner, account and effect after
+the restriction clears. Reconcile pauses on restart. A separate Place cannot
+retract a request already authorized. For `RetryLater`, use bounded backoff
+and a fresh client key for an explicit new request. An ambiguous send stays
+unresolved. Never infer revocation from an inference error.
+
+`Usage.known == false` marks missing usage, including when the reserve is zero.
+The gateway omits the streaming usage chunk for unknown usage. The 8 MiB
+request bound and estimated token reserve are local limits. A server may
+charge for generation that exceeds local acceptance limits. Responses allow
+64 MiB total, 8 MiB per SSE event, 256 KiB text, 32 calls of 64 KiB arguments
+each, 256 KiB reasoning, 96 items and a combined 1 MiB receipt payload.
+Configure Runner entry and worker budgets for the workload.
+
+**Storage change.** This revision changes session, enrollment, usage and
+assistant codecs. Start a fresh Store for this version. Never open older
+sessions with these codecs.
 
 ## Recovering an accepted model request
 
@@ -457,7 +532,7 @@ when possible and does not erase stored data. Removing local data loses the
 ability to reconcile outstanding calls. Use the ordinary gateway for workloads
 that cannot opt in to remote storage.
 
-An app enables this protocol with `Agent.background`. The [notes binding](../notes/jobs.hirsel)
+An app enables this protocol with `lash.ticketed(route, lash.background(...))`. The [notes binding](../notes/jobs.hirsel)
 shows all three callbacks. Use a new binding when the account, model, route
 or protocol changes. Protect the create POST from retries in every intermediary.
 A local effect key alone gives no guarantee of remote deduplication.

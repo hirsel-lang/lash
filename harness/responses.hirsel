@@ -509,6 +509,7 @@ fn job_usage(x: std.json.Json) -> Result[lash.Usage, lash.ModelFault] {
         cache_read: cache_read,
         cache_write: cache_write,
         reasoning: reasoning,
+        known: true,
         input_excludes_cache: false,
     ))
 }

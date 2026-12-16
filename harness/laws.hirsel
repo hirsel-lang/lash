@@ -69,6 +69,7 @@ fn usage() -> lash.Usage {
         cache_read: 0u64,
         cache_write: 0u64,
         reasoning: 0u64,
+        known: true,
         input_excludes_cache: false,
     )
 }
@@ -88,7 +89,14 @@ fn scripted_answer(after_tool: bool) -> lash.Answer {
     } else {
         ""
     }
-    lash.Answer(text: text, calls: take calls, stop: "end", usage: usage())
+    lash.Answer(
+        layout: list.new(),
+        prefix: list.new(),
+        text: text,
+        calls: take calls,
+        stop: "end",
+        usage: usage(),
+    )
 }
 
 fn request_after_tool(r: lash.Request) -> bool {
@@ -217,9 +225,8 @@ fn bump(g: Grants, take args: Bytes) -> Result[Bytes, lash.Fault] waits {
 
 // ---- the agent and its four forwarding entries ----
 fn crash_agent() -> lash.Agent[Grants, ()] {
-    let mut a = lash.agent("crash", "scripted", code.describe(scripted_model), ())
+    let mut a = lash.agent("crash", lash.custom("scripted", code.describe(scripted_model)), ())
     list.push(mut a.tools, lash.outside("bump", "adds one", "{}", Once, code.describe(bump)))
-    a.summarizer = Some(code.describe(summary_peer_model))
     a.store_result = Some(code.describe(stage_blob))
     a
 }
@@ -622,7 +629,14 @@ fn test_round_bytes_bounded(
 
 // ---- forks ----
 fn answer_of(text: String, take calls: List[lash.Call]) -> lash.Entry {
-    Assistant(lash.Answer(text: clone(text), calls: take calls, stop: "end", usage: usage()))
+    Assistant(lash.Answer(
+        layout: list.new(),
+        prefix: list.new(),
+        text: clone(text),
+        calls: take calls,
+        stop: "end",
+        usage: usage(),
+    ))
 }
 
 // The parent's log, by hand: a finished tool round, a plain answer and a
@@ -680,6 +694,7 @@ fn logged(
                 call_env.1.session,
                 0u64,
                 lash.Session(
+                    binding: None,
                     model: "scripted",
                     tools_narrow: All,
                     admitted: list.new(),
@@ -1432,6 +1447,7 @@ fn fresh(dir: Dir, clock: Clock, random: Random, tasks: Tasks) -> store.Db waits
                 call_env.session,
                 0u64,
                 lash.Session(
+                    binding: None,
                     model: "scripted",
                     tools_narrow: All,
                     admitted: list.new(),
@@ -2694,7 +2710,14 @@ fn mixed_tool(
 }
 
 fn tool_answer(calls: List[lash.Call]) -> lash.Entry {
-    Assistant(lash.Answer(text: "", calls: clone(calls), stop: "tool_use", usage: usage()))
+    Assistant(lash.Answer(
+        layout: list.new(),
+        prefix: list.new(),
+        text: "",
+        calls: clone(calls),
+        stop: "tool_use",
+        usage: usage(),
+    ))
 }
 
 fn check_mixed_round(parent: Dir, clock: Clock, random: Random, tasks: Tasks) -> bool waits {

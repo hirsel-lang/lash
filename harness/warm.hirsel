@@ -66,7 +66,7 @@ fn warm_wake[G: send, App: inert + send](
         || !queue_empty(tx, h)? {
         return Ok(())
     }
-    let enabled = match a.keep_warm {
+    let enabled = match a.backend.warm {
         Some(config) => warm_delay(config) != None,
         None => false
     }
@@ -111,7 +111,7 @@ fn settle_warm[G: send, App: inert + send](
     s.warm = None
     if let Some(Model(answer)) = receipt {
         meter_model(mut tx, h, answer.usage)?
-        if let Some(config) = a.keep_warm {
+        if let Some(config) = a.backend.warm {
             let answered_ms = now(mut tx)
             let model = EffectKey(run: key.run, round: key.round, kind: MODEL, ordinal: 0u64)
             arm_warm(mut tx, h, w, mut s, model, config, answered_ms)?

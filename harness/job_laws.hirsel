@@ -35,12 +35,20 @@ fn cancel_usage() -> lash.Usage {
         cache_read: 0u64,
         cache_write: 0u64,
         reasoning: 0u64,
+        known: true,
         input_excludes_cache: false,
     )
 }
 
 fn job_answer(text: String) -> lash.Answer {
-    lash.Answer(text: clone(text), calls: list.new(), stop: "end", usage: usage())
+    lash.Answer(
+        layout: list.new(),
+        prefix: list.new(),
+        text: clone(text),
+        calls: list.new(),
+        stop: "end",
+        usage: usage(),
+    )
 }
 
 fn job_peer(take seed: JobPeer) -> () waits {
@@ -189,9 +197,7 @@ fn background_of(account: String) -> lash.Background[Grants] {
 }
 
 fn bg_agent_on(account: String) -> lash.Agent[Grants, ()] {
-    let mut a = lash.agent("job", "scripted", code.describe(scripted_model), ())
-    a.background = Some(background_of(account))
-    a
+    lash.agent("job", lash.ticketed("scripted", background_of(account)), ())
 }
 
 fn bg_agent() -> lash.Agent[Grants, ()] {
@@ -199,14 +205,12 @@ fn bg_agent() -> lash.Agent[Grants, ()] {
 }
 
 fn late_agent() -> lash.Agent[Grants, ()] {
-    let mut a = lash.agent("job", "scripted", code.describe(scripted_model), ())
     let mut bg = background_of("acct")
     bg.deadline_ms = 400u64
     bg.first_poll_ms = 20u64
     bg.max_poll_ms = 40u64
     bg.polls = 512u64
-    a.background = Some(take bg)
-    a
+    lash.agent("job", lash.ticketed("scripted", take bg), ())
 }
 
 fn bg_wired() -> Result[lash.Wiring, lash.Refused] {

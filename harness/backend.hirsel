@@ -1,0 +1,511 @@
+// A route owns its renderer and dispatch policy. Only the explicit
+// project constructors below can authorize repeated bodies or idle work.
+type Renderer[
+    G: send,
+]: send =
+    Structured(
+        StaticFn[
+            fn(G, take Request, mut Option[preview.Source]) -> Result[Answer, ModelFault] waits,
+        ],
+    )
+    | Prepared(
+        provider.Model,
+        StaticFn[
+            fn(
+                G,
+                take provider.Prepared,
+                mut Option[preview.Source],
+            ) -> Result[Answer, ModelFault] waits,
+        ],
+    )
+    | Subscriber(
+        provider.Choice,
+        StaticFn[fn(G, AccessRequest) -> Result[Access, AccessFault] waits],
+        StaticFn[fn(G) -> G],
+    )
+
+type Delivery[G: send]: send = Direct(Renderer[G]) | Ticketed(Background[G])
+
+pub opaque type Backend[G: send]: send {
+    route: String,
+    delivery: Delivery[G],
+    repeat: Repeat,
+    warm: Option[KeepWarm],
+    race: Option[
+        StaticFn[
+            fn(
+                G,
+                take Request,
+                mut Option[preview.Source],
+                Hedge,
+            ) -> Result[Answer, ModelFault] waits,
+        ],
+    ]
+}
+
+fn direct[G: send](take route: String, take renderer: Renderer[G]) -> Backend[G] {
+    Backend(
+        route: take route,
+        delivery: Direct(take renderer),
+        repeat: Once,
+        warm: None,
+        race: None,
+    )
+}
+
+pub fn custom[G: send](
+    take route: String,
+    send_model: StaticFn[
+        fn(G, take Request, mut Option[preview.Source]) -> Result[Answer, ModelFault] waits,
+    ],
+) -> Backend[G] {
+    direct(take route, Structured(send_model))
+}
+
+pub fn prepared[G: send](
+    take route: String,
+    take model: provider.Model,
+    send_model: StaticFn[
+        fn(
+            G,
+            take provider.Prepared,
+            mut Option[preview.Source],
+        ) -> Result[Answer, ModelFault] waits,
+    ],
+) -> Backend[G] {
+    direct(take route, Prepared(take model, send_model))
+}
+
+pub fn repeatable[G: send](
+    take route: String,
+    send_model: StaticFn[
+        fn(G, take Request, mut Option[preview.Source]) -> Result[Answer, ModelFault] waits,
+    ],
+    duplicates: u64,
+) -> Backend[G] {
+    let mut b = custom(take route, send_model)
+    if duplicates > 0u64 {
+        b.repeat = Repeatable(int.saturating_add(duplicates, 1u64))
+    }
+    take b
+}
+
+pub fn raced[G: send](
+    take route: String,
+    send_model: StaticFn[
+        fn(G, take Request, mut Option[preview.Source]) -> Result[Answer, ModelFault] waits,
+    ],
+    duplicates: u64,
+    race: StaticFn[
+        fn(G, take Request, mut Option[preview.Source], Hedge) -> Result[Answer, ModelFault] waits,
+    ],
+) -> Backend[G] {
+    let mut b = repeatable(take route, send_model, duplicates)
+    b.race = Some(race)
+    take b
+}
+
+pub fn warmed[G: send](
+    take route: String,
+    send_model: StaticFn[
+        fn(G, take Request, mut Option[preview.Source]) -> Result[Answer, ModelFault] waits,
+    ],
+    take config: KeepWarm,
+) -> Backend[G] {
+    let mut b = custom(take route, send_model)
+    b.warm = Some(take config)
+    take b
+}
+
+pub fn ticketed[G: send](take route: String, take job: Background[G]) -> Backend[G] {
+    Backend(route: take route, delivery: Ticketed(take job), repeat: Once, warm: None, race: None)
+}
+
+// These are capabilities for one attempt. They cannot be encoded in history.
+pub type Access: send {
+    account: provider.PlanAccount,
+    net: Net,
+    clock: Clock,
+    token: Secret
+}
+
+pub type AccessFault: send = Disconnected | ConsentRequired | Paused | Unavailable
+
+pub type AccessRequest: send =
+    Catalog(provider.PlanAccount, u64)
+    | Generate(provider.Choice, SessionIdentity, runner.triggers.Id, EffectKey, u64)
+
+pub type PlanBinding: codec + send {
+    selection: provider.Choice,
+    identity: SessionIdentity,
+    store_hi: u64,
+    store_lo: u64,
+    branch: u32,
+    floor: u64,
+    pause: Option[EffectKey]
+}
+
+fn valid_account(account: provider.PlanAccount) -> bool {
+    list.len(account.reference) > 0u64
+        && list.len(account.reference) <= 128u64
+        && list.len(account.owner.subject) > 0u64
+}
+
+fn binding_route(choice: provider.Choice) -> String {
+    let Some(
+        raw,
+    ) = encoded(("lash.chatgpt.v1", clone(choice.account), clone(choice.slug), choice.tools)) else {
+        return ""
+    }
+    let id = digest(raw)
+    "chatgpt@1/\(id:x)"
+}
+
+// The app supplies only the authority to use this registration. The second
+// function projects its grants down to the tool-only subset for every tool.
+pub fn chatgpt[G: send](
+    take choice: provider.Choice,
+    authorize: StaticFn[fn(G, AccessRequest) -> Result[Access, AccessFault] waits],
+    tools_only: StaticFn[fn(G) -> G],
+) -> Result[Backend[G], Refused] {
+    let mut selected = take choice
+    selected.label = ""
+    if !valid_choice(selected) {
+        return Error(Malformed("ChatGPT selection"))
+    }
+    let route = binding_route(selected)
+    if route == "" {
+        return Error(Malformed("ChatGPT route"))
+    }
+    Ok(direct(take route, Subscriber(take selected, authorize, tools_only)))
+}
+
+fn access_fault(f: AccessFault) -> ModelFault {
+    let recovery: Recovery = match f {
+        Disconnected => CheckAccount,
+        ConsentRequired => EnablePlan,
+        Paused => PausePlan,
+        Unavailable => RetryLater,
+    }
+    provider.plan_fault(0u16, "access", "access_denied", "", "", recovery, NoCharge)
+}
+
+pub fn models[G: send](
+    g: G,
+    account: provider.PlanAccount,
+    deadline: u64,
+    authorize: StaticFn[fn(G, AccessRequest) -> Result[Access, AccessFault] waits],
+) -> Result[List[provider.Choice], ModelFault] waits {
+    if !valid_account(account) {
+        return Error(access_fault(Disconnected))
+    }
+    let resolve = code.callable(authorize)
+    let grant = resolve(g, Catalog(clone(account), deadline)) ?=> |f| access_fault(f)
+    if grant.account != account {
+        return Error(access_fault(Disconnected))
+    }
+    let left = int.saturating_sub(deadline, host.wall_ms(grant.clock))
+    if left == 0u64 {
+        return Error(access_fault(Unavailable))
+    }
+    let Access(net: net, clock: clock, token: take token, ..) = take grant
+    provider.models(net, clock, take token, account, left)
+}
+
+fn selected_plan[G: send](b: Backend[G]) -> Option[provider.Choice] {
+    match b.delivery {
+        Direct(Subscriber(choice, _, _)) => Some(clone(choice)),
+        _ => None,
+    }
+}
+
+fn valid_choice(c: provider.Choice) -> bool {
+    valid_account(c.account) && provider.valid_plan_model(c.slug)
+}
+
+fn bind_selection(
+    mut tx: store.Tx,
+    id: SessionIdentity,
+    choice: provider.Choice,
+    floor: u64,
+) -> PlanBinding {
+    let origin = store.info(mut tx).id
+    PlanBinding(
+        selection: clone(choice),
+        identity: clone(id),
+        store_hi: origin.store.hi,
+        store_lo: origin.store.lo,
+        branch: origin.branch,
+        floor: floor,
+        pause: None,
+    )
+}
+
+fn bound_here(mut tx: store.Tx, b: PlanBinding) -> bool {
+    let origin = store.info(mut tx).id
+    b.store_hi == origin.store.hi && b.store_lo == origin.store.lo && b.branch == origin.branch
+}
+
+fn paused(s: Session) -> bool {
+    match s.binding {
+        Some(b) => option.is_some(b.pause),
+        None => false,
+    }
+}
+
+fn require_backend[G: send](
+    mut tx: store.Tx,
+    s: Session,
+    b: Backend[G],
+    caller: store.Caller,
+) -> Result[(), Refused] {
+    match (view s.binding, view b.delivery) {
+        (
+            Some(p),
+            Direct(Subscriber(c, _, _)),
+        ) if p.selection == c
+            && p.selection.account.owner == caller
+            && s.model == c.slug
+            && !paused(s) => if bound_here(mut tx, p) {
+            Ok(())
+        } else {
+            Error(NotAllowed)
+        },
+        (Some(_), _) | (_, Direct(Subscriber(_, _, _))) => Error(NotAllowed),
+        _ => Ok(()),
+    }
+}
+
+fn open_bound(
+    mut tx: store.Tx,
+    h: Handles,
+    id: SessionIdentity,
+    c: provider.Choice,
+    take narrow: Narrow,
+) -> Result[(), Refused] {
+    if let Some(s) = kept(store.fetch(tx, h.session, 0u64))? {
+        if let Some(p) = view s.binding {
+            if p.selection == c && p.identity == id && bound_here(mut tx, p) {
+                return Ok(())
+            }
+        }
+        return Error(Conflict)
+    }
+    open_session(mut tx, h, clone(c.slug), take narrow)?
+    let mut s = session_of(tx, h)?
+    s.binding = Some(bind_selection(mut tx, id, c, 0u64))
+    kept(put_session(mut tx, h, s, false))?
+    set_reader(mut tx, h, c.account.owner, true)?
+    kept(store.put(mut tx, h.meters.session, 0u64, fresh_meter(id)))
+}
+
+pub fn open_plan_session[G: send](
+    mut tx: store.Tx,
+    h: Handles,
+    id: SessionIdentity,
+    b: Backend[G],
+    take narrow: Narrow,
+) -> Result[(), Refused] {
+    let Some(c) = selected_plan(b) else {
+        return Error(NotAllowed)
+    }
+    open_bound(mut tx, h, id, c, take narrow)
+}
+
+// Exchange-private replay belongs only to its originating prefix.
+fn portable(take e: Entry) -> Entry {
+    match take e {
+        Assistant(take answer) => {
+            let mut a = take answer
+            let layout = replace(mut a.layout, list.new())
+            for take item in take layout {
+                match take item {
+                    Reasoning(_, _, _) => (),
+                    take visible => list.push(mut a.layout, take visible),
+                }
+            }
+            a.prefix = list.new()
+            Assistant(take a)
+        },
+        take other => take other,
+    }
+}
+
+fn dispatch_allowed(
+    b: PlanBinding,
+    c: provider.Choice,
+    owner: store.Caller,
+    id: runner.triggers.Id,
+    attempt: u64,
+    e: Effect,
+    k: EffectKey,
+) -> bool {
+    if first_once(e, attempt, k.kind) {
+        return b.selection == c
+            && c.account.owner == owner
+            && option.is_none(b.pause)
+            && b.store_hi == id.store_hi
+            && b.store_lo == id.store_lo
+            && b.branch == id.branch
+            && charged_model(k.kind)
+            && e.stream
+            && e.cutoff.route == binding_route(c)
+    }
+    false
+}
+
+fn generate[G: send](
+    ctx: runner.TriggerContext,
+    port: G,
+    authorize: StaticFn[fn(G, AccessRequest) -> Result[Access, AccessFault] waits],
+    b: PlanBinding,
+    id: runner.triggers.Id,
+    k: EffectKey,
+    deadline: u64,
+    take body: provider.PlanBody,
+    take prefix: Bytes,
+    mut sink: Option[preview.Source],
+) -> Result[Answer, ModelFault] waits {
+    let resolve = code.callable(authorize)
+    let grant = resolve(
+        port,
+        Generate(clone(b.selection), clone(b.identity), id, clone(k), deadline),
+    )
+        ?=> |f| access_fault(f)
+    if grant.account != b.selection.account {
+        return Error(access_fault(Disconnected))
+    }
+    let left = int.saturating_sub(deadline, host.wall_ms(grant.clock))
+    if left == 0u64 {
+        return Error(access_fault(Unavailable))
+    }
+    let Access(net: net, clock: clock, token: take token, ..) = take grant
+    let mut answer = provider.plan_send(net, clock, take token, take body, left, ctx, mut sink)?
+    if !publishable(answer) {
+        let charge: Charge = if answer.usage.known {
+            Report(clone(answer.usage))
+        } else {
+            Unresolved
+        }
+        return Error(provider.plan_fault(
+            200u16,
+            "stream",
+            "no_final_answer",
+            "",
+            "",
+            Incomplete,
+            charge,
+        ))
+    }
+    answer.prefix = take prefix
+    Ok(take answer)
+}
+
+// Only final content or a tool round can advance the turn. Commentary
+// and private replay items alone are not an answer, even on a clean EOF.
+fn publishable(answer: Answer) -> bool {
+    if list.len(answer.calls) > 0u64 {
+        return true
+    }
+    for item in answer.layout {
+        if let Say(_, phase, lengths) = view item {
+            if public_phase(phase) {
+                for n in lengths {
+                    if n > 0u64 {
+                        return true
+                    }
+                }
+            }
+        }
+    }
+    false
+}
+
+// The app applies the registration-wide pause before resuming the local
+// queue. A stale acknowledgement cannot clear a later stop.
+pub fn resume_plan(
+    mut tx: store.Tx,
+    h: Handles,
+    w: Wiring,
+    owner: store.Caller,
+    account: provider.PlanAccount,
+    key: EffectKey,
+) -> Result[(), Refused] {
+    let mut s = session_of(tx, h)?
+    let Some(take p) = replace(mut s.binding, None) else {
+        return Error(NotAllowed)
+    }
+    if p.selection.account != account
+        || owner != account.owner
+        || !bound_here(mut tx, p)
+        || !(reader_allowed(tx, h, owner) ?=> |_| Storage) {
+        return Error(NotAllowed)
+    }
+    if p.pause != Some(clone(key)) {
+        return Error(Conflict)
+    }
+    let mut b = take p
+    b.pause = None
+    s.binding = Some(take b)
+    kept(put_session(mut tx, h, s, false))?
+    if !queue_empty(tx, h)? {
+        let _ = arm_kick(mut tx, h, w)?
+    }
+    Ok(())
+}
+
+pub fn plan_stop(
+    tx: store.Tx,
+    h: Handles,
+    caller: store.Caller,
+    key: Option[EffectKey],
+) -> Result[Option[(EffectKey, PlanFault, Charge)], Refused] {
+    if !(reader_allowed(tx, h, caller) ?=> |_| Storage) {
+        return Error(NotAllowed)
+    }
+    let s = session_of(tx, h)?
+    let Some(b) = view s.binding else {
+        return Error(NotAllowed)
+    }
+    if b.selection.account.owner != caller {
+        return Error(NotAllowed)
+    }
+    let k = match key {
+        Some(k) => clone(k),
+        None => match b.pause {
+            Some(k) => clone(k),
+            None => return Ok(None)
+        }
+    }
+    let Some(e) = kept(effect_in(tx, h, k))? else {
+        return Ok(None)
+    }
+    if e.cutoff.route != binding_route(b.selection) {
+        return Ok(None)
+    }
+    match e.phase {
+        Settled(ModelFailed(Plan(f, c))) => Ok(Some((take k, clone(f), clone(c)))),
+        Doubted => Ok(Some((
+            take k,
+            PlanFault(
+                status: 0u16,
+                shape: "attempt",
+                code: "in_doubt",
+                param: "",
+                request_id: "",
+                recovery: OutcomeUnknown,
+            ),
+            Unresolved,
+        ))),
+        _ => Ok(None),
+    }
+}
+
+pub fn plan_stop_query(
+    tx: store.Tx,
+    h: Handles,
+    caller: store.Caller,
+    take key: Option[EffectKey],
+) -> Result[runner.Answer[Result[Option[(EffectKey, PlanFault, Charge)], Refused]], Capacity] {
+    Ok(runner.Answer(value: plan_stop(tx, h, caller, key), covers: runner.covers()))
+}

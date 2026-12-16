@@ -275,7 +275,7 @@ fn matrix_case(
     } else {
         let mut agent = crash_agent()
         if scenario == DuplicateModel {
-            agent.charge = BoundedDuplicate(1u64)
+            agent.backend = lash.repeatable("scripted", code.describe(scripted_model), 1u64)
         }
         seed_with(seed_dir, clock, random, tasks, agent, result.unwrap(wired()))
     }
@@ -1505,6 +1505,8 @@ fn law_blob_wire(
             0u64,
             0u64,
             Typed(Ok(lash.Answer(
+                layout: list.new(),
+                prefix: list.new(),
                 text: "",
                 calls: [bump_call(clone(args))],
                 stop: "tool_use",
@@ -1590,7 +1592,7 @@ fn queued_compaction_cut(
     initialize_chat(dir, clock, random, tasks, Only(list.new()))
     let alice = result.unwrap(lash.gateway.local_identity(steer_alice()))
     let mut agent = crash_agent()
-    agent.charge = BoundedDuplicate(1u64)
+    agent.backend = lash.repeatable("scripted", code.describe(scripted_model), 1u64)
     let (seen, arrived): (Sender[()], Receiver[()]) = channel.new(1u64)
     let (release, held): (Sender[()], Receiver[()]) = channel.new(1u64)
     let mut starting = script_step(0u64, 0u64, script_text("before complete"))
@@ -1805,7 +1807,14 @@ fn batch_call(id: String, args: Bytes) -> lash.Call {
 }
 
 fn batch_answer(calls: List[lash.Call]) -> ScriptedReply {
-    Typed(Ok(lash.Answer(text: "", calls: clone(calls), stop: "tool_use", usage: usage())))
+    Typed(Ok(lash.Answer(
+        layout: list.new(),
+        prefix: list.new(),
+        text: "",
+        calls: clone(calls),
+        stop: "tool_use",
+        usage: usage(),
+    )))
 }
 
 fn batch_result(id: String, content: String) -> lash.Entry {
@@ -2219,7 +2228,7 @@ fn spin_steps_repair(raw: Bytes) -> Result[Bytes, lash.Fault] {
 }
 
 fn gate_limit_base_agent() -> lash.Agent[Grants, ()] {
-    let mut a = lash.agent("hub-gate", "scripted", code.describe(scripted_model), ())
+    let mut a = lash.agent("hub-gate", lash.custom("scripted", code.describe(scripted_model)), ())
     list.push(
         mut a.tools,
         lash.outside(
@@ -2302,7 +2311,7 @@ fn gate_limit_session_agent(tx: store.Tx, h: lash.Handles) -> lash.Agent[Grants,
         _ => "default",
     }
     let mut a = gate_limit_case_agent(route)
-    a.route = string.from(route)
+    a.backend = lash.custom(string.from(route), code.describe(scripted_model))
     a
 }
 
@@ -2418,7 +2427,7 @@ fn run_gate_limit_case(
     let dir = result.unwrap(host.mkdtemp(parent, mut name))
     let w = result.unwrap(gate_limit_wired())
     let mut seed_agent = gate_limit_case_agent(case_route)
-    seed_agent.route = clone(case_route)
+    seed_agent.backend = lash.custom(clone(case_route), code.describe(scripted_model))
     seed_gate_limit_case(dir, clock, random, tasks, take seed_agent, w, clone(case_route))
     let call = lash.Call(
         id: "search",

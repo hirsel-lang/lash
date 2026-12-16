@@ -119,7 +119,14 @@ fn script_step(run: u64, round: u64, take reply: ScriptedReply) -> ScriptedStep 
 }
 
 fn script_text(text: String) -> ScriptedReply {
-    Typed(Ok(lash.Answer(text: clone(text), calls: list.new(), stop: "end", usage: usage())))
+    Typed(Ok(lash.Answer(
+        layout: list.new(),
+        prefix: list.new(),
+        text: clone(text),
+        calls: list.new(),
+        stop: "end",
+        usage: usage(),
+    )))
 }
 
 fn open_peer(
@@ -159,7 +166,7 @@ fn repair_mark(args: Bytes) -> Result[Bytes, lash.Fault] {
 }
 
 fn mark_agent() -> lash.Agent[Grants, ()] {
-    let mut a = lash.agent("mark-law", "scripted", code.describe(scripted_model), ())
+    let mut a = lash.agent("mark-law", lash.custom("scripted", code.describe(scripted_model)), ())
     list.push(
         mut a.tools,
         lash.outside("mark", "sets the marker", MARK_SCHEMA, Once, code.describe(bump)),

@@ -36,7 +36,14 @@ fn composed_model(
         }
     }
     if results == 1u64 {
-        return Ok(lash.Answer(text: "composed", calls: take calls, stop: "end", usage: usage()))
+        return Ok(lash.Answer(
+            layout: list.new(),
+            prefix: list.new(),
+            text: "composed",
+            calls: take calls,
+            stop: "end",
+            usage: usage(),
+        ))
     }
     if results != 0u64 {
         return Error(Rejected("duplicate parent result"))
@@ -47,11 +54,22 @@ fn composed_model(
         "cell"
     }
     list.push(mut calls, lash.Call(id: "parent", name: name, args: Inline(clone(program))))
-    Ok(lash.Answer(text: "", calls: take calls, stop: "tool_use", usage: usage()))
+    Ok(lash.Answer(
+        layout: list.new(),
+        prefix: list.new(),
+        text: "",
+        calls: take calls,
+        stop: "tool_use",
+        usage: usage(),
+    ))
 }
 
 fn composed_agent() -> lash.Agent[Grants, ()] {
-    let mut a = lash.agent("children-law", "scripted", code.describe(composed_model), ())
+    let mut a = lash.agent(
+        "children-law",
+        lash.custom("scripted", code.describe(composed_model)),
+        (),
+    )
     list.push(mut a.tools, lash.cell_tool())
     list.push(
         mut a.tools,

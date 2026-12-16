@@ -143,11 +143,12 @@ fn settle_in[G: send, App: inert + send](
             }
             let mut run = take found_run
             disarm_deadline(mut tx, h, key, e.phase)?
-            meter_model(mut tx, h, answer.usage)?
-            run.spend.reserved -= e.reserve
-            run.spend.known += answer.usage.input + answer.usage.output
+            account_for(mut tx, h, mut run.spend, e.reserve, Report(clone(answer.usage)))?
             if key.kind == SUMMARY {
                 let mut session = session_of(tx, h)?
+                let Some((take final_text, _)) = split_layout(answer) else {
+                    return Error(Storage)
+                }
                 let mut opened = false
                 if session.frame == e.cutoff.frame
                     && list.len(answer.calls) == 0u64
@@ -157,7 +158,7 @@ fn settle_in[G: send, App: inert + send](
                             || answer.stop == "stop"
                             || answer.stop == "stop_sequence"
                     )
-                    && string.byte_len(answer.text) > 0u64 {
+                    && string.byte_len(final_text) > 0u64 {
                     opened = open_frame(
                         mut tx,
                         h,
@@ -165,7 +166,7 @@ fn settle_in[G: send, App: inert + send](
                         FrameOpen(
                             base: e.cutoff.tail_pos + 1u64,
                             reason: "compact",
-                            seed: clone(answer.text),
+                            seed: take final_text,
                         ),
                     )?
                 }
@@ -219,7 +220,7 @@ fn settle_in[G: send, App: inert + send](
                 } else {
                     (
                         Answered,
-                        match a.keep_warm {
+                        match a.backend.warm {
                             Some(config) => Some((config, answered_ms)),
                             None => None,
                         },
@@ -326,6 +327,30 @@ fn settle_model_fault(
     take fault: ModelFault,
 ) -> Result[(), Refused] {
     let mut e = take saved
+    if let Plan(info, charge) = view fault {
+        let Some(take found) = kept(fetch_run(tx, h, key.run))? else {
+            return Error(Storage)
+        }
+        let mut run = take found
+        disarm_deadline(mut tx, h, key, e.phase)?
+        account_for(mut tx, h, mut run.spend, e.reserve, charge)?
+        let mut s = session_of(tx, h)?
+        if info.recovery == PausePlan {
+            if let Some(take p) = replace(mut s.binding, None) {
+                let mut binding = take p
+                binding.pause = Some(clone(key))
+                s.binding = Some(take binding)
+            }
+        }
+        e.phase = Settled(ModelFailed(clone(fault)))
+        kept(put_effect_full(mut tx, h, key, e))?
+        let why = if info.recovery == OutcomeUnknown {
+            "model call in doubt"
+        } else {
+            "model failed"
+        }
+        return finish(mut tx, h, w, mut s, key.run, take run, Stopped(take why), None)
+    }
     let dropped = match fault {
         StreamDropped(_) => true,
         _ => false
@@ -493,16 +518,11 @@ fn job_failed(
     }
     let mut run = take found
     disarm_deadline(mut tx, h, key, e.phase)?
-    run.spend.reserved -= e.reserve
-    match usage {
-        Some(u) => {
-            meter_model(mut tx, h, u)?
-            run.spend.known += u.input + u.output
-        },
-        None => {
-            run.spend.unresolved += e.reserve
-        },
+    let charge: Charge = match usage {
+        Some(u) => Report(clone(u)),
+        None => Unresolved
     }
+    account_for(mut tx, h, mut run.spend, e.reserve, charge)?
     e.phase = Settled(ModelFailed(Rejected(clone(reason))))
     kept(put_effect_full(mut tx, h, key, e))?
     let mut s = session_of(tx, h)?
@@ -524,7 +544,10 @@ fn job_reconcile(
     if let Some(take found) = kept(store.fetch(tx, h.runs, key.run))? {
         let mut run = take found
         run.spend.unresolved -= order.min(e.reserve, run.spend.unresolved)
-        run.spend.known += u.input + u.output
+        let Some(total) = add_charge(run.spend.known, u.input, u.output) else {
+            return Error(TooLarge)
+        }
+        run.spend.known = total
         kept(store.put(mut tx, h.runs, key.run, run))?
     }
     e.phase = Settled(ModelFailed(Rejected(clone(reason))))
@@ -547,7 +570,7 @@ pub fn job_repoll[G: send, App: inert + send](
 ) -> Result[(), Refused] {
     let Job(id: take id, dispatch: dispatch, attempt: attempt, tries: tries) = take job
     let next = Job(id: take id, dispatch: dispatch, attempt: attempt, tries: tries + 1u64)
-    let (Some(seconds), Some(bg)) = (hint, view a.background) else {
+    let (Some(seconds), Ticketed(bg)) = (hint, view a.backend.delivery) else {
         return job_abandon(mut tx, h, w, key, take saved, take next)
     }
     let due = job_due(mut tx, bg, next, seconds)
@@ -646,7 +669,7 @@ fn job_step[G: send, App: inert + send](
                         attempt: at,
                         tries: 0u64,
                     )
-                    let Some(bg) = view a.background else {
+                    let Ticketed(bg) = view a.backend.delivery else {
                         job_abandon(mut tx, h, w, key, clone(e), take job)?
                         return Ok(Some(Recorded))
                     }
@@ -705,8 +728,8 @@ fn job_step[G: send, App: inert + send](
                 tries: job.tries + 1u64,
             )
             let mut closed = clone(e)
-            match (hint, view a.background) {
-                (Some(seconds), Some(bg)) if next.tries < bg.cleanups => {
+            match (hint, view a.backend.delivery) {
+                (Some(seconds), Ticketed(bg)) if next.tries < bg.cleanups => {
                     let due = job_due(mut tx, bg, next, seconds)
                     arm_job(mut tx, h, w, key, mut closed, Cleaning(take next), At(due))?
                 },

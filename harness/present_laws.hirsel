@@ -175,7 +175,7 @@ fn rule_long(tx: store.Tx, h: lash.Handles, app: ()) -> Result[Option[String], s
 
 fn scribe_agent(short: bool) -> lash.Agent[Grants, ()] {
     let mut a = crash_agent()
-    a.charge = BoundedDuplicate(1u64)
+    a.backend = lash.repeatable("scripted", code.describe(scripted_model), 1u64)
     a
         .sections = [
         lash.Section(key: "role", render: code.describe(scribe)),

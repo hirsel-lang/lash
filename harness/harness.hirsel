@@ -26,15 +26,38 @@ pub type Usage: codec + send {
     cache_write: u64,
     reasoning: u64,
     // Anthropic reports ordinary input and cache tokens as separate counters.
+    known: bool = true,
     input_excludes_cache: bool = false
 }
+
+pub fn unknown_usage() -> Usage {
+    Usage(
+        input: 0u64,
+        output: 0u64,
+        cache_read: 0u64,
+        cache_write: 0u64,
+        reasoning: 0u64,
+        known: false,
+        input_excludes_cache: false,
+    )
+}
+
+// A lossless layout over the text and call buffers. Say consumes one byte
+// span per content part and InvokeItem consumes one call, in order.
+// A plain reply has the canonical order of text followed by calls.
+pub type Part: codec + send =
+    Say(String, String, List[u64])
+    | InvokeItem(String)
+    | Reasoning(String, String, List[String])
 
 // model.answer: the complete, validated provider outcome.
 pub type Answer: codec + send {
     text: String,
     calls: List[Call],
     stop: String,
-    usage: Usage
+    usage: Usage,
+    layout: List[Part],
+    prefix: Bytes
 }
 
 pub type Outcome: codec + send =
@@ -92,6 +115,7 @@ pub type SectionHash: codec + send {
 }
 
 pub type Session: codec + send {
+    binding: Option[PlanBinding],
     model: String,
     tools_narrow: Narrow,
     admitted: List[String],
@@ -185,7 +209,7 @@ fn charged_model(kind: u8) -> bool {
     kind == MODEL || kind == SUMMARY
 }
 
-pub type EffectKey: codec + send {
+pub type EffectKey: codec + key + send {
     run: u64,
     round: u64,
     kind: u8,
@@ -241,11 +265,6 @@ pub const MAX_OMIT: u64 = 8u64
 // Consecutive tool rounds with no Returned outcome before the run stops.
 pub type NoProgress: send = Bounded(u64) | Unbounded
 
-// How often a model call that may already have been billed may be sent again
-// (crash resend, dropped stream, backoff retry). RequireGuarantee sends once;
-// BoundedDuplicate(n) allows n duplicates.
-pub type ChargeSafety: send = RequireGuarantee | BoundedDuplicate(u64)
-
 // Once dispatches at most one body. Repeatable(n) resends with the same key
 // up to n dispatches within the deadline.
 pub type Repeat: codec + send = Once | Repeatable(u64)
@@ -253,11 +272,34 @@ pub type Repeat: codec + send = Once | Repeatable(u64)
 // Retry delays in ModelFault are seconds. Store and runner clocks use milliseconds.
 pub const MAX_MODEL_BACKOFF_SECONDS: u64 = 60u64
 
+pub type Charge: codec + send = NoCharge | Report(Usage) | Unresolved
+
+pub type Recovery: codec + key + send =
+    CheckAccount
+    | EnablePlan
+    | PolicyDenied
+    | PausePlan
+    | RetryLater
+    | ChangeRequest
+    | OutcomeUnknown
+    | Incomplete
+    | Refusal
+
+pub type PlanFault: codec + send {
+    status: u16,
+    shape: String,
+    code: String,
+    param: String,
+    request_id: String,
+    recovery: Recovery
+}
+
 pub type ModelFault: codec + send =
     Throttled(String, u64)
     | Transient(String, u64)
     | ContextExceeded(String)
     | StreamDropped(String)
+    | Plan(PlanFault, Charge)
     | Rejected(String)
 
 pub type Receipt: codec + send = Model(Answer) | ModelFailed(ModelFault) | Tool(Outcome)
@@ -408,6 +450,9 @@ pub type View: codec + send =
     | AssistantEvent(String, List[CallEvent], Usage)
     | ToolEvent(String, String, String, bool)
     | SettledAssistantEvent(String, List[CallEvent], Usage, String)
+    // An ordered reply: only its final-answer and unphased message bytes, its
+    // calls, usage and stop. Its OrderedAssistantDetail row is always present.
+    | OrderedAssistantEvent(String, List[CallEvent], Usage, String)
 
 pub type CallEvent: codec + send {
     name: String,
@@ -420,6 +465,10 @@ pub type EntryDetail: codec + send =
     DisplayLine
     | AssistantCalls(List[Call])
     | AssistantCallIds(List[String])
+    // The private half of an OrderedAssistantEvent: the layout verbatim, the
+    // bytes of non-public message parts in layout order, the call ids or
+    // arguments the view cannot hold, and the answer's prefix.
+    | OrderedAssistantDetail(List[Part], String, List[(Option[String], OrderedArgs)], Bytes)
     | ResultDetail(Option[Outcome], ResultText)
     | CompressedResultDetail(Bytes)
 
@@ -451,6 +500,7 @@ pub type Handles: shareable + send {
     views: store.Table[u64, View],
     readers: store.Table[Bytes, bool],
     fork_parent: store.Table[u64, ForkParent],
+    abandoned: store.Table[u64, u64],
     fork_cuts: store.Table[u64, u64],
     mcp_catalog: store.Table[String, mcp_tools.Remote],
     triggers: runner.triggers.Tables,
@@ -640,6 +690,7 @@ pub fn declare_tables(mut d: store.Declare) -> Result[Handles, store.Error] {
         views: declare_table(mut d, views_name())?,
         readers: declare_table(mut d, "harness.readers")?,
         fork_parent: declare_table(mut d, "harness.fork_parent")?,
+        abandoned: declare_table(mut d, "harness.abandoned")?,
         fork_cuts: declare_table(mut d, "harness.fork_cuts")?,
         mcp_catalog: take mcp_catalog,
         triggers: take trigger_tables,
@@ -804,50 +855,10 @@ pub fn background[G: send](
     )
 }
 
-// The standard provider path. The model effect's body is encoded straight
-// from history, with the same bytes and refusals as `provider.body` of the
-// structured request, and handed to `send`. `model` names the provider model
-// for a port; None leaves the effect to the agent's `model` callback.
-pub type Standard[G: send]: send {
-    model: StaticFn[fn(G) -> Option[provider.Model]],
-    send: StaticFn[
-        fn(
-            G,
-            take provider.Prepared,
-            mut Option[preview.Source],
-        ) -> Result[Answer, ModelFault] waits,
-    ],
-}
-
 pub type Agent[G: send, App: inert + send]: send {
     name: String,
-    route: String,
     app: App,
-    // The model gets a draft source when the effect has a preview target; it may
-    // ignore it.
-    model: StaticFn[
-        fn(G, take Request, mut Option[preview.Source]) -> Result[Answer, ModelFault] waits,
-    ],
-    summarizer: Option[
-        StaticFn[
-            fn(G, take Request, mut Option[preview.Source]) -> Result[Answer, ModelFault] waits,
-        ],
-    ],
-    // Model and keep-warm effects take this path when it names a model, unless a
-    // hedge race or a custom summarizer applies.
-    standard: Option[Standard[G]],
-    charge: ChargeSafety,
-    keep_warm: Option[KeepWarm],
-    hedged_model: Option[
-        StaticFn[
-            fn(
-                G,
-                take Request,
-                mut Option[preview.Source],
-                Hedge,
-            ) -> Result[Answer, ModelFault] waits,
-        ],
-    ],
+    backend: Backend[G],
     // Words a settled outcome for the model, once, in the transaction that
     // appends the result. Bounded like a gate; absent, failing, overrunning or
     // oversized, the standard `worded` text is recorded instead.
@@ -865,27 +876,17 @@ pub type Agent[G: send, App: inert + send]: send {
     sections: List[Section[App]],
     reactions: List[After[App]],
     limits: Limits,
-    background: Option[Background[G]],
 }
 
 pub fn agent[G: send, App: inert + send](
     take name: String,
-    take route: String,
-    model: StaticFn[
-        fn(G, take Request, mut Option[preview.Source]) -> Result[Answer, ModelFault] waits,
-    ],
+    take backend: Backend[G],
     take app: App,
 ) -> Agent[G, App] {
     Agent(
         name: take name,
-        route: take route,
         app: take app,
-        model: model,
-        summarizer: None,
-        standard: None,
-        charge: RequireGuarantee,
-        keep_warm: None,
-        hedged_model: None,
+        backend: take backend,
         presenter: None,
         pressure: None,
         prompt_view: None,
@@ -912,7 +913,6 @@ pub fn agent[G: send, App: inert + send](
             ingress: 16u64,
             no_progress: Bounded(3u64),
         ),
-        background: None,
     )
 }
 
@@ -1590,10 +1590,14 @@ pub fn open_session(
     take model: String,
     take narrow: Narrow,
 ) -> Result[(), Refused] {
-    if let Some(_) = kept(store.fetch(tx, h.session, 0u64))? {
+    if let Some(old) = kept(store.fetch(tx, h.session, 0u64))? {
+        if option.is_some(old.binding) {
+            return Error(Conflict)
+        }
         return Ok(())
     }
     let s = Session(
+        binding: None,
         model: take model,
         tools_narrow: take narrow,
         admitted: list.new(),
@@ -1697,7 +1701,7 @@ pub fn export(
                 },
                 _ => (),
             }
-            list.push(mut log, take e)
+            list.push(mut log, portable(take e))
         }
         if list.len(open) > 0u64 {
             return Error(Conflict)
@@ -1735,7 +1739,7 @@ pub fn export(
             },
             _ => (),
         }
-        list.push(mut log, take e)
+        list.push(mut log, portable(take e))
     }
     if list.len(open) > 0u64 {
         return Error(Conflict)
@@ -1789,6 +1793,7 @@ pub fn adopt(mut tx: store.Tx, h: Handles, take p: Prefix) -> Result[(), Refused
         kept(store.put(mut tx, h.frames, f.base, clone(f.frame)))?
     }
     let mut s = Session(
+        binding: None,
         model: take model,
         tools_narrow: take narrow,
         admitted: list.new(),
@@ -1804,8 +1809,8 @@ pub fn adopt(mut tx: store.Tx, h: Handles, take p: Prefix) -> Result[(), Refused
         warm: None,
     )
     kept(store.put(mut tx, h.meta, META_OVERFLOW_ENTRIES, 0u64))?
-    for e in log {
-        let _ = put_entry(mut tx, h, mut s, e)?
+    for take e in take log {
+        let _ = put_entry(mut tx, h, mut s, portable(take e))?
     }
     for cut in cuts {
         kept(store.put(mut tx, h.fork_cuts, cut, cut))?

@@ -20,12 +20,14 @@ export type Usage = {
   cache_read: number;
   cache_write: number;
   reasoning: number;
+  known: boolean;
   input_excludes_cache?: boolean;
 };
 export type View =
   | { Status: string }
   | { Line: [string, string] }
   | { AssistantEvent: [string, CallEvent[], Usage] }
+  | { OrderedAssistantEvent: [string, CallEvent[], Usage, string] }
   | { SettledAssistantEvent: [string, CallEvent[], Usage, string] }
   | { ToolEvent: [string, string, string, boolean] };
 export type Shown = { at: number; line: View };

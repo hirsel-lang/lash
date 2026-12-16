@@ -9,8 +9,12 @@ fn append[G: send, App: inert + send](
     take e: Entry,
 ) -> Result[u64, Refused] {
     let at = put_entry(mut tx, h, mut s, e)?
+    if list.len(a.reactions) == 0u64 {
+        return Ok(at)
+    }
+    let visible = portable(take e)
     for r in a.reactions {
-        if !reacted(mut tx, h, a.app, r, at, e, a.limits) {
+        if !reacted(mut tx, h, a.app, r, at, visible, a.limits) {
             let _ = put_entry(
                 mut tx,
                 h,
@@ -93,7 +97,7 @@ fn finish(
     run.phase = Finished(take why)
     kept(store.put(mut tx, h.runs, id, run))?
     s.active_run = None
-    if !queue_empty(tx, h)? {
+    if !paused(s) && !queue_empty(tx, h)? {
         let _ = arm_kick(mut tx, h, w)?
     } else if let Some((config, answered_ms)) = warm {
         s.warm_left = config.requests
@@ -132,6 +136,26 @@ pub fn cancel(
     let mut s = session_of(tx, h)?
     if s.active_run != Some(id) {
         return Error(Malformed("inactive run"))
+    }
+    // A round publishes all its results together. A cancelled open round
+    // remains auditable but none of its calls can enter a later prompt.
+    if option.is_some(s.binding) {
+        let abandoned = match run.phase {
+            AnswerReady(round, _) | AwaitingRound(round, _) => {
+                let key = EffectKey(run: id, round: round, kind: MODEL, ordinal: 0u64)
+                let Some(model) = kept(fetch_effect(tx, h, key))? else {
+                    return Error(Storage)
+                }
+                let ModelAt(at) = view model.phase else {
+                    return Error(Storage)
+                }
+                Some(at)
+            },
+            _ => None,
+        }
+        if let Some(at) = abandoned {
+            kept(store.put(mut tx, h.abandoned, at, at))?
+        }
     }
     match run.phase {
         Summarizing => {
@@ -222,7 +246,8 @@ fn cancel_effect(
     e.phase = if charged_model(key.kind) {
         spend.reserved -= e.reserve
         if dispatched {
-            spend.unresolved += e.reserve;
+            spend.unresolved = add_usage(spend.unresolved, e.reserve)?;
+            meter_model(mut tx, h, unknown_usage())?;
             Doubted
         } else {
             Settled(ModelFailed(Rejected("run cancelled")))
@@ -1285,6 +1310,7 @@ fn prepare_request_with[G: send, App: inert + send](
     from_settle: bool,
 ) -> Result[(), Refused] {
     let mut run = take r
+    require_backend(mut tx, s, a.backend, run.caller)?
     let planned = plan(mut tx, h, a, mut s)?
     if session_dirty || planned {
         kept(put_session(mut tx, h, clone(s), planned))?
@@ -1293,8 +1319,8 @@ fn prepare_request_with[G: send, App: inert + send](
     let key = EffectKey(run: id, round: run.round, kind: MODEL, ordinal: 0u64)
     let now_ms = now(mut tx)
     let origin = store.info(mut tx).id
-    let job: Option[JobBind] = match a.background {
-        Some(
+    let job: Option[JobBind] = match view a.backend.delivery {
+        Ticketed(
             bg,
         ) => Some(JobBind(
             adapter: clone(bg.adapter),
@@ -1304,17 +1330,17 @@ fn prepare_request_with[G: send, App: inert + send](
             branch: origin.branch,
             fingerprint: list.new(),
         )),
-        None => None,
+        Direct(_) => None,
     }
-    let model_ms = match a.background {
-        Some(bg) => bg.deadline_ms,
-        None => a.limits.model_ms,
+    let model_ms = match view a.backend.delivery {
+        Ticketed(bg) => bg.deadline_ms,
+        Direct(_) => a.limits.model_ms,
     }
     let deadline = int.saturating_add(now_ms, model_ms)
     let cutoff = Cutoff(
         frame: s.frame,
         tail_pos: s.next_pos - 1u64,
-        route: clone(a.route),
+        route: clone(a.backend.route),
         policy: 0u64,
         tools_pos: clone(s.active_tools_pos),
         omit: take omit,
@@ -1336,7 +1362,7 @@ fn prepare_request_with[G: send, App: inert + send](
         repeat: if background {
             Once
         } else {
-            repeat_of(a.charge)
+            clone(a.backend.repeat)
         },
         deadline: deadline,
         phase: Pending,
@@ -1429,7 +1455,7 @@ fn derive_calls[G: send, App: inert + send](
 ) -> Result[(), Refused] {
     let mut run = take r
     if list.len(calls) == 0u64 {
-        let warm = match a.keep_warm {
+        let warm = match a.backend.warm {
             Some(config) => Some((config, answered_ms)),
             None => None,
         }
@@ -2041,10 +2067,12 @@ fn model_closed(
         return Ok(())
     }
     let mut run = take found
-    run.spend.reserved -= reserve
-    if doubted {
-        run.spend.unresolved += reserve
+    let charge: Charge = if doubted {
+        Unresolved
+    } else {
+        NoCharge
     }
+    account_for(mut tx, h, mut run.spend, reserve, charge)?
     let mut s = session_of(tx, h)?
     let why = if interrupted {
         string.from(EFFECT_INTERRUPTED)

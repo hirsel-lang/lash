@@ -1,0 +1,1142 @@
+// The streamed OpenAI Responses answer of a ChatGPT plan call. The reducer is
+// pure: the transport feeds response chunks to `plan_feed` and asks
+// `plan_answer` for the result. Text deltas only drive the ephemeral preview.
+// Output items are assembled by output index and become an answer only after a
+// valid `response.completed`. An item alone, `[DONE]`, EOF, `response.incomplete`,
+// `response.failed`, an `error` event or a refusal never yields an answer.
+//
+// Every failure after dispatch is a typed plan fault. It carries the usage a
+// terminal reported, otherwise its charge stays unresolved. No provider text
+// enters a fault. Private helpers carry a `ps_` prefix because module provider
+// spans several files.
+
+// Bounds on one plan stream. Only the assembled items stay in memory. Event,
+// stream and terminal bytes are measured, never retained.
+type PsLimits: send {
+    // Every response byte, deltas and repeated item and terminal output included.
+    stream_bytes: u64,
+    // One SSE line or event's data. The terminal repeats the whole escaped output.
+    event_bytes: u64,
+    // Decoded output_text across all message items.
+    text_bytes: u64,
+    items: u64,
+    calls: u64,
+    // The raw arguments of one call.
+    args_bytes: u64,
+    // Encrypted reasoning and returned summaries across all reasoning items.
+    reasoning_bytes: u64,
+    // The stored answer: text, ids, names, arguments, phases and replay fields.
+    receipt_bytes: u64,
+}
+
+// The receipt bound caps the payload. A terminal event holds that payload once
+// more, JSON-escaped, so the event bound allows six bytes per payload byte plus framing.
+// Each token delta costs about 200 bytes of event framing, so the stream bound
+// covers a full text answer delivered one token per event, plus its repeats.
+fn ps_limits() -> PsLimits {
+    PsLimits(
+        stream_bytes: 67108864u64,
+        event_bytes: 8388608u64,
+        text_bytes: 262144u64,
+        items: 96u64,
+        calls: 32u64,
+        args_bytes: 65536u64,
+        reasoning_bytes: 262144u64,
+        receipt_bytes: 1048576u64,
+    )
+}
+
+// Per stored part, the receipt bound also charges this much framing.
+const PS_PART_OVERHEAD: u64 = 16u64
+
+type PsKind: send + key = PsMessage | PsCall | PsReasoning
+
+// One content part of a message. A refusal keeps no text.
+type PsPart: send {
+    refusal: bool,
+    text: String,
+}
+
+type PsItem: send {
+    id: String,
+    kind: PsKind,
+    // output_item.done or the terminal delivered the whole item.
+    done: bool,
+    // The item's status is completed, or absent.
+    finished: bool,
+    phase: String,
+    parts: List[PsPart],
+    call_id: String,
+    name: String,
+    args: String,
+    encrypted: String,
+    summaries: List[String],
+}
+
+// One plan answer being read. It lives only in the worker's memory.
+pub opaque type PlanStream: send {
+    request_id: String,
+    limits: PsLimits,
+    dec: std.sse.Decoder,
+    items: List[PsItem],
+    seen: u64,
+    // Decoded text currently held across items.
+    text_held: u64,
+    sequence: Option[u64],
+    response_id: String,
+    usage: Option[lash.Usage],
+    // Gateway offsets count a contiguous prefix of the eventual public text.
+    // Preview only the first public message and its first part.
+    preview_item: Option[u64],
+    // Text deltas of the chunk being fed, for the preview.
+    fresh: String,
+    answer: Option[lash.Answer],
+    fault: Option[lash.ModelFault],
+}
+
+pub fn plan_stream(request_id: String) -> PlanStream {
+    ps_stream(request_id, ps_limits())
+}
+
+fn ps_stream(request_id: String, take limits: PsLimits) -> PlanStream {
+    let dec = std.sse.decoder(limits.event_bytes)
+    PlanStream(
+        request_id: string.from(request_id),
+        limits: take limits,
+        dec: take dec,
+        items: list.new(),
+        seen: 0u64,
+        text_held: 0u64,
+        sequence: None,
+        response_id: string.new(),
+        usage: None,
+        preview_item: None,
+        fresh: string.new(),
+        answer: None,
+        fault: None,
+    )
+}
+
+// Feeds one response chunk. Answers true once a successful terminal has been
+// read; later chunks are ignored. A failure is final: every later call returns
+// the same fault.
+pub fn plan_feed(
+    mut st: PlanStream,
+    data: Bytes,
+    mut sink: Option[preview.Source],
+) -> Result[bool, lash.ModelFault] {
+    if let Some(f) = st.fault {
+        return Error(clone(f))
+    }
+    if option.is_some(st.answer) {
+        return Ok(true)
+    }
+    let seen = match int.checked_add(st.seen, list.len(data)) {
+        Some(n) => n,
+        None => return ps_fail(mut st, "limit", "stream_bytes", ChangeRequest),
+    }
+    st.seen = seen
+    if seen > st.limits.stream_bytes {
+        return ps_fail(mut st, "limit", "stream_bytes", ChangeRequest)
+    }
+    let mut dec = replace(mut st.dec, std.sse.decoder(0u64))
+    let fed = std.sse.feed(
+        mut dec,
+        data,
+        fn(name: Bytes, body: Bytes, id: Bytes) -> std.sse.FeedControl[lash.ModelFault] {
+            match ps_event(mut st, name, body) {
+                Ok(()) => if option.is_some(st.answer) {
+                    Stop
+                } else {
+                    Continue
+                },
+                Error(take why) => Fail(take why),
+            }
+        },
+    )
+    st.dec = take dec
+    let fresh = replace(mut st.fresh, string.new())
+    if string.byte_len(fresh) > 0u64 {
+        if let Some(mut out) = sink {
+            preview.delta(mut out, fresh)
+        }
+    }
+    match take fed {
+        Ok(_) => Ok(option.is_some(st.answer)),
+        Error(Decode(TooLarge, _)) => ps_fail(mut st, "limit", "event_bytes", ChangeRequest),
+        Error(Decode(_, _)) => ps_fail(mut st, "stream", "malformed", OutcomeUnknown),
+        Error(Callback(take why, _)) => {
+            st.fault = Some(clone(why))
+            Error(take why)
+        },
+    }
+}
+
+// The answer of a stream that read a successful terminal. EOF before one is a
+// stream interruption with unresolved spend.
+pub fn plan_answer(take st: PlanStream) -> Result[lash.Answer, lash.ModelFault] {
+    if let Some(f) = st.fault {
+        return Error(clone(f))
+    }
+    if !option.is_some(st.answer) {
+        return Error(ps_fault(st, "stream", "interrupted", OutcomeUnknown))
+    }
+    let PlanStream(answer: take answer, ..) = take st
+    match take answer {
+        Some(take a) => Ok(take a),
+        None => fail("plan stream: answer vanished"),
+    }
+}
+
+// ---- faults ----
+
+fn ps_charge(st: PlanStream) -> lash.Charge {
+    match st.usage {
+        Some(u) => Report(clone(u)),
+        None => Unresolved,
+    }
+}
+
+fn ps_fault(
+    st: PlanStream,
+    shape: String,
+    code: String,
+    recovery: lash.Recovery,
+) -> lash.ModelFault {
+    plan_fault(200u16, shape, code, "", st.request_id, recovery, ps_charge(st))
+}
+
+fn ps_fail[T](
+    mut st: PlanStream,
+    shape: String,
+    code: String,
+    recovery: lash.Recovery,
+) -> Result[T, lash.ModelFault] {
+    let f = ps_fault(st, shape, code, recovery)
+    st.fault = Some(clone(f))
+    Error(take f)
+}
+
+fn ps_bad(st: PlanStream, code: String) -> lash.ModelFault {
+    ps_fault(st, "stream", code, OutcomeUnknown)
+}
+
+fn ps_limit(st: PlanStream, code: String) -> lash.ModelFault {
+    ps_fault(st, "limit", code, ChangeRequest)
+}
+
+// ---- events ----
+
+// A terminal may repeat every finalized output byte. Keep the envelope
+// separate and visit the raw array while the cursor still borrows it.
+// The terminal's key order is immaterial, including usage after output.
+fn ps_envelope(s: String, visit: scoped fn(String)) -> Result[String, std.json.Error] {
+    std.json.decode(
+        s,
+        fn(input: String, mut c: std.json.Cursor) -> Result[String, std.json.Error] {
+            let mut head = std.json.record_of(
+                input,
+                mut c,
+                string.from("{"),
+                fn(
+                    key: String,
+                    src: String,
+                    mut cursor: std.json.Cursor,
+                    mut out: String,
+                ) -> Result[(), std.json.Error] {
+                    if string.byte_len(out) > 1u64 {
+                        string.push(mut out, ",")
+                    }
+                    std.json.push_quoted(mut out, key)
+                    string.push(mut out, ":")
+                    if key != "response" {
+                        let value = std.json.read_raw(src, mut cursor)?
+                        string.push(mut out, value)
+                        return Ok(())
+                    }
+                    let mut response = std.json.record_of(
+                        src,
+                        mut cursor,
+                        string.from("{"),
+                        fn(
+                            field: String,
+                            wire: String,
+                            mut inner: std.json.Cursor,
+                            mut kept: String,
+                        ) -> Result[(), std.json.Error] {
+                            if string.byte_len(kept) > 1u64 {
+                                string.push(mut kept, ",")
+                            }
+                            std.json.push_quoted(mut kept, field)
+                            string.push(mut kept, ":")
+                            let raw = std.json.read_raw(wire, mut inner)?
+                            if field == "output" {
+                                visit(raw)
+                                string.push(mut kept, "null")
+                            } else {
+                                string.push(mut kept, raw)
+                            }
+                            Ok(())
+                        },
+                    )?
+                    string.push(mut response, "}")
+                    string.push(mut out, response)
+                    Ok(())
+                },
+            )?
+            string.push(mut head, "}")
+            Ok(take head)
+        },
+    )
+}
+
+fn ps_reconcile(
+    mut st: PlanStream,
+    wire: String,
+    i: u64,
+    streamed: u64,
+) -> Result[(), lash.ModelFault] {
+    region r {
+        let Ok(node) = std.json.parse(r, wire) else {
+            return Error(ps_bad(st, "malformed"))
+        }
+        let mut got = ps_item(st, node)?
+        if streamed == 0u64 {
+            got.done = true
+            return ps_adopt(mut st, take got)
+        }
+        if i >= streamed {
+            return Error(ps_bad(st, "contradiction"))
+        }
+        if let Error(code) = ps_merge(mut st.items[i], take got, true) {
+            return Error(ps_bad(st, code))
+        }
+        ps_measure(mut st)
+    }
+}
+
+fn ps_output(mut st: PlanStream, wire: String) -> Result[(), lash.ModelFault] {
+    if wire == "null" {
+        return Ok(())
+    }
+    let streamed = list.len(st.items)
+    let mut count = 0u64
+    let mut fault: Option[lash.ModelFault] = None
+    let checked = std.json.decode(
+        wire,
+        fn(src: String, mut cursor: std.json.Cursor) -> Result[(), std.json.Error] {
+            let mut units: List[()] = list.new()
+            std.json.list_of(
+                mut units,
+                src,
+                mut cursor,
+                fn(s: String, mut c: std.json.Cursor) -> Result[(), std.json.Error] {
+                    let item = std.json.read_raw(s, mut c)?
+                    if let Error(take why) = ps_reconcile(mut st, item, count, streamed) {
+                        fault = Some(take why)
+                        return Error(Syntax(0u64))
+                    }
+                    count += 1u64
+                    Ok(())
+                },
+            )
+        },
+    )
+    if let Some(take why) = take fault {
+        return Error(take why)
+    }
+    if let Error(_) = checked {
+        return Error(ps_bad(st, "malformed"))
+    }
+    if streamed > 0u64 && count > 0u64 && count != streamed {
+        return Error(ps_bad(st, "contradiction"))
+    }
+    Ok(())
+}
+
+fn ps_event(mut st: PlanStream, name: Bytes, data: Bytes) -> Result[(), lash.ModelFault] {
+    if option.is_some(st.answer) {
+        return Ok(())
+    }
+    let Some(s) = string.view_utf8(data) else {
+        return Error(ps_bad(st, "malformed"))
+    }
+    if s == "[DONE]" {
+        return Error(ps_bad(st, "interrupted"))
+    }
+    // Only lifecycle events contain a response object. Keep delta events
+    // on the direct parser, including unnamed data-only events.
+    let mut envelope = string.new()
+    if string.find(s, 0u64, "\"response\"") != None || string.find(s, 0u64, "\\u") != None {
+        let Ok(take small) = ps_envelope(s, fn(_raw: String) {}) else {
+            return Error(ps_bad(st, "malformed"))
+        }
+        envelope = take small
+    }
+    let input = if string.byte_len(envelope) == 0u64 {
+        s
+    } else {
+        view envelope
+    }
+    region r {
+        let Ok(x) = std.json.parse(r, input) else {
+            return Error(ps_bad(st, "malformed"))
+        }
+        if let Error(_) = unambiguous_object(x) {
+            return Error(ps_bad(st, "malformed"))
+        }
+        let Some(take kind) = str_at(x, "/type") else {
+            return Error(ps_bad(st, "malformed"))
+        }
+        let named = match string.view_utf8(name) {
+            Some(n) => n == "message" || n == kind,
+            None => false,
+        }
+        if !named {
+            return Error(ps_bad(st, "malformed"))
+        }
+        if let Some(node) = std.json.pointer(x, "/sequence_number") {
+            let Some(n) = std.json.as_u64(node) else {
+                return Error(ps_bad(st, "protocol"))
+            }
+            if let Some(last) = st.sequence {
+                if n <= last {
+                    return Error(ps_bad(st, "protocol"))
+                }
+            }
+            st.sequence = Some(n)
+        }
+        if kind == "response.created"
+            || kind == "response.in_progress"
+            || kind == "response.queued" {
+            ps_response(mut st, x)
+        } else if kind == "response.output_item.added" {
+            ps_added(mut st, x)
+        } else if kind == "response.output_item.done" {
+            ps_done(mut st, x)
+        } else if kind == "response.content_part.added" {
+            ps_part_added(mut st, x)
+        } else if kind == "response.output_text.delta" {
+            ps_text_delta(mut st, x)
+        } else if kind == "response.output_text.done" {
+            ps_text_done(mut st, x)
+        } else if kind == "response.function_call_arguments.delta" {
+            ps_args_delta(mut st, x)
+        } else if kind == "response.function_call_arguments.done" {
+            ps_args_done(mut st, x)
+        } else if kind == "response.completed" {
+            ps_completed(mut st, x, s)
+        } else if kind == "response.incomplete" {
+            ps_incomplete(mut st, x)
+        } else if kind == "response.failed" {
+            ps_terminal(mut st, x, "failed")?
+            Error(plan_error_object(200u16, x, st.request_id, StreamEvent, ps_charge(st)))
+        } else if kind == "error" {
+            let Ok(take found) = reported_usage(x) else {
+                return Error(ps_bad(st, "bad_usage"))
+            }
+            st.usage = take found
+            Error(plan_error_object(200u16, x, st.request_id, StreamEvent, ps_charge(st)))
+        } else {
+            // Refusal and reasoning deltas, annotations and event types added
+            // later carry nothing the answer keeps. The item that owns them
+            // arrives whole in output_item.done.
+            Ok(())
+        }
+    }
+}
+
+// The response id stays the same across the stream.
+fn ps_response(mut st: PlanStream, x: std.json.Json) -> Result[(), lash.ModelFault] {
+    let Some(resp) = std.json.pointer(x, "/response") else {
+        return Error(ps_bad(st, "malformed"))
+    }
+    if let Error(_) = unambiguous_object(resp) {
+        return Error(ps_bad(st, "malformed"))
+    }
+    let Some(take id) = str_at(resp, "/id") else {
+        return Ok(())
+    }
+    if !valid_response_id(id) {
+        return Error(ps_bad(st, "protocol"))
+    }
+    if string.byte_len(st.response_id) == 0u64 {
+        st.response_id = take id
+        return Ok(())
+    }
+    if st.response_id != id {
+        return Error(ps_bad(st, "contradiction"))
+    }
+    Ok(())
+}
+
+// Reads one output item as far as it goes. Added items are partial; done and
+// terminal items are whole. Completeness is checked at the terminal.
+fn ps_item(st: PlanStream, x: std.json.Json) -> Result[PsItem, lash.ModelFault] {
+    if let Error(_) = unambiguous_object(x) {
+        return Error(ps_bad(st, "malformed"))
+    }
+    let Some(take kind_name) = str_at(x, "/type") else {
+        return Error(ps_bad(st, "malformed"))
+    }
+    let kind = if kind_name == "message" {
+        PsMessage
+    } else if kind_name == "function_call" {
+        PsCall
+    } else if kind_name == "reasoning" {
+        PsReasoning
+    } else {
+        return Error(ps_fault(st, "stream", "unsupported_item", ChangeRequest))
+    }
+    let Some(take id) = str_at(x, "/id") else {
+        return Error(ps_bad(st, "protocol"))
+    }
+    if !valid_id(id) {
+        return Error(ps_bad(st, "protocol"))
+    }
+    let finished = match std.json.pointer(x, "/status") {
+        None => true,
+        Some(Null) => true,
+        Some(Str(_)) => str_at(x, "/status") == Some("completed"),
+        Some(_) => return Error(ps_bad(st, "malformed")),
+    }
+    let mut item = PsItem(
+        id: take id,
+        kind: kind,
+        done: false,
+        finished: finished,
+        phase: string.new(),
+        parts: list.new(),
+        call_id: string.new(),
+        name: string.new(),
+        args: string.new(),
+        encrypted: string.new(),
+        summaries: list.new(),
+    )
+    match item.kind {
+        PsMessage => ps_read_message(st, mut item, x)?,
+        PsCall => ps_read_call(st, mut item, x)?,
+        PsReasoning => ps_read_reasoning(st, mut item, x)?,
+    }
+    Ok(take item)
+}
+
+fn ps_text_or_absent(
+    st: PlanStream,
+    x: std.json.Json,
+    p: String,
+) -> Result[Option[String], lash.ModelFault] {
+    match std.json.pointer(x, p) {
+        None => Ok(None),
+        Some(Null) => Ok(None),
+        Some(Str(_)) => Ok(str_at(x, p)),
+        Some(_) => Error(ps_bad(st, "malformed")),
+    }
+}
+
+fn ps_read_message(
+    st: PlanStream,
+    mut item: PsItem,
+    x: std.json.Json,
+) -> Result[(), lash.ModelFault] {
+    if str_at(x, "/role") != Some("assistant") {
+        return Error(ps_bad(st, "protocol"))
+    }
+    if let Some(take phase) = ps_text_or_absent(st, x, "/phase")? {
+        if phase != "commentary" && phase != "final_answer" {
+            return Error(ps_fault(st, "stream", "unsupported_phase", ChangeRequest))
+        }
+        item.phase = take phase
+    }
+    let parts = match std.json.pointer(x, "/content") {
+        None => return Ok(()),
+        Some(Null) => return Ok(()),
+        Some(Arr(parts)) => parts,
+        Some(_) => return Error(ps_bad(st, "malformed")),
+    }
+    for i in 0u64 .. seq.len(parts) {
+        let Some(part) = indexed.get(parts, i) else {
+            continue
+        }
+        if let Error(_) = unambiguous_object(part) {
+            return Error(ps_bad(st, "malformed"))
+        }
+        let Some(take part_kind) = str_at(part, "/type") else {
+            return Error(ps_bad(st, "malformed"))
+        }
+        if part_kind == "output_text" {
+            let Some(take text) = str_at(part, "/text") else {
+                return Error(ps_bad(st, "malformed"))
+            }
+            list.push(mut item.parts, PsPart(refusal: false, text: take text))
+        } else if part_kind == "refusal" {
+            list.push(mut item.parts, PsPart(refusal: true, text: string.new()))
+        } else {
+            return Error(ps_fault(st, "stream", "unsupported_item", ChangeRequest))
+        }
+    }
+    Ok(())
+}
+
+fn ps_read_call(st: PlanStream, mut item: PsItem, x: std.json.Json) -> Result[(), lash.ModelFault] {
+    if let Some(take call_id) = ps_text_or_absent(st, x, "/call_id")? {
+        item.call_id = take call_id
+    }
+    if let Some(take name) = ps_text_or_absent(st, x, "/name")? {
+        item.name = take name
+    }
+    if let Some(take args) = ps_text_or_absent(st, x, "/arguments")? {
+        if string.byte_len(args) > st.limits.args_bytes {
+            return Error(ps_limit(st, "args_bytes"))
+        }
+        item.args = take args
+    }
+    if string.byte_len(item.call_id) > 0u64 && !valid_id(item.call_id) {
+        return Error(ps_bad(st, "protocol"))
+    }
+    if string.byte_len(item.name) > 0u64 && !valid_tool_name(item.name) {
+        return Error(ps_bad(st, "protocol"))
+    }
+    Ok(())
+}
+
+// Reasoning keeps only what replay needs: its encrypted content and any
+// returned summaries. Raw reasoning text is never kept.
+fn ps_read_reasoning(
+    st: PlanStream,
+    mut item: PsItem,
+    x: std.json.Json,
+) -> Result[(), lash.ModelFault] {
+    if let Some(take sealed) = ps_text_or_absent(st, x, "/encrypted_content")? {
+        item.encrypted = take sealed
+    }
+    let summary = match std.json.pointer(x, "/summary") {
+        None => return Ok(()),
+        Some(Null) => return Ok(()),
+        Some(Arr(summary)) => summary,
+        Some(_) => return Error(ps_bad(st, "malformed")),
+    }
+    for i in 0u64 .. seq.len(summary) {
+        let Some(part) = indexed.get(summary, i) else {
+            continue
+        }
+        if let Error(_) = unambiguous_object(part) {
+            return Error(ps_bad(st, "malformed"))
+        }
+        if str_at(part, "/type") != Some("summary_text") {
+            return Error(ps_fault(st, "stream", "unsupported_item", ChangeRequest))
+        }
+        let Some(take text) = str_at(part, "/text") else {
+            return Error(ps_bad(st, "malformed"))
+        }
+        list.push(mut item.summaries, take text)
+    }
+    Ok(())
+}
+
+fn ps_reasoning_bytes(item: PsItem) -> u64 {
+    let mut n = string.byte_len(item.encrypted)
+    for s in item.summaries {
+        n += string.byte_len(s)
+    }
+    n
+}
+
+fn ps_text_bytes(item: PsItem) -> u64 {
+    let mut n = 0u64
+    for p in item.parts {
+        n += string.byte_len(p.text)
+    }
+    n
+}
+
+// Admits a new item at the next output index: bounds, unique item id, unique
+// call id.
+fn ps_adopt(mut st: PlanStream, take item: PsItem) -> Result[(), lash.ModelFault] {
+    if list.len(st.items) >= st.limits.items {
+        return Error(ps_limit(st, "items"))
+    }
+    let mut calls = 0u64
+    for have in st.items {
+        if have.id == item.id {
+            return Error(ps_bad(st, "duplicate_item"))
+        }
+        if have.kind == PsCall {
+            calls += 1u64
+            if string.byte_len(item.call_id) > 0u64 && have.call_id == item.call_id {
+                return Error(ps_bad(st, "duplicate_call"))
+            }
+        }
+    }
+    if item.kind == PsCall && calls >= st.limits.calls {
+        return Error(ps_limit(st, "calls"))
+    }
+    if item.kind == PsMessage && item.phase != "commentary" && option.is_none(st.preview_item) {
+        st.preview_item = Some(list.len(st.items))
+        if !item.done && item.phase == "final_answer" && list.len(item.parts) > 0u64 {
+            string.push(mut st.fresh, item.parts[0u64].text)
+        }
+    }
+    list.push(mut st.items, take item)
+    ps_measure(mut st)
+}
+
+// Rechecks the held text and reasoning against their bounds.
+fn ps_measure(mut st: PlanStream) -> Result[(), lash.ModelFault] {
+    let mut text = 0u64
+    let mut reasoning = 0u64
+    for item in st.items {
+        text += ps_text_bytes(item)
+        reasoning += ps_reasoning_bytes(item)
+    }
+    st.text_held = text
+    if text > st.limits.text_bytes {
+        return Error(ps_limit(st, "text_bytes"))
+    }
+    if reasoning > st.limits.reasoning_bytes {
+        return Error(ps_limit(st, "reasoning_bytes"))
+    }
+    Ok(())
+}
+
+fn ps_added(mut st: PlanStream, x: std.json.Json) -> Result[(), lash.ModelFault] {
+    let Some(index) = u64_at(x, "/output_index") else {
+        return Error(ps_bad(st, "protocol"))
+    }
+    if index != list.len(st.items) {
+        return Error(ps_bad(st, "protocol"))
+    }
+    let Some(node) = std.json.pointer(x, "/item") else {
+        return Error(ps_bad(st, "malformed"))
+    }
+    let item = ps_item(st, node)?
+    ps_adopt(mut st, take item)
+}
+
+fn ps_done(mut st: PlanStream, x: std.json.Json) -> Result[(), lash.ModelFault] {
+    let Some(index) = u64_at(x, "/output_index") else {
+        return Error(ps_bad(st, "protocol"))
+    }
+    if index >= list.len(st.items) {
+        return Error(ps_bad(st, "protocol"))
+    }
+    if st.items[index].done {
+        return Error(ps_bad(st, "contradiction"))
+    }
+    let Some(node) = std.json.pointer(x, "/item") else {
+        return Error(ps_bad(st, "malformed"))
+    }
+    let got = ps_item(st, node)?
+    if let Error(code) = ps_merge(mut st.items[index], take got, false) {
+        return Error(ps_bad(st, code))
+    }
+    ps_unique_call(st, index)?
+    ps_measure(mut st)
+}
+
+// A call id first named by output_item.done is still unique.
+fn ps_unique_call(st: PlanStream, index: u64) -> Result[(), lash.ModelFault] {
+    if st.items[index].kind != PsCall || string.byte_len(st.items[index].call_id) == 0u64 {
+        return Ok(())
+    }
+    for i in 0u64 .. list.len(st.items) {
+        if i != index
+            && st.items[i].kind == PsCall
+            && st.items[i].call_id == st.items[index].call_id {
+            return Error(ps_bad(st, "duplicate_call"))
+        }
+    }
+    Ok(())
+}
+
+// Folds a whole item into what the stream holds for the same output index.
+// With `exact`, `have` is already whole: the terminal repeats it and must agree
+// on everything except a complementary encrypted field. Otherwise `have` was
+// built from output_item.added and deltas, and every byte it holds must agree.
+// Answers the fault code of a contradiction.
+fn ps_merge(mut have: PsItem, take got: PsItem, exact: bool) -> Result[(), String] {
+    if have.kind != got.kind || have.id != got.id {
+        return Error("contradiction")
+    }
+    if !ps_same_or_new(have.phase, got.phase, exact)
+        || !ps_same_or_new(have.call_id, got.call_id, exact)
+        || !ps_same_or_new(have.name, got.name, exact)
+        || !ps_same_or_new(have.args, got.args, exact) {
+        return Error("contradiction")
+    }
+    if exact && (have.finished != got.finished || list.len(have.parts) != list.len(got.parts)) {
+        return Error("contradiction")
+    }
+    if list.len(have.parts) > list.len(got.parts) {
+        return Error("contradiction")
+    }
+    for i in 0u64 .. list.len(have.parts) {
+        if have.parts[i].refusal != got.parts[i].refusal
+            || have.parts[i].text != got.parts[i].text {
+            return Error("contradiction")
+        }
+    }
+    // Encrypted content may arrive on either copy. Two copies must agree.
+    if string.byte_len(have.encrypted) > 0u64
+        && string.byte_len(got.encrypted) > 0u64
+        && have.encrypted != got.encrypted {
+        return Error("contradiction")
+    }
+    if list.len(have.summaries) > 0u64 && list.len(got.summaries) > 0u64 {
+        if list.len(have.summaries) != list.len(got.summaries) {
+            return Error("contradiction")
+        }
+        for i in 0u64 .. list.len(have.summaries) {
+            if have.summaries[i] != got.summaries[i] {
+                return Error("contradiction")
+            }
+        }
+    }
+    let PsItem(
+        finished: finished,
+        phase: take phase,
+        parts: take parts,
+        call_id: take call_id,
+        name: take name,
+        args: take args,
+        encrypted: take encrypted,
+        summaries: take summaries,
+        ..,
+    ) = take got
+    have.done = true
+    have.finished = finished
+    if string.byte_len(have.phase) == 0u64 {
+        have.phase = take phase
+    }
+    have.parts = take parts
+    if string.byte_len(have.call_id) == 0u64 {
+        have.call_id = take call_id
+    }
+    if string.byte_len(have.name) == 0u64 {
+        have.name = take name
+    }
+    if string.byte_len(have.args) == 0u64 {
+        have.args = take args
+    }
+    if string.byte_len(have.encrypted) == 0u64 {
+        have.encrypted = take encrypted
+    }
+    if list.len(have.summaries) == 0u64 {
+        have.summaries = take summaries
+    }
+    Ok(())
+}
+
+// Two copies of one field agree. A partial copy may lack it; a whole one may
+// not differ.
+fn ps_same_or_new(have: String, got: String, exact: bool) -> bool {
+    if have == got {
+        return true
+    }
+    !exact && string.byte_len(have) == 0u64
+}
+
+// The open item a delta event names, by output index and item id.
+fn ps_open(st: PlanStream, x: std.json.Json, kind: PsKind) -> Result[u64, lash.ModelFault] {
+    let Some(index) = u64_at(x, "/output_index") else {
+        return Error(ps_bad(st, "protocol"))
+    }
+    if index >= list.len(st.items) {
+        return Error(ps_bad(st, "protocol"))
+    }
+    if st.items[index].done || st.items[index].kind != kind {
+        return Error(ps_bad(st, "protocol"))
+    }
+    if let Some(take id) = str_at(x, "/item_id") {
+        if id != st.items[index].id {
+            return Error(ps_bad(st, "contradiction"))
+        }
+    }
+    Ok(index)
+}
+
+// The content part a text event names. A delta may open the next part.
+fn ps_part(
+    mut st: PlanStream,
+    at: u64,
+    x: std.json.Json,
+    open: bool,
+) -> Result[u64, lash.ModelFault] {
+    let Some(content) = u64_at(x, "/content_index") else {
+        return Error(ps_bad(st, "protocol"))
+    }
+    let n = list.len(st.items[at].parts)
+    if content == n && open {
+        list.push(mut st.items[at].parts, PsPart(refusal: false, text: string.new()))
+        return Ok(content)
+    }
+    if content >= n || st.items[at].parts[content].refusal {
+        return Error(ps_bad(st, "protocol"))
+    }
+    Ok(content)
+}
+
+fn ps_part_added(mut st: PlanStream, x: std.json.Json) -> Result[(), lash.ModelFault] {
+    let at = ps_open(st, x, PsMessage)?
+    let Some(content) = u64_at(x, "/content_index") else {
+        return Error(ps_bad(st, "protocol"))
+    }
+    if content != list.len(st.items[at].parts) {
+        return Error(ps_bad(st, "protocol"))
+    }
+    let refusal = match str_at(x, "/part/type") {
+        Some(take k) => if k == "output_text" {
+            false
+        } else if k == "refusal" {
+            true
+        } else {
+            return Error(ps_fault(st, "stream", "unsupported_item", ChangeRequest))
+        },
+        None => return Error(ps_bad(st, "malformed")),
+    }
+    list.push(mut st.items[at].parts, PsPart(refusal: refusal, text: string.new()))
+    Ok(())
+}
+
+fn ps_text_delta(mut st: PlanStream, x: std.json.Json) -> Result[(), lash.ModelFault] {
+    let at = ps_open(st, x, PsMessage)?
+    let content = ps_part(mut st, at, x, true)?
+    let Some(take more) = str_at(x, "/delta") else {
+        return Error(ps_bad(st, "malformed"))
+    }
+    let n = string.byte_len(more)
+    if st.text_held + n > st.limits.text_bytes {
+        return Error(ps_limit(st, "text_bytes"))
+    }
+    st.text_held += n
+    string.push(mut st.items[at].parts[content].text, more)
+    // An omitted phase may still become commentary at output_item.done.
+    if st.preview_item == Some(at) && content == 0u64 && st.items[at].phase == "final_answer" {
+        string.push(mut st.fresh, more)
+    }
+    Ok(())
+}
+
+fn ps_text_done(mut st: PlanStream, x: std.json.Json) -> Result[(), lash.ModelFault] {
+    let at = ps_open(st, x, PsMessage)?
+    let content = ps_part(mut st, at, x, false)?
+    let Some(take text) = str_at(x, "/text") else {
+        return Error(ps_bad(st, "malformed"))
+    }
+    if st.items[at].parts[content].text != text {
+        return Error(ps_bad(st, "contradiction"))
+    }
+    Ok(())
+}
+
+fn ps_args_delta(mut st: PlanStream, x: std.json.Json) -> Result[(), lash.ModelFault] {
+    let at = ps_open(st, x, PsCall)?
+    let Some(take more) = str_at(x, "/delta") else {
+        return Error(ps_bad(st, "malformed"))
+    }
+    if string.byte_len(st.items[at].args) + string.byte_len(more) > st.limits.args_bytes {
+        return Error(ps_limit(st, "args_bytes"))
+    }
+    string.push(mut st.items[at].args, more)
+    Ok(())
+}
+
+fn ps_args_done(mut st: PlanStream, x: std.json.Json) -> Result[(), lash.ModelFault] {
+    let at = ps_open(st, x, PsCall)?
+    let Some(take args) = str_at(x, "/arguments") else {
+        return Error(ps_bad(st, "malformed"))
+    }
+    if st.items[at].args != args {
+        return Error(ps_bad(st, "contradiction"))
+    }
+    Ok(())
+}
+
+// ---- terminals ----
+
+fn ps_terminal(
+    mut st: PlanStream,
+    x: std.json.Json,
+    status: String,
+) -> Result[(), lash.ModelFault] {
+    let Some(resp) = std.json.pointer(x, "/response") else {
+        return Error(ps_bad(st, "malformed"))
+    }
+    if let Error(_) = unambiguous_object(resp) {
+        return Error(ps_bad(st, "malformed"))
+    }
+    match reported_usage(resp) {
+        Ok(take found) => {
+            st.usage = take found
+        },
+        Error(_) => return Error(ps_bad(st, "bad_usage")),
+    }
+    ps_response(mut st, x)?
+    if let Some(take said) = str_at(resp, "/status") {
+        if said != status {
+            return Error(ps_bad(st, "protocol"))
+        }
+    }
+    Ok(())
+}
+
+fn ps_incomplete(mut st: PlanStream, x: std.json.Json) -> Result[(), lash.ModelFault] {
+    ps_terminal(mut st, x, "incomplete")?
+    let reason = match str_at(x, "/response/incomplete_details/reason") {
+        Some(
+            take why,
+        ) => if why == "max_output_tokens" || why == "content_filter" || why == "interrupted" {
+            take why
+        } else {
+            string.new()
+        },
+        None => string.new(),
+    }
+    Error(ps_fault(st, "incomplete", reason, Incomplete))
+}
+
+// The only successful terminal. Output items finalized by output_item.done
+// stand even when the terminal's output array is empty. A non-empty array
+// repeats them one for one, or carries the whole output of a stream that sent
+// no item events.
+fn ps_completed(mut st: PlanStream, x: std.json.Json, wire: String) -> Result[(), lash.ModelFault] {
+    ps_terminal(mut st, x, "completed")?
+    if !null_or_absent(x, "/response/error") || !null_or_absent(x, "/response/incomplete_details") {
+        return Error(ps_bad(st, "protocol"))
+    }
+    for item in st.items {
+        if !item.done {
+            return Error(ps_bad(st, "unfinished_item"))
+        }
+    }
+    let mut result1: Result[(), lash.ModelFault] = Ok(())
+    if let Error(_) = ps_envelope(
+        wire,
+        fn(output: String) {
+            result1 = ps_output(mut st, output)
+        },
+    ) {
+        return Error(ps_bad(st, "malformed"))
+    }
+    result1?
+    let answer = ps_assemble(mut st)?
+    st.answer = Some(take answer)
+    Ok(())
+}
+
+// Builds the answer from whole items in output order: message text and calls
+// in their buffers, the ordered layout beside them.
+fn ps_assemble(mut st: PlanStream) -> Result[lash.Answer, lash.ModelFault] {
+    let mut receipt = 0u64
+    let mut refused = false
+    let mut i = 0u64
+    for item in st.items {
+        if !item.finished {
+            return Error(ps_bad(st, "unfinished_item"))
+        }
+        receipt += string.byte_len(item.id) + string.byte_len(item.phase) + PS_PART_OVERHEAD
+        receipt += ps_text_bytes(item) + ps_reasoning_bytes(item)
+        receipt += PS_PART_OVERHEAD * (list.len(item.parts) + list.len(item.summaries))
+        for p in item.parts {
+            if p.refusal {
+                refused = true
+            }
+        }
+        if item.kind == PsCall {
+            if !valid_id(item.call_id) || !valid_tool_name(item.name) {
+                return Error(ps_bad(st, "protocol"))
+            }
+            if !ps_arguments(item.args) {
+                return Error(ps_bad(st, "bad_arguments"))
+            }
+            ps_unique_call(st, i)?
+            receipt += string.byte_len(item.call_id)
+                + string.byte_len(item.name)
+                + string.byte_len(item.args)
+        }
+        i += 1u64
+    }
+    if refused {
+        return Error(ps_fault(st, "refusal", "refusal", Refusal))
+    }
+    if receipt > st.limits.receipt_bytes {
+        return Error(ps_limit(st, "receipt_bytes"))
+    }
+    let mut text = string.new()
+    let mut calls: List[lash.Call] = list.new()
+    let mut layout: List[lash.Part] = list.new()
+    let items = replace(mut st.items, list.new())
+    for take item in take items {
+        let PsItem(
+            id: take id,
+            kind: kind,
+            phase: take phase,
+            parts: take parts,
+            call_id: take call_id,
+            name: take name,
+            args: take args,
+            encrypted: take encrypted,
+            summaries: take summaries,
+            ..,
+        ) = take item
+        match kind {
+            PsMessage => {
+                let mut lens: List[u64] = list.new()
+                for p in parts {
+                    list.push(mut lens, string.byte_len(p.text))
+                    string.push(mut text, p.text)
+                }
+                if list.len(lens) > 0u64 {
+                    list.push(mut layout, Say(take id, take phase, take lens))
+                }
+            },
+            PsCall => {
+                list.push(
+                    mut calls,
+                    lash.Call(
+                        id: take call_id,
+                        name: take name,
+                        args: Inline(string.into_bytes(take args)),
+                    ),
+                )
+                list.push(mut layout, InvokeItem(take id))
+            },
+            PsReasoning => {
+                // A placeholder with only an id cannot be replayed with store:false.
+                if string.byte_len(encrypted) > 0u64 || list.len(summaries) > 0u64 {
+                    list.push(mut layout, Reasoning(take id, take encrypted, take summaries))
+                }
+            },
+        }
+    }
+    let stop = if list.len(calls) > 0u64 {
+        "tool_calls"
+    } else {
+        "stop"
+    }
+    let usage = match replace(mut st.usage, None) {
+        Some(take u) => take u,
+        None => lash.unknown_usage(),
+    }
+    Ok(lash.Answer(
+        text: take text,
+        calls: take calls,
+        stop: string.from(stop),
+        usage: take usage,
+        layout: take layout,
+        prefix: list.new(),
+    ))
+}
+
+// Arguments are one JSON object with no repeated member.
+fn ps_arguments(args: String) -> bool {
+    region r {
+        match std.json.parse(r, args) {
+            Ok(x) => match unambiguous_object(x) {
+                Ok(()) => true,
+                Error(_) => false,
+            },
+            Error(_) => false,
+        }
+    }
+}

@@ -1,0 +1,303 @@
+fn bound_choice() -> provider.Choice {
+    provider.Choice(
+        account: provider.PlanAccount(
+            owner: clone(branch_opening(false).seed.reader),
+            reference: b"acct-A",
+        ),
+        slug: "scripted",
+        label: "",
+        tools: true,
+    )
+}
+
+fn no_grant(_g: (), _r: AccessRequest) -> Result[Access, AccessFault] waits {
+    Error(Disconnected)
+}
+
+fn no_tools_grant(_g: ()) -> () {
+    ()
+}
+
+fn offline_plan(take selection: provider.Choice) -> Backend[()] {
+    result.unwrap(chatgpt(take selection, code.describe(no_grant), code.describe(no_tools_grant)))
+}
+
+fn bound_opening(child: bool) -> ClassOpening {
+    let mut op = branch_opening(child)
+    op.seed.plan = Some(bound_choice())
+    take op
+}
+
+fn replay_effect(tail: u64) -> Effect {
+    Effect(
+        cutoff: Cutoff(
+            frame: 0u64,
+            tail_pos: tail,
+            route: binding_route(bound_choice()),
+            policy: 0u64,
+            tools_pos: None,
+            omit: list.new(),
+        ),
+        call: None,
+        repeat: Once,
+        deadline: 500u64,
+        phase: Sealed,
+        trigger: None,
+        dispatches: 0u64,
+        stream: true,
+        reserve: 100u64,
+        job: None,
+    )
+}
+
+fn check_branch(mut tx: store.Tx, h: Handles) -> Result[(), Refused] {
+    let b = offline_plan(bound_choice())
+    let owner = clone(bound_choice().account.owner)
+    let before = session_of(tx, h)?
+    if let Error(NotAllowed) = require_backend(mut tx, before, b, owner) {} else {
+        return Error(Conflict)
+    }
+    let mut wrong = bound_opening(true)
+    let mut changed = bound_choice()
+    changed.account.reference = b"acct-B"
+    wrong.seed.plan = Some(take changed)
+    if let Error(Conflict) = initialize_branch(mut tx, h, take wrong) {} else {
+        return Error(Conflict)
+    }
+    if let Error(Conflict) = initialize_branch(mut tx, h, branch_opening(true)) {} else {
+        return Error(Conflict)
+    }
+    initialize_branch(mut tx, h, bound_opening(true))?
+    initialize_branch(mut tx, h, bound_opening(true))?
+    let s = session_of(tx, h)?
+    require_backend(mut tx, s, b, owner)?
+    let Some(p) = view s.binding else {
+        return Error(Conflict)
+    }
+    if p.floor != s.next_pos || p.identity.session != b"arm" || p.floor == 0u64 {
+        return Error(Conflict)
+    }
+    if local_usage(tx, h, owner, p.identity)?.tokens.input != 0u64 {
+        return Error(Conflict)
+    }
+    Ok(())
+}
+
+@test
+fn test_plan_branch_owner_and_charge(clock: Clock, random: Random) -> Result[(), String] waits {
+    let mut settings = runner.triggers.law_options().settings
+    settings.pack_bytes = None
+    let opening = store.writer_opening(Memory, 268435456u64, settings)
+    let mut db = result.unwrap(store.memory(clock, random, take opening))
+    let h = result.unwrap(store.bind_declaration(mut db, Migrate, declare_tables))
+    let wrote = result
+        .unwrap(store.run(
+        mut db,
+        None,
+        store.copy_env(h),
+        fn(mut tx, tables) -> Result[(), Refused] {
+            initialize_branch(mut tx, tables, bound_opening(false))?
+            let s = session_of(tx, tables)?
+            let mut choice = bound_choice()
+            let b = offline_plan(clone(choice))
+            require_backend(mut tx, s, b, choice.account.owner)?
+            let Some(p) = view s.binding else {
+                return Error(Conflict)
+            }
+            let e = replay_effect(0u64)
+            let key = EffectKey(run: 0u64, round: 0u64, kind: MODEL, ordinal: 0u64)
+            let mut id = runner.triggers.Id(
+                store_hi: p.store_hi,
+                store_lo: p.store_lo,
+                branch: p.branch,
+                version: 1u64,
+                index: 0u64,
+            )
+            if !dispatch_allowed(p, choice, choice.account.owner, id, 1u64, e, key) {
+                return Error(Conflict)
+            }
+            if dispatch_allowed(p, choice, choice.account.owner, id, 2u64, e, key) {
+                return Error(Conflict)
+            }
+            let mut used = replay_effect(0u64)
+            used.dispatches = 1u64
+            if dispatch_allowed(p, choice, choice.account.owner, id, 1u64, used, key) {
+                return Error(Conflict)
+            }
+            choice.account.reference = b"acct-B"
+            if dispatch_allowed(p, choice, choice.account.owner, id, 1u64, e, key) {
+                return Error(Conflict)
+            }
+            // The live backend and sealed effect might both name a different
+            // registration. The session itself still has to agree.
+            let mut other = replay_effect(0u64)
+            other.cutoff.route = binding_route(choice)
+            if dispatch_allowed(p, choice, choice.account.owner, id, 1u64, other, key) {
+                return Error(Conflict)
+            }
+            if let Error(
+                NotAllowed,
+            ) = require_backend(
+                mut tx,
+                s,
+                offline_plan(clone(choice)),
+                choice.account.owner,
+            ) {} else {
+                return Error(Conflict)
+            }
+            id.branch += 1u32
+            if dispatch_allowed(p, bound_choice(), choice.account.owner, id, 1u64, e, key) {
+                return Error(Conflict)
+            }
+            let mut spend = Spend(known: 0u64, reserved: 200u64, unresolved: 0u64)
+            let mut u = layout_usage()
+            u.input = 10u64
+            u.output = 5u64
+            u.cache_read = 4u64
+            u.reasoning = 2u64
+            account_for(mut tx, tables, mut spend, 100u64, Report(take u))?
+            account_for(mut tx, tables, mut spend, 100u64, NoCharge)?
+            account_for(mut tx, tables, mut spend, 0u64, Unresolved)?
+            let usage = local_usage(tx, tables, choice.account.owner, p.identity)?
+            if spend.known != 15u64
+                || spend.reserved != 0u64
+                || spend.unresolved != 0u64
+                || usage.tokens.known
+                || usage.tokens.input != 10u64 {
+                return Error(Conflict)
+            }
+            Ok(())
+        },
+    ))
+    let Committed(_) = wrote else {
+        return Error("owner, registration or charge")
+    }
+    let before = store.snapshot(db)
+    let (arm, _) = result.unwrap(store.fork(mut db, "arm", before))
+    let joined = result.unwrap(store.run_on(mut db, arm, None, store.copy_env(h), check_branch))
+    result.unwrap(store.close(take db))
+    let Committed(_) = joined else {
+        return Error("branch enrollment or meter")
+    }
+    Ok(())
+}
+
+@test
+fn test_plan_replay_respects_private_prefix(
+    clock: Clock,
+    random: Random,
+) -> Result[(), String] waits {
+    let mut settings = runner.triggers.law_options().settings
+    settings.pack_bytes = None
+    let opening = store.writer_opening(Memory, 268435456u64, settings)
+    let mut db = result.unwrap(store.memory(clock, random, take opening))
+    let h = result.unwrap(store.bind_declaration(mut db, Migrate, declare_tables))
+    let Committed(
+        _,
+    ) = result
+        .unwrap(store.run(
+        mut db,
+        None,
+        store.copy_env(h),
+        fn(mut tx, tables) -> Result[(), Refused] {
+            initialize_branch(mut tx, tables, bound_opening(false))
+        },
+    )) else {
+        return Error("seed")
+    }
+    let key = EffectKey(run: 0u64, round: 0u64, kind: MODEL, ordinal: 0u64)
+    let (binding, prefix) = {
+        let r = result.unwrap(store.reader(db))
+        let snap = store.snapshot(db)
+        let s = option.unwrap(result.unwrap(session_at(r, snap, h)))
+        let bound = option.unwrap(clone(s.binding))
+        let (_, take hash) = result.unwrap(plan_body(r, snap, h, key, replay_effect(0u64), bound))
+        (take bound, take hash)
+    }
+    let Committed(
+        _,
+    ) = result
+        .unwrap(store.run(
+        mut db,
+        None,
+        (store.copy_env(h), take prefix),
+        fn(mut tx, env) -> Result[(), Refused] {
+            let mut s = session_of(tx, env.0)?
+            let a = Answer(
+                text: "yes",
+                calls: list.new(),
+                layout: [
+                    Reasoning("rs_1", "PRIVATE_REPLAY", list.new()),
+                    Say("msg_1", "final_answer", [3u64]),
+                ],
+                prefix: clone(env.1),
+                usage: layout_usage(),
+                stop: "stop",
+            )
+            let _ = put_entry(mut tx, env.0, mut s, Assistant(take a))?
+            let _ = put_entry(mut tx, env.0, mut s, User("again"))?
+            kept(put_session(mut tx, env.0, s, false))
+        },
+    )) else {
+        return Error("answer")
+    }
+    {
+        let r = result.unwrap(store.reader(db))
+        let snap = store.snapshot(db)
+        let mut effect1 = replay_effect(2u64)
+        let mut b = take binding
+        for i in 0u64 .. 3u64 {
+            if i == 1u64 {
+                b.floor = 2u64
+            }
+            if i == 2u64 {
+                b.floor = 0u64;
+                effect1.cutoff.omit = [Omit(from: 0u64, upto: 0u64)]
+            }
+            let (Ok(body), _) = result.unwrap(plan_body(r, snap, h, key, effect1, b)) else {
+                return Error("render")
+            }
+            let text = provider.rendered_plan(body)
+            if (string.find(text, 0u64, "PRIVATE_REPLAY") != None) != (i == 0u64)
+                || string.find(text, 0u64, "final_answer") == None
+                || string.find(text, 0u64, "again") == None {
+                return Error("private replay scope \(i)")
+            }
+        }
+        let portable_prefix = result.unwrap(export(r, snap, h, 3u64))
+        if has_bytes(option.unwrap(encoded(portable_prefix)), b"PRIVATE_REPLAY") {
+            return Error("export retained private bytes")
+        }
+    }
+    result.unwrap(store.close(take db))
+    Ok(())
+}
+
+@test
+fn test_plan_requires_final_content_or_calls() -> Result[(), String] {
+    let mut answer = commentary_only()
+    if publishable(answer) {
+        return Error("commentary alone")
+    }
+    answer.layout = [Reasoning("rs_1", "ENC", [])]
+    answer.text = ""
+    if publishable(answer) {
+        return Error("private replay alone")
+    }
+    answer.layout = [Say("msg_a", "", [0u64])]
+    if publishable(answer) {
+        return Error("empty message")
+    }
+    answer.layout = [Say("msg_a", "", [1u64])]
+    answer.text = "a"
+    if !publishable(answer) {
+        return Error("unphased answer")
+    }
+    answer.layout = [InvokeItem("fc_1")]
+    answer.text = ""
+    answer.calls = [Call(id: "call_1", name: "test", args: Inline(b"{}"))]
+    if !publishable(answer) {
+        return Error("tool round")
+    }
+    Ok(())
+}

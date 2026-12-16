@@ -146,15 +146,6 @@ fn omitted(omit: List[Omit], p: u64) -> bool {
     false
 }
 
-// The model effect's repeat under the agent's charge safety: one first
-// dispatch plus at most n duplicates.
-fn repeat_of(c: ChargeSafety) -> Repeat {
-    match c {
-        RequireGuarantee => Once,
-        BoundedDuplicate(n) => Repeatable(n + 1u64),
-    }
-}
-
 fn frame_cut(tx: store.Tx, h: Handles, s: Session, base: u64) -> Result[bool, Refused] {
     if base <= s.frame || base > s.next_pos {
         return Ok(false)
@@ -208,6 +199,25 @@ fn message_bytes(entry: Entry) -> u64 {
         User(text) | Inform(text) => 64u64 + quoted_bytes(text),
         Assistant(answer) => {
             let mut size = 96u64 + quoted_bytes(answer.text)
+            for part in answer.layout {
+                match part {
+                    Say(id, phase, lens) => {
+                        size += 96u64
+                            + quoted_bytes(id)
+                            + quoted_bytes(phase)
+                            + 48u64 * list.len(lens)
+                    },
+                    InvokeItem(id) => {
+                        size += quoted_bytes(id)
+                    },
+                    Reasoning(id, encrypted, summaries) => {
+                        size += 96u64 + quoted_bytes(id) + quoted_bytes(encrypted)
+                        for text in summaries {
+                            size += 48u64 + quoted_bytes(text)
+                        }
+                    },
+                }
+            }
             for call in answer.calls {
                 let args = match call.args {
                     Inline(raw) => match string.from_utf8(clone(raw)) {
@@ -423,6 +433,10 @@ fn start_summary[G: send, App: inert + send](
     policy: u64,
 ) -> Result[(), Refused] {
     let mut run = take r
+    require_backend(mut tx, s, a.backend, run.caller)?
+    if let Ticketed(_) = a.backend.delivery {
+        return Error(NotAllowed)
+    }
     run.phase = Summarizing
     run.spend.reserved += a.limits.model_reserve
     let key = EffectKey(run: id, round: run.round, kind: SUMMARY, ordinal: 0u64)
@@ -436,13 +450,13 @@ fn start_summary[G: send, App: inert + send](
             cutoff: Cutoff(
                 frame: s.frame,
                 tail_pos: base - 1u64,
-                route: clone(a.route),
+                route: clone(a.backend.route),
                 policy: policy,
                 tools_pos: None,
                 omit: list.new(),
             ),
             call: None,
-            repeat: repeat_of(a.charge),
+            repeat: clone(a.backend.repeat),
             deadline: deadline,
             phase: Pending,
             trigger: None,

@@ -173,11 +173,10 @@ fn model_hedged(
 }
 
 fn hedge_agent(enabled: bool) -> lash.Agent[HedgeGrants, ()] {
-    let mut a = lash.agent("hedge", "m", code.describe(model_single), ())
+    let mut a = lash.agent("hedge", lash.custom("m", code.describe(model_single)), ())
     if enabled {
-        a.charge = BoundedDuplicate(2u64)
+        a.backend = lash.raced("m", code.describe(model_single), 2u64, code.describe(model_hedged))
     }
-    a.hedged_model = Some(code.describe(model_hedged))
     a.limits.model_reserve = 2u64
     take a
 }

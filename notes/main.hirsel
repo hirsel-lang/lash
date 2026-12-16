@@ -379,6 +379,7 @@ fn usage() -> lash.Usage {
         cache_read: 0u64,
         cache_write: 0u64,
         reasoning: 0u64,
+        known: true,
         input_excludes_cache: false,
     )
 }
@@ -676,7 +677,14 @@ fn scripted_model(g: Grants, take r: lash.Request) -> Result[lash.Answer, lash.M
     let (reply, replied): (Sender[lash.Answer], Receiver[lash.Answer]) = channel.new(1u64)
     let _ = channel.send(
         reply,
-        lash.Answer(text: take words, calls: take calls, stop: stop, usage: usage()),
+        lash.Answer(
+            layout: list.new(),
+            prefix: list.new(),
+            text: take words,
+            calls: take calls,
+            stop: stop,
+            usage: usage(),
+        ),
     )
     match channel.receive(replied) {
         Ok(take a) => Ok(take a),
@@ -810,24 +818,13 @@ fn model(
     scripted_model(g, take request)
 }
 
-fn openrouter_model(live: Live) -> lash.provider.Model {
+fn openrouter_model(model: String) -> lash.provider.Model {
     lash.provider.Model(
         dialect: OpenAi,
-        name: string.from(live.model),
+        name: string.from(model),
         max_tokens: 4096u64,
         cache_control: Off,
     )
-}
-
-// A live session asks OpenRouter.
-fn live_model(g: Grants) -> Option[lash.provider.Model] {
-    let Some(live) = view g.live else {
-        return None
-    }
-    if option.is_some(live.project) {
-        return None
-    }
-    Some(openrouter_model(live))
 }
 
 fn live_send(
@@ -848,7 +845,7 @@ fn live_send(
         security: Https(OPENROUTER, System),
     )
     let p = lash.provider.Provider(
-        model: openrouter_model(live),
+        model: openrouter_model(live.model),
         endpoint: take endpoint,
         key: secret.share(live.key),
         bounds: lash.provider.bounds(),
@@ -909,7 +906,7 @@ fn effect(
         g.handles.harness,
         g,
         take key,
-        jobs_for_attempt(notes_agent(g.handles.tables, effect_profile(g)), g),
+        attempt_agent(notes_agent(g.handles.tables, effect_profile(g)), g),
         code.describe(settle),
         take target,
     )
@@ -1194,6 +1191,8 @@ fn helper_model(
     let _ = channel.send(
         reply,
         lash.Answer(
+            layout: list.new(),
+            prefix: list.new(),
             text: first_sentence(last),
             calls: list.new(),
             stop: "end",
@@ -1203,6 +1202,7 @@ fn helper_model(
                 cache_read: 0u64,
                 cache_write: 0u64,
                 reasoning: 0u64,
+                known: true,
                 input_excludes_cache: false,
             ),
         ),
@@ -1214,7 +1214,7 @@ fn helper_model(
 }
 
 fn helper_agent() -> lash.Agent[HelperGrants, ()] {
-    lash.agent("helper", "scripted", code.describe(helper_model), ())
+    lash.agent("helper", lash.custom("scripted", code.describe(helper_model)), ())
 }
 
 fn helper_wired() -> Result[lash.Wiring, lash.Refused] {

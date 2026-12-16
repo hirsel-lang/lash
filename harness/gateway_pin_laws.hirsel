@@ -8,8 +8,12 @@ fn pin_projection(
     _args: Bytes,
 ) -> Result[Bytes, String] waits {
     let handles = store.bind_snapshot(base, lash.declare_tables) ?=> |_| "bind pinned schema"
-    let live = lash.agent("projection", "scripted", code.describe(pin_model), ())
-    let mut candidate = lash.agent("projection", "scripted", code.describe(pin_model), ())
+    let live = lash.agent("projection", lash.custom("scripted", code.describe(pin_model)), ())
+    let mut candidate = lash.agent(
+        "projection",
+        lash.custom("scripted", code.describe(pin_model)),
+        (),
+    )
     list.push(
         mut candidate.sections,
         lash.Section(key: "pinned-candidate", render: code.describe(pinned_stage)),

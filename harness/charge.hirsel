@@ -1,0 +1,7 @@
+// Checked accumulation of reported input and output token usage into a u64 counter.
+pub fn add_charge(previous: u64, input: u64, output: u64) -> Option[u64] {
+    match int.checked_add(input, output) {
+        Some(delta) => int.checked_add(previous, delta),
+        None => None,
+    }
+}

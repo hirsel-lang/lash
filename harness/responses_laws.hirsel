@@ -21,6 +21,7 @@ fn no_usage() -> lash.Usage {
         cache_read: 0u64,
         cache_write: 0u64,
         reasoning: 0u64,
+        known: true,
         input_excludes_cache: false,
     )
 }
@@ -40,7 +41,14 @@ fn laws_request() -> lash.Request {
     list.push(mut messages, User("weather and time in Paris?"))
     list.push(
         mut messages,
-        Assistant(lash.Answer(text: "", calls: take calls, stop: "tool_calls", usage: no_usage())),
+        Assistant(lash.Answer(
+            layout: list.new(),
+            prefix: list.new(),
+            text: "",
+            calls: take calls,
+            stop: "tool_calls",
+            usage: no_usage(),
+        )),
     )
     list.push(
         mut messages,

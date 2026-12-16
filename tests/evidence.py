@@ -10,22 +10,46 @@ JOBS = "hirsel.ai/lash@1/laws/test_"
 CHECKS = {
     "budget": ("notes", "local/notes@1/main/test_read_budget_domain", "held"),
     "protocol": ("harness", JOBS + "job_protocol_closes", "closed"),
+    "plan-protocol": ("harness", JOBS + "plan_protocol_closes", "closed"),
     "reopen": ("harness", JOBS + "background_job_reopen_at_ticket", "conforms"),
     "deadline": ("harness", JOBS + "background_job_deadline_turns_to_cleanup", "conforms"),
     "capacity": ("harness", JOBS + "background_job_answer_over_capacity_polls_and_never_recreates", "conforms"),
+    "plan-transport": ("harness", "hirsel.ai/lash@1/provider/test_plan_post_is_one_request_to_the_fixed_origin", None),
     "transport": ("harness", "hirsel.ai/lash@1/provider/test_create_is_sent_once_and_doubted_after_send", None),
 }
 CHECKS["replay"] = CHECKS["transport"]
+CHECKS["plan-replay"] = CHECKS["plan-transport"]
 CHECKS["eval-budget"] = (*CHECKS["budget"][:2], None)
 CHECKS["eval-protocol"] = (*CHECKS["protocol"][:2], None)
+CHECKS["eval-plan-protocol"] = (*CHECKS["plan-protocol"][:2], None)
 WITNESSES = {"lost reply", "answer after repoll", "cancelled", "late charge only"}
+PLAN_WITNESSES = {
+    "cancel before start",
+    "access denied free",
+    "crash before access reply",
+    "cancel before post",
+    "admission reject free",
+    "crash after call item",
+    "fail after output measured",
+    "complete measured derived",
+    "complete without usage",
+    "zero reserve unknown spend",
+    "cancel after commit",
+    "reopen after lost ack",
+    "stale completion after cancel",
+    "stale completion after expiry",
+}
+CLOSED_WITNESSES = {
+    "protocol": WITNESSES,
+    "plan-protocol": PLAN_WITNESSES,
+}
 SEEDS = 16
 
 
 def verify(name, rows):
     _, definition, strength = CHECKS[name]
     engine = "eval" if name.startswith("eval-") else "cranelift"
-    seeds = list(range(SEEDS)) if name == "transport" else [None]
+    seeds = list(range(SEEDS)) if name in ("transport", "plan-transport") else [None]
     if [row.get("seed") for row in rows] != seeds:
         raise ValueError(f"{name}: wrong tests or seeds")
     for row in rows:
@@ -44,7 +68,7 @@ def verify(name, rows):
         if strength == "closed":
             if len(counts) != 3 or min(counts) <= 0:
                 raise ValueError("empty protocol exploration")
-            for label in WITNESSES:
+            for label in CLOSED_WITNESSES[name]:
                 if law["witnessed"].get(label, 0) <= 0:
                     raise ValueError(f"missing witness for {label}")
         if strength == "conforms" and (len(counts) != 1 or counts[0] < 2):
@@ -68,11 +92,11 @@ def run(name, out):
         command += ["--backend", "cranelift", "--no-cache-write", "-j", jobs]
     if strength:
         command += ["--laws", "--coverage-runs", "--coverage-out", out / (name + ".coverage")]
-    elif name == "transport":
+    elif name in ("transport", "plan-transport"):
         command += ["--sim", "--seeds", str(SEEDS)]
-    elif name == "replay":
+    elif name in ("replay", "plan-replay"):
         command += ["--replay"]
-    if name in ("budget", "protocol", "transport"):
+    if name in ("budget", "protocol", "plan-protocol", "transport", "plan-transport"):
         command += ["--debug"]
     print("Writing", report, flush=True)
     with report.open("w") as stream:
