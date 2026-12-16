@@ -22,15 +22,19 @@ the 0.6.0 package format and Runner protocol `hirsel.17`. The
 from that commit. To use your own build, put the output directory from
 `buck2 build --show-simple-output //:hirsel-toolchain-linux-dist` on PATH.
 
-From this workspace, import the [vendored libraries](vendor/README.md) once
-into a new cache directory. Keep HIRSEL_CACHE_DIR set for subsequent commands.
-No registry access is required for the frozen checks.
+Import the [vendored libraries](vendor/README.md) once per cache from the
+workspace root. Lash resolves its pinned dependencies from this package store.
+Keep `HIRSEL_CACHE_DIR` set for checks, audits and installs from Git.
 
 ```sh
 export HIRSEL_CACHE_DIR="$(mktemp -d)"
 hirsel vendor import . --archive vendor/lash.hpkg-set --package-store "$HIRSEL_CACHE_DIR/packages"
 hirsel fetch . --frozen
 ```
+
+To share Lash with an offline consumer, run
+`hirsel pack harness --frozen -o lash.hpkg`. The archive includes the required
+library frames, so the consumer can use an empty cache.
 
 ## Check and test
 
