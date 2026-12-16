@@ -77,7 +77,12 @@ def run(name, out):
     print("Writing", report, flush=True)
     with report.open("w") as stream:
         status = subprocess.run(command, stdout=stream).returncode
-    result = json.loads(report.read_text())
+    try:
+        result = json.loads(report.read_text())
+    except json.JSONDecodeError:
+        print(f"{name}: hirsel exited {status} without a complete JSON report at {report}",
+              file=sys.stderr)
+        raise SystemExit(status or 1) from None
     if status:
         for diagnostic in result.get("diagnostics", []):
             print(diagnostic["message"], file=sys.stderr)

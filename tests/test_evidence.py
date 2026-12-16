@@ -1,6 +1,11 @@
+from contextlib import redirect_stderr, redirect_stdout
+import io
+from pathlib import Path
+import tempfile
 import unittest
+from unittest.mock import patch
 
-from evidence import CHECKS, SEEDS, WITNESSES, verify
+from evidence import CHECKS, SEEDS, WITNESSES, run, verify
 
 
 def row(name, **fields):
@@ -10,6 +15,18 @@ def row(name, **fields):
 
 
 class EvidenceTest(unittest.TestCase):
+    @patch("evidence.subprocess.run")
+    def test_missing_report_preserves_exit_and_never_passes(self, invoke):
+        for status in (0, 2):
+            invoke.return_value.returncode = status
+            err = io.StringIO()
+            with tempfile.TemporaryDirectory() as work, redirect_stderr(err), redirect_stdout(io.StringIO()):
+                with self.assertRaises(SystemExit) as failure:
+                    run("eval-budget", Path(work))
+                self.assertEqual(failure.exception.code, status or 1)
+                self.assertIn("without a complete JSON report", err.getvalue())
+                self.assertIn(str(Path(work) / "eval-budget.json"), err.getvalue())
+
     def test_incomplete_or_reused_simulation(self):
         rounds = [row("transport", seed=i) for i in range(SEEDS)]
         for bad in ([], rounds[1:], rounds + rounds[:1], rounds[:-1] + rounds[:1]):
