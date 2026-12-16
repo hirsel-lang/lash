@@ -95,6 +95,8 @@ jobs:
         with:
           persist-credentials: false
       - uses: ./.github/actions/setup-hirsel
+      - name: Replay guarded forks against a scripted Places peer
+        run: python3 -B tests/fork_wire.py
       - name: Check protocol witnesses, real traces, read limits and seeded transport
         run: |
           for check in protocol budget eval-protocol eval-budget transport replay reopen deadline capacity; do

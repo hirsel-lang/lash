@@ -30,3 +30,135 @@ fn test_class_key_components() {
         assert(!result.is_ok(decode_session_key(None, key)))
     }
 }
+
+// A real Store branch gives the child the exact committed parent tables.
+// It does not simulate Fleet placement or the handoff to the Catalog.
+fn branch_opening(child: bool) -> ClassOpening {
+    let source = SessionIdentity(tenant: b"a", session: b"root")
+    ClassOpening(
+        identity: if child {
+            SessionIdentity(tenant: b"a", session: b"arm")
+        } else {
+            clone(source)
+        },
+        seed: ClassSessionSeed(
+            model: "scripted",
+            narrow: if child {
+                All
+            } else {
+                Only(["read"])
+            },
+            reader: store.Caller(issuer: 1u8, subject: b"reader"),
+            profile: "law",
+        ),
+        context: ClassContext(
+            system: if child {
+                ""
+            } else {
+                "inherited"
+            },
+            parent: if child {
+                Some(take source)
+            } else {
+                None
+            },
+        ),
+    )
+}
+
+fn initialize_branch(
+    mut tx: store.Tx,
+    h: Handles,
+    take opening: ClassOpening,
+) -> Result[(), Refused] {
+    let caller = opening_caller(opening.identity, enrollment(opening.seed, opening.context))?
+    initialize_class_session(mut tx, h, caller, take opening)
+}
+
+@test
+fn test_class_fork_initialization(clock: Clock, random: Random) -> Result[(), String] waits {
+    let mut settings = runner.triggers.law_options().settings
+    settings.pack_bytes = None
+    let opening = store.writer_opening(Memory, 268435456u64, settings)
+    let mut db = result.unwrap(store.memory(clock, random, take opening))
+    let h = result.unwrap(store.bind_declaration(mut db, Migrate, declare_tables))
+    let parent = result
+        .unwrap(store.run(
+        mut db,
+        None,
+        store.copy_env(h),
+        fn(mut tx, tables) -> Result[(), Refused] {
+            initialize_branch(mut tx, tables, branch_opening(false))?
+            meter_start(mut tx, tables)?
+            meter_finish(mut tx, tables)
+        },
+    ))
+    let Committed(_) = parent else {
+        return Error("parent session")
+    }
+    let before = store.snapshot(db)
+    let (arm, _) = result.unwrap(store.fork(mut db, "arm", before))
+    let outcome = result
+        .unwrap(store.run_on(
+        mut db,
+        arm,
+        None,
+        store.copy_env(h),
+        fn(mut tx, tables) -> Result[(), Refused] {
+            let mut stranger = branch_opening(true)
+            stranger.seed.reader.subject = b"stranger"
+            let Error(Conflict) = initialize_branch(mut tx, tables, take stranger) else {
+                return Error(NotAllowed)
+            }
+            let child = branch_opening(true)
+            initialize_branch(mut tx, tables, clone(child))?
+            let inherited = session_of(tx, tables)?
+            let Only(names) = view inherited.tools_narrow else {
+                return Error(NotAllowed)
+            }
+            if names != ["read"]
+                || inherited.next_pos != 1u64
+                || kept(store.fetch(tx, tables.fork_cuts, 2u64))? != Some(2u64)
+                || local_usage(tx, tables, child.seed.reader, child.identity)?.turns != 0u64 {
+                return Error(Conflict)
+            }
+            meter_start(mut tx, tables)?
+            meter_finish(mut tx, tables)
+        },
+    ))
+    let Committed(_) = outcome else {
+        return Error("child initialization")
+    }
+    // A lost initialization reply must not reset an already committed meter.
+    let replay = result
+        .unwrap(store.run_on(
+        mut db,
+        arm,
+        None,
+        store.copy_env(h),
+        fn(mut tx, tables) -> Result[(), Refused] {
+            let child = branch_opening(true)
+            initialize_branch(mut tx, tables, clone(child))?
+            if local_usage(tx, tables, child.seed.reader, child.identity)?.turns != 1u64 {
+                return Error(Conflict)
+            }
+            Ok(())
+        },
+    ))
+    let Committed(_) = replay else {
+        return Error("child initialization replay")
+    }
+    let reader = result.unwrap(store.reader(db))
+    let Some(
+        meter,
+    ) = result.unwrap(store.get(reader, store.snapshot(db), h.meters.session, 0u64)) else {
+        return Error("parent meter missing")
+    }
+    if meter.identity.session != b"root"
+        || meter.usage.turns != 1u64
+        || result.unwrap(store.get(reader, store.snapshot(db), h.fork_cuts, 2u64)) != None {
+        return Error("child changed the parent")
+    }
+    result.unwrap(store.close(take db))
+    Ok(())
+}

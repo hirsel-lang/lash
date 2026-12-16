@@ -182,7 +182,8 @@ fn start_session(
         Some((parent, expected, cut, replay)) => {
             let context = lash.ClassContext(system: "", parent: Some(clone(parent)))
             let forked = fork_retrying(
-                job.app,
+                job.app.sessions,
+                job.app.clock,
                 job.expires,
                 replay,
                 identity,
@@ -358,7 +359,8 @@ fn route(job: ChatJob, mut binding: Chat) -> Result[bool, u16] waits {
             _ => {
                 let request = request_id(session_identity(job, key))
                 let cut = match resolve_retrying(
-                    job.app,
+                    job.app.sessions,
+                    job.app.clock,
                     job.expires,
                     replay,
                     root,

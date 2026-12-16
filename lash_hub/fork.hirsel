@@ -35,7 +35,8 @@ fn retry_fork(
 }
 
 fn resolve_retrying(
-    app: App,
+    sessions: places.Places,
+    clock: Clock,
     end: u64,
     replay: bool,
     root: lash.SessionIdentity,
@@ -45,21 +46,22 @@ fn resolve_retrying(
 ) -> Result[places.CutId, places.ForkRefused] waits {
     let mut uncertain = replay
     loop {
-        if host.mono_ns(app.clock) >= end {
+        if host.mono_ns(clock) >= end {
             if uncertain {
                 return Error(InDoubt)
             }
             return Error(Busy)
         }
-        match lash.resolve_class_cut(app.sessions, root, expected, version, request) {
+        match lash.resolve_class_cut(sessions, root, expected, version, request) {
             Ok(take cut) => return Ok(take cut),
-            Error(why) => retry_fork(app.clock, end, mut uncertain, why)?,
+            Error(why) => retry_fork(clock, end, mut uncertain, why)?,
         }
     }
 }
 
 fn fork_retrying(
-    app: App,
+    sessions: places.Places,
+    clock: Clock,
     end: u64,
     replay: bool,
     id: lash.SessionIdentity,
@@ -71,15 +73,15 @@ fn fork_retrying(
     let request = request_id(id)
     let mut uncertain = replay
     loop {
-        if host.mono_ns(app.clock) >= end {
+        if host.mono_ns(clock) >= end {
             if uncertain {
                 return Error(InDoubt)
             }
             return Error(Busy)
         }
-        match lash.fork_class_session(app.sessions, id, seed, root, expected, cut, request) {
+        match lash.fork_class_session(sessions, id, seed, root, expected, cut, request) {
             Ok(take forked) => return Ok(take forked),
-            Error(why) => retry_fork(app.clock, end, mut uncertain, why)?,
+            Error(why) => retry_fork(clock, end, mut uncertain, why)?,
         }
     }
 }

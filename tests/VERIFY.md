@@ -35,6 +35,22 @@ done
 - **replay** records the unseeded simulated transport test and requires
   a sealed replay, using Hirsel's temporary recording.
 
+## Guarded session forks
+
+Run `python3 -B tests/fork_wire.py` from the workspace. It compiles a test
+entry in a temporary copy of the Hub and attaches a scripted Places peer over
+a socket pair. The peer checks the tenant prefix, both keys, source birth,
+version, 16-byte request ID and physical cut on the actual native calls.
+It returns `InDoubt` during both resolution and creation, then `Busy` during
+creation. Every retry must send the original bytes. After the Hub decodes
+the checkpoint, it must accept the same child and reject a different cut.
+
+The harness law `hirsel.ai/lash@1/lash/test_class_fork_initialization`
+runs child initialization on a real Store branch. It checks reader access,
+inherited tools, the history boundary, separate meters and initialization
+replay. Fleet placement and Catalog handoff require the Fleet suite. The
+standard Places test helper denies fork creation.
+
 ## Background job crash matrix
 
 Prepare the executable separately on hosts with a short command deadline.

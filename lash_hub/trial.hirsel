@@ -655,7 +655,8 @@ fn run_trial(
         Some(saved) => clone(saved),
         None => {
             let cut = resolve_retrying(
-                job.app,
+                job.app.sessions,
+                job.app.clock,
                 deadline(clock, TRIAL_FORK_MS),
                 replay_resolution,
                 root,
@@ -685,7 +686,8 @@ fn run_trial(
             profile: clone(job.request.arms[i]),
         )
         let forked = match fork_retrying(
-            job.app,
+            job.app.sessions,
+            job.app.clock,
             deadline(clock, TRIAL_FORK_MS),
             replay_fork,
             identity,

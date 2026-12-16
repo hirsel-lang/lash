@@ -1,0 +1,71 @@
+pub fn fork_wire(sessions: places.Places, clock: Clock) -> Result[(), Exit] waits {
+    let source = lash.SessionIdentity(tenant: b"a", session: b"root")
+    let target = lash.SessionIdentity(tenant: b"a", session: b"arm")
+    let seed = lash.ClassSessionSeed(
+        model: "scripted",
+        narrow: All,
+        reader: store.Caller(issuer: 1u8, subject: b"reader"),
+        profile: "law",
+    )
+    let managed = places.within(sessions, b"\x01a")
+    let before = lash.inspect_class_session(managed, source) ?=> |_| Exit(status: 11)
+    let end = deadline(clock, 5000u64)
+    let cut = resolve_retrying(
+        managed,
+        clock,
+        end,
+        false,
+        source,
+        before.place,
+        17u64,
+        request_id(target),
+    )
+        ?=> |_| Exit(status: 12)
+    let other = lash.SessionIdentity(tenant: b"b", session: b"arm")
+    let Error(
+        Denied,
+    ) = lash.fork_class_session(
+        sessions,
+        other,
+        seed,
+        source,
+        before.place,
+        cut,
+        request_id(other),
+    ) else {
+        return Error(Exit(status: 13))
+    }
+    let first = fork_retrying(managed, clock, end, false, target, seed, source, before.place, cut)
+        ?=> |_| Exit(status: 14)
+    let Created(reach) = view first.ensured else {
+        return Error(Exit(status: 15))
+    }
+    let co: std.codec.Codec[(lash.SessionIdentity, places.PlaceKey, ForkIntent)] = std.codec.of()
+    let mut raw = b""
+    result
+        .unwrap(std.codec.encode(
+        co,
+        mut raw,
+        (
+            clone(target),
+            clone(before.place),
+            ForkIntent(parent: 0u64, count: 0u64, cut: Some(clone(cut))),
+        ),
+    ))
+    let (take dest, take expected, take saved) = result.unwrap(std.codec.decode(co, raw))
+    let selected = option.unwrap(take saved.cut)
+    let again = fork_retrying(managed, clock, end, true, dest, seed, source, expected, selected)
+        ?=> |_| Exit(status: 16)
+    let Exists(repeated) = view again.ensured else {
+        return Error(Exit(status: 17))
+    }
+    if repeated.place != reach.place || places.key_text(reach.place) != "child" {
+        return Error(Exit(status: 18))
+    }
+    let Error(
+        CutMismatch,
+    ) = fork_retrying(managed, clock, end, true, dest, seed, source, expected, selected) else {
+        return Error(Exit(status: 19))
+    }
+    Ok(())
+}
