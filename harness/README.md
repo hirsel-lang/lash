@@ -643,7 +643,14 @@ M1 runs over `std.sim.fs` with a 64 KiB port room. A first life that neither end
 
 A Hub uses `ensure_class_session` with its approved `Places` grant, an
 authenticated tenant key, a session key, and the initial model, tool narrowing,
-profile and reader. `list_class_sessions` narrows the grant to one tenant.
+profile and reader. The key consists of the grant's delegated birth prefix, if
+present, followed by two TEN-1 components for the tenant and session. Each
+component starts with its shortest unsigned LEB128 byte count. The launcher
+seed records the prefix so the child can check its key without a manager grant.
+`list_class_sessions` narrows the grant to one tenant. Pass each page's last
+PlaceKey as `after` until the result is empty. Decode a listed key with
+`class_session_identity(class, tenant, child.key)` using the authenticated
+tenant. The decoder rejects a different partition, tenant or extra components.
 `remove_class_session` takes the PlaceKey returned by ensure or list, so a delayed retry can retire only that birth of the session. The child reads
 its own launcher-issued grant with `class_session` and passes the result to
 `start_class_session` in its initialization transaction. Repeating startup

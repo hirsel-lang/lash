@@ -17,48 +17,73 @@ fn native_route(
     if let Error(_) = runner.caller_key(principal, mut tenant) {
         return error(503u16)
     }
-    let children = match lash.list_class_sessions(app.sessions, tenant, None, 256u32) {
-        Ok(take children) => take children,
-        Error(_) => return error(503u16),
-    }
-    let Some(id) = std.http.capture(req, "session") else {
-        let mut ids: List[String] = list.new()
+    let mut ids: List[String] = list.new()
+    let mut after: Option[places.PlaceKey] = None
+    loop {
+        let children = match lash.list_class_sessions(app.sessions, tenant, after, 256u32) {
+            Ok(take children) => take children,
+            Error(_) => return error(503u16),
+        }
+        if list.len(children) == 0u64 {
+            break
+        }
         for child in children {
-            list.push(mut ids, string.from(places.key_text(child.reach.place)))
-        }
-        return json(200u16, take ids)
-    }
-    for child in children {
-        if places.key_text(child.reach.place) == id {
-            let path = std.http.segments(req)
-            if path[2u64] == "tree" {
-                let key = std.http.copy_bytes(string.as_bytes(id))
-                let (
-                    to,
-                    from,
-                ): (
-                    Sender[Result[List[ForkEdge], u16]],
-                    Receiver[Result[List[ForkEdge], u16]],
-                ) = channel.new(1u64)
-                if let Error(_) = channel.send(app.router, Store(Tree(take key, take to))) {
-                    return error(503u16)
+            let birth = view child.reach.place
+            if let Some(id) = std.http.capture(req, "session") {
+                if places.key_text(birth) == id {
+                    return native_child(req, app, child, id, credential)
                 }
-                return match channel.receive(from) {
-                    Ok(Ok(take tree)) => json(200u16, take tree),
-                    Ok(Error(status)) => error(status),
-                    Error(_) => error(503u16),
-                }
+            } else {
+                list.push(mut ids, string.from(places.key_text(birth)))
             }
-            let mut c = match wire(app, child.reach, lash.gateway.bearer_token(credential)) {
-                Ok(take c) => take c,
-                Error(status) => return error(status),
+        }
+        let last = view children[list.len(children) - 1u64].reach.place
+        if let Some(previous) = view after {
+            if previous == last {
+                return error(503u16)
             }
-            let reply = native_read(app, req, path[2u64], mut c)
-            runner.client.close(take c)
-            return take reply
+        }
+        after = Some(clone(last))
+    }
+    if let Some(_) = std.http.capture(req, "session") {
+        return error(404u16)
+    }
+    json(200u16, take ids)
+}
+
+fn native_child(
+    req: std.http.Request,
+    app: App,
+    child: places.Child,
+    id: String,
+    credential: Bytes,
+) -> Result[std.http.Outcome, std.http.HandlerError] waits {
+    let path = std.http.segments(req)
+    if path[2u64] == "tree" {
+        let key = std.http.copy_bytes(string.as_bytes(id))
+        let (
+            to,
+            from,
+        ): (
+            Sender[Result[List[ForkEdge], u16]],
+            Receiver[Result[List[ForkEdge], u16]],
+        ) = channel.new(1u64)
+        if let Error(_) = channel.send(app.router, Store(Tree(take key, take to))) {
+            return error(503u16)
+        }
+        return match channel.receive(from) {
+            Ok(Ok(take tree)) => json(200u16, take tree),
+            Ok(Error(status)) => error(status),
+            Error(_) => error(503u16),
         }
     }
-    error(404u16)
+    let mut c = match wire(app, child.reach, lash.gateway.bearer_token(credential)) {
+        Ok(take c) => take c,
+        Error(status) => return error(status),
+    }
+    let reply = native_read(app, req, path[2u64], mut c)
+    runner.client.close(take c)
+    return take reply
 }
 
 fn native_read(

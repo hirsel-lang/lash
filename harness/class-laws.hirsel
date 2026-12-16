@@ -42,6 +42,14 @@ fn test_class_session_lifecycle(class: places.Places) -> Result[(), String] wait
     if list.len(listed) != 1u64 || listed[0u64].reach.place != first.place {
         return Error("tenant boundary")
     }
+    let key = view listed[0u64].key
+    let decoded = lash.class_session_identity(class, a.tenant, key) ?=> |_| "listed key"
+    if key != b"\x01a\x04same"
+        || decoded.tenant != a.tenant
+        || decoded.session != a.session
+        || result.is_ok(lash.class_session_identity(class, b.tenant, key)) {
+        return Error("listed key crossed the authenticated tenant")
+    }
     lash.remove_class_session(class, a, first.place) ?=> |_| "remove first child"
     let Ok(Created(reborn)) = lash.ensure_class_session(class, a, seed) else {
         return Error("session was not recreated")
@@ -198,4 +206,47 @@ fn test_class_session_meter(
         }
     }
     Error("usage did not match the scripted run")
+}
+
+@test
+fn test_class_session_pages(class: places.Places) -> Result[(), String] waits {
+    let seed = lash.ClassSessionSeed(model: "scripted", narrow: All, reader: alice(), profile: "a")
+    let foreign = lash.SessionIdentity(tenant: b"ab", session: b"foreign")
+    let _ = lash.ensure_class_session(class, foreign, seed) ?=> |_| "foreign tenant"
+    let narrowed = places.within(class, b"\x01a")
+    if let Error(Denied) = lash.ensure_class_session(narrowed, foreign, seed) {
+        ()
+    } else {
+        return Error("escaped tenant scope")
+    }
+    for i in 0u64 .. 257u64 {
+        let mut session: Bytes = list.new()
+        list.put_word_le(mut session, i)
+        let id = lash.SessionIdentity(tenant: b"a", session: take session)
+        let _ = lash.ensure_class_session(narrowed, id, seed) ?=> |_| "create page entry"
+    }
+    let mut after: Option[places.PlaceKey] = None
+    let mut count = 0u64
+    let mut seen: List[bool] = list.new()
+    for _ in 0u64 .. 257u64 {
+        list.push(mut seen, false)
+    }
+    loop {
+        let page = lash.list_class_sessions(class, b"a", after, 256u32) ?=> |_| "list page"
+        if list.len(page) == 0u64 {
+            break
+        }
+        assert(list.len(page) <= 256u64)
+        for child in page {
+            let id = lash.class_session_identity(class, b"a", child.key) ?=> |_| "tenant"
+            assert(list.len(id.session) == 8u64)
+            let n: u64 = list.word_le(id.session, 0u64)
+            assert(n < 257u64 && !seen[n])
+            seen[n] = true
+            count += 1u64
+            after = Some(clone(child.reach.place))
+        }
+    }
+    assert(count == 257u64)
+    Ok(())
 }
