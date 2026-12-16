@@ -5,7 +5,7 @@ fn account_choice() -> provider.Choice {
         account: provider.PlanAccount(owner: alice(), reference: b"work"),
         slug: "gpt-law",
         label: "Pick me",
-        tools: false,
+        tools: true,
     )
 }
 
@@ -59,6 +59,28 @@ fn access_for(
     Ok(lash.Access(net: mock.net, clock: mock.clock, account: take account, token: take token))
 }
 
+// A tool receives neither the model's grant service nor its attempt context.
+fn plan_tool(g: Grants, take args: Bytes) -> Result[Bytes, lash.Fault] waits {
+    if option.is_some(g.blobs) || option.is_some(g.context) {
+        return Error(Unavailable)
+    }
+    let time = args == b"{}"
+    let _ = bump(g, take args)?
+    if time {
+        Ok(b"noon")
+    } else {
+        Ok(b"sun")
+    }
+}
+
+fn plan_gate(_tx: store.Tx, _h: lash.Handles, _app: (), ask: lash.Ask) -> lash.Verdict {
+    if ask.call.name == "get_weather" {
+        Hold("confirm city")
+    } else {
+        Pass
+    }
+}
+
 fn plan_agent() -> lash.Agent[Grants, ()] {
     let backend = result
         .unwrap(lash.chatgpt(
@@ -66,7 +88,17 @@ fn plan_agent() -> lash.Agent[Grants, ()] {
         code.describe(access_for),
         code.describe(tool_grants),
     ))
-    lash.agent("plan", take backend, ())
+    let mut agent = lash.agent("plan", take backend, ())
+    list.push(
+        mut agent.tools,
+        lash.outside("get_weather", "weather", "{}", Once, code.describe(plan_tool)),
+    )
+    list.push(
+        mut agent.tools,
+        lash.outside("get_time", "time", "{}", Once, code.describe(plan_tool)),
+    )
+    list.push(mut agent.gates, lash.Gate(name: "confirm", check: code.describe(plan_gate)))
+    take agent
 }
 
 fn plan_wiring() -> Result[lash.Wiring, lash.Refused] {
@@ -299,41 +331,68 @@ fn inspect_limited(mut tx: store.Tx, h: lash.Handles) -> Result[PlanSettlement, 
     first_settlement(tx, h, run.spend, m.tokens.known)
 }
 
-fn check_plan_runner(
-    limited: bool,
-    parent: Dir,
+fn plan_final() -> String {
+    "data: {\"type\":\"response.completed\",\"response\":{\"id\":\"resp_law1\",\"status\":\"completed\",\"output\":[{\"type\":\"message\",\"id\":\"msg_1\",\"role\":\"assistant\",\"phase\":\"final_answer\",\"status\":\"completed\",\"content\":[{\"type\":\"output_text\",\"text\":\"welcome\"}]}],\"usage\":{\"input_tokens\":10,\"output_tokens\":5,\"total_tokens\":15}}}\n\n"
+}
+
+// Independent wire oracle. The second call executes first, but the committed
+// presentations and replay retain the model's original call order.
+fn round_input(resumed: bool) -> Bytes {
+    let mut body =
+        "{\"model\":\"gpt-law\",\"stream\":true,\"store\":false,\"input\":[{\"type\":\"additional_tools\",\"role\":\"developer\",\"tools\":[{\"type\":\"function\",\"name\":\"get_weather\",\"description\":\"weather\",\"parameters\":{},\"strict\":false},{\"type\":\"function\",\"name\":\"get_time\",\"description\":\"time\",\"parameters\":{},\"strict\":false}]},{\"type\":\"message\",\"role\":\"user\",\"content\":[{\"type\":\"input_text\",\"text\":\"hello\"}]}"
+    if resumed {
+        string.push(
+            mut body,
+            ",{\"type\":\"message\",\"id\":\"msg_c\",\"role\":\"assistant\",\"status\":\"completed\",\"phase\":\"commentary\",\"content\":[{\"type\":\"output_text\",\"text\":\"Let me check.\",\"annotations\":[]}]}",
+        )
+        string.push(
+            mut body,
+            ",{\"type\":\"reasoning\",\"id\":\"rs_1\",\"summary\":[],\"encrypted_content\":\"ENC_A\"}",
+        )
+        string.push(
+            mut body,
+            ",{\"type\":\"function_call\",\"id\":\"fc_a\",\"call_id\":\"call_a\",\"name\":\"get_weather\",\"arguments\":\"{\\\"city\\\":\\\"Paris\\\"}\",\"status\":\"completed\"}",
+        )
+        string.push(
+            mut body,
+            ",{\"type\":\"function_call\",\"id\":\"fc_b\",\"call_id\":\"call_b\",\"name\":\"get_time\",\"arguments\":\"{}\",\"status\":\"completed\"}",
+        )
+        string.push(
+            mut body,
+            ",{\"type\":\"message\",\"id\":\"msg_f\",\"role\":\"assistant\",\"status\":\"completed\",\"phase\":\"final_answer\",\"content\":[{\"type\":\"output_text\",\"text\":\"Done ✓.\",\"annotations\":[]}]}",
+        )
+        string.push(
+            mut body,
+            ",{\"type\":\"function_call_output\",\"call_id\":\"call_a\",\"output\":\"sun\"}",
+        )
+        string.push(
+            mut body,
+            ",{\"type\":\"function_call_output\",\"call_id\":\"call_b\",\"output\":\"noon\"}",
+        )
+    }
+    string.push(mut body, "]}")
+    string.into_bytes(take body)
+}
+
+fn plan_round(
+    dir: Dir,
     clock: Clock,
     random: Random,
     tasks: Tasks,
     net: Net,
     telemetry: Telemetry,
-) -> Result[(), String] waits {
-    let mut name = string.with_capacity(32u64)
-    let dir = result.unwrap(host.mkdtemp(parent, mut name))
-    let mut db = result.unwrap(store.open(tasks, dir, clock, random, runner.triggers.law_options()))
-    let h = result.unwrap(store.bind_declaration(mut db, Migrate, lash.declare_tables))
-    let Committed(
-        saved,
-    ) = result.unwrap(store.run(mut db, None, store.copy_env(h), enqueue_plan)) else {
-        return Error("admission")
-    }
-    result.unwrap(store.durable(mut db, saved.ticket))
-    result.unwrap(store.close(take db))
-    let expected =
-        b"{\"model\":\"gpt-law\",\"stream\":true,\"store\":false,\"input\":[{\"type\":\"message\",\"role\":\"user\",\"content\":[{\"type\":\"input_text\",\"text\":\"hello\"}]}]}"
-    let terminal = if limited {
-        provider.limited_plan_trace()
-    } else {
-        "data: {\"type\":\"response.completed\",\"response\":{\"id\":\"resp_law1\",\"status\":\"completed\",\"output\":[{\"type\":\"message\",\"id\":\"msg_1\",\"role\":\"assistant\",\"phase\":\"final_answer\",\"status\":\"completed\",\"content\":[{\"type\":\"output_text\",\"text\":\"welcome\"}]}],\"usage\":{\"input_tokens\":10,\"output_tokens\":5,\"total_tokens\":15}}}\n\n"
-    }
-    let posts = provider.with_plan_origin(
+    expected: Bytes,
+    terminal: String,
+    calls: List[Bytes],
+) -> Result[u64, String] waits {
+    provider.with_plan_origin(
         tasks,
         clock,
         expected,
         terminal,
         fn(origin: Net) -> Result[(), String] waits {
             let (service, models, tools) = open_peer(tasks, list.new(), BYTES)
-            let mut peer = take service
+            let mut peer = copy_services(service)
             peer
                 .blobs = Some(BlobFixture(
                 net: origin,
@@ -358,13 +417,56 @@ fn check_plan_runner(
             let (running, stop, _) = launch(tasks, take config)
             let result1 = task.join(take running)
             let _ = take stop
+            let observed = peer_mutations(service)
+            drop(take service)
             let _ = task.join(take models)
             let _ = task.join(take tools)
             let Ok(Ok(Stopped(_))) = result1 else {
                 return Error("plan Runner stop")
             }
+            if observed != calls {
+                return Error("unexpected tool executions")
+            }
             Ok(())
         },
+    )
+}
+
+fn check_plan_runner(
+    limited: bool,
+    parent: Dir,
+    clock: Clock,
+    random: Random,
+    tasks: Tasks,
+    net: Net,
+    telemetry: Telemetry,
+) -> Result[(), String] waits {
+    let mut name = string.with_capacity(32u64)
+    let dir = result.unwrap(host.mkdtemp(parent, mut name))
+    let mut db = result.unwrap(store.open(tasks, dir, clock, random, runner.triggers.law_options()))
+    let h = result.unwrap(store.bind_declaration(mut db, Migrate, lash.declare_tables))
+    let Committed(
+        saved,
+    ) = result.unwrap(store.run(mut db, None, store.copy_env(h), enqueue_plan)) else {
+        return Error("admission")
+    }
+    result.unwrap(store.durable(mut db, saved.ticket))
+    result.unwrap(store.close(take db))
+    let terminal = if limited {
+        provider.limited_plan_trace()
+    } else {
+        plan_final()
+    }
+    let posts = plan_round(
+        dir,
+        clock,
+        random,
+        tasks,
+        net,
+        telemetry,
+        round_input(false),
+        terminal,
+        list.new(),
     )?
     let mut after = result
         .unwrap(store.open(tasks, dir, clock, random, runner.triggers.law_options()))
@@ -404,4 +506,131 @@ fn test_plan_runner_failed_after_calls(
     telemetry: Telemetry,
 ) -> Result[(), String] waits {
     check_plan_runner(true, parent, clock, random, tasks, net, telemetry)
+}
+
+fn start_tool_round(mut tx: store.Tx, h: lash.Handles) -> Result[(), lash.Refused] {
+    let agent = plan_agent()
+    lash.open_plan_session(mut tx, h, plan_identity(), agent.backend, All)?
+    let Placed(
+        0u64,
+    ) = lash.submit(
+        mut tx,
+        h,
+        agent,
+        plan_wiring()?,
+        alice(),
+        NextTurn,
+        lash.Submit(client_key: "0", text: "hello"),
+    )? else {
+        return Error(Conflict)
+    }
+    Ok(())
+}
+
+fn approve_tool_round(mut tx: store.Tx, h: lash.Handles) -> Result[(), lash.Refused] {
+    let a = plan_agent()
+    let w = plan_wiring()?
+    let key = lash.approval_key("get_weather", 1u64, Inline(b"{\"city\":\"Paris\"}"))
+    let other = store.Caller(issuer: 2u8, subject: b"alice")
+    if let Error(
+        NotAllowed,
+    ) = lash.decide(mut tx, h, a, w, other, decision(clone(key), true)) {} else {
+        return Error(Conflict)
+    }
+    for _i in 0u64 .. 2u64 {
+        let Approved = lash.decide(mut tx, h, a, w, alice(), decision(clone(key), true))? else {
+            return Error(Conflict)
+        }
+    }
+    Ok(())
+}
+
+fn inspect_tool_round(mut tx: store.Tx, h: lash.Handles) -> Result[(), lash.Refused] {
+    let Some(run) = lash.test_fetch_run(tx, h, 0u64) ?=> |_| Storage else {
+        return Error(Storage)
+    }
+    let Finished(Answered) = view run.phase else {
+        return Error(Conflict)
+    }
+    let meter = lash.local_usage(tx, h, alice(), plan_identity())?
+    if meter.turns != 1u64
+        || meter.tool_calls != 2u64
+        || !meter.tokens.known
+        || meter.tokens.input != 130u64
+        || meter.tokens.output != 50u64
+        || meter.tokens.reasoning != 10u64
+        || meter.tokens.cache_read != 20u64
+        || run.spend.known != 180u64
+        || run.spend.reserved != 0u64
+        || run.spend.unresolved != 0u64 {
+        return Error(Conflict)
+    }
+    Ok(())
+}
+
+@test
+fn test_plan_tools_survive_approval_and_reopen(
+    parent: Dir,
+    clock: Clock,
+    random: Random,
+    tasks: Tasks,
+    net: Net,
+    telemetry: Telemetry,
+) -> Result[(), String] waits {
+    let mut name = string.with_capacity(32u64)
+    let dir = result.unwrap(host.mkdtemp(parent, mut name))
+    for stage in 0u64 .. 3u64 {
+        let mut db = result
+            .unwrap(store.open(tasks, dir, clock, random, runner.triggers.law_options()))
+        let h = result.unwrap(store.bind_declaration(
+            mut db,
+            if stage == 0u64 {
+                Migrate
+            } else {
+                Open
+            },
+            lash.declare_tables,
+        ))
+        let action = if stage == 0u64 {
+            start_tool_round
+        } else if stage == 1u64 {
+            approve_tool_round
+        } else {
+            inspect_tool_round
+        }
+        let Committed(
+            saved,
+        ) = result.unwrap(store.run(mut db, None, store.copy_env(h), action)) else {
+            return Error("tool round stage \(stage)")
+        }
+        result.unwrap(store.durable(mut db, saved.ticket))
+        result.unwrap(store.close(take db))
+        if stage == 0u64 {
+            let _ = plan_round(
+                dir,
+                clock,
+                random,
+                tasks,
+                net,
+                telemetry,
+                round_input(false),
+                provider.completed_plan_trace(),
+                [b"{}"],
+            )?
+        } else if stage == 1u64 {
+            let _ = plan_round(
+                dir,
+                clock,
+                random,
+                tasks,
+                net,
+                telemetry,
+                round_input(true),
+                plan_final(),
+                [b"{\"city\":\"Paris\"}"],
+            )?
+        }
+    }
+    result.unwrap(std.dir.remove_all(parent, name))
+    Ok(())
 }

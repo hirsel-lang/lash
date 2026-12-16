@@ -63,6 +63,20 @@ done
   the simulated origin and the first model effect read from the reopened
   Store with the plan model. They also check a mismatched account grant,
   a streamed usage limit after finalized calls, the queue, pause and token totals.
+  The peer must observe zero tool executions on stream failure.
+
+The full harness suite also runs `test_plan_tools_survive_approval_and_reopen`.
+A simulated origin completes two calls. The second runs while the first waits
+for approval. After the Store reopens, a different issuer is refused and the
+owner repeats the same approval. The peer checks one execution per tool and
+the exact bytes of both POSTs, including ordered calls, private replay fields
+and results. A final reopen checks the completed turn, usage and reserves.
+To isolate this test on either native backend, run
+
+```sh
+hirsel test harness --frozen --backend cranelift --rerun --exact \
+  hirsel.ai/lash@1/laws/test_plan_tools_survive_approval_and_reopen
+```
 
 ## Guarded session forks
 

@@ -370,6 +370,10 @@ fn test_plan_stream_answer_keeps_output_order() -> Result[(), u64] {
     Ok(())
 }
 
+pub fn completed_plan_trace() -> String {
+    psl_completed(psl_trace("ENC_A"), psl_trace_output(), psl_usage())
+}
+
 pub fn limited_plan_trace() -> String {
     let mut limited = psl_trace("ENC_A")
     psl_terminal(
