@@ -134,13 +134,13 @@ type ToolSeed: send {
 // if the process died while the call was in flight.
 fn tool_service(take seed: ToolSeed) -> () waits {
     let ToolSeed(inbox: take inbox, seen: take seen, hold: hold) = take seed
-    let mut ran = 0u64
+    let mut mutations: List[Bytes] = list.new()
     let mut held: List[Sender[Bytes]] = list.new()
     while let Ok(take request) = channel.receive(inbox) {
         match take request {
-            Run(_, take reply) => {
-                ran += 1u64
-                if ran <= hold {
+            Run(take args, take reply) => {
+                list.push(mut mutations, take args)
+                if list.len(mutations) <= hold {
                     list.push(mut held, take reply)
                     let _ = channel.send(seen, ())
                 } else {
@@ -148,9 +148,11 @@ fn tool_service(take seed: ToolSeed) -> () waits {
                 }
             },
             Ran(reply) => {
-                let _ = channel.send(reply, ran)
+                let _ = channel.send(reply, list.len(mutations))
             },
-            Mutations(_) => fail("this peer has no mutation journal"),
+            Mutations(reply) => {
+                let _ = channel.send(reply, clone(mutations))
+            },
         }
     }
 }

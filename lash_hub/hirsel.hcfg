@@ -7,7 +7,7 @@ pkg_v1.Package(
     dependencies: [
         ("session", Path(package: "local/lash_session", major: 1, path: "../lash_session", authority: [Dir, Net, Clock, Random, Telemetry, Tasks, Stdout, Secret, Cred, Stderr, Args, Seed])),
         ("notes", Path(package: "local/notes", major: 1, path: "../notes", authority: [Dir, Net, Clock, Random, Telemetry, Tasks, Stdout, Secret, Cred, Stderr, Args])),
-        ("lash", Path(package: "hirsel.ai/lash", major: 1, path: "../harness", authority: [Dir, Net, Clock, Random, Telemetry, Tasks, Stdout, Secret, Cred, Places, Seed])),
+        ("lash", Path(package: "hirsel.ai/lash", major: 2, path: "../harness", authority: [Dir, Net, Clock, Random, Telemetry, Tasks, Stdout, Secret, Cred, Places, Seed])),
         ("std", Toolchain(package: "std", major: 1, authority: [])),
         ("store", Toolchain(package: "store", major: 1, authority: [])),
         ("runner", Toolchain(package: "runner", major: 1, authority: [])),

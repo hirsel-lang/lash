@@ -1132,10 +1132,7 @@ fn ps_assemble(mut st: PlanStream) -> Result[lash.Answer, lash.ModelFault] {
 fn ps_arguments(args: String) -> bool {
     region r {
         match std.json.parse(r, args) {
-            Ok(x) => match unambiguous_object(x) {
-                Ok(()) => true,
-                Error(_) => false,
-            },
+            Ok(x) => tool_object(x),
             Error(_) => false,
         }
     }

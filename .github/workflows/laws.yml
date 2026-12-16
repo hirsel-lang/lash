@@ -26,6 +26,12 @@ jobs:
       - run: python3 -B tests/test_profile_eval.py
       - run: python3 -B tests/test_evidence.py
       - run: bash tests/responses_gateway.sh
+      - name: Check crash and approval interleavings with TLC
+        run: |
+          jar="$RUNNER_TEMP/tla2tools.jar"
+          curl -fsSL -o "$jar" https://github.com/tlaplus/tlaplus/releases/download/v1.8.0/tla2tools.jar
+          echo "b6cd3c359d6b9f5ee8af6699fb8e0e87606cbbff644954fbe79fd8f4b68da6f7  $jar" | sha256sum --check
+          python3 -B proofs/check_tla.py "$jar"
       - uses: ./.github/actions/setup-hirsel
         with:
           proofs: true
@@ -58,9 +64,11 @@ jobs:
           export HIRSEL_CACHE_DIR="$RUNNER_TEMP/consumer-cache"
           hirsel add ./lash.hpkg --offline --allow Dir,Net,Clock,Random,Tasks,Secret,Cred,Places,Seed,Telemetry </dev/null
           cat "$GITHUB_WORKSPACE/tests/plan_consumer.hirsel" >> main.hirsel
+          cp "$GITHUB_WORKSPACE/tests/plan_consumer_test.hirsel" tests.hirsel
           hirsel check . --frozen
           hirsel vendor . --output frames
           hirsel check . --frozen --package-store frames
+          hirsel test . --frozen --package-store frames --rerun --backend cranelift -j 2 --exact local/app@1/tests/test_enrollment
       - name: Add Lash to a new consumer
         working-directory: ${{ runner.temp }}
         run: |
@@ -113,7 +121,7 @@ jobs:
         run: python3 -B tests/fork_wire.py
       - name: Check protocol witnesses, real traces, read limits and seeded transport
         run: |
-          for check in protocol plan-protocol budget eval-protocol eval-plan-protocol eval-budget transport replay plan-transport plan-replay plan-reopen plan-failed reopen deadline capacity; do
+          for check in protocol plan-protocol budget eval-protocol eval-plan-protocol eval-budget transport replay plan-transport plan-replay plan-reopen plan-failed plan-tools plan-interrupt reopen deadline capacity; do
             python3 -B tests/evidence.py "$check" "$RUNNER_TEMP/evidence"
           done
       - uses: actions/upload-artifact@v4

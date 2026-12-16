@@ -169,6 +169,40 @@ fn valid_phase(phase: String) -> bool {
     phase == "" || phase == "commentary" || phase == "final_answer"
 }
 
+// A tool receives the same decoded fields that were approved. Check every
+// object inside arrays and schema properties, including escaped key aliases.
+// std.json.parse bounds container depth before this walk.
+fn unique_tool_members(x: std.json.Json) -> bool {
+    match x {
+        Obj(members) => {
+            if std.json.has_duplicates(std.json.index(members)) {
+                return false
+            }
+            for member in members {
+                if !unique_tool_members(member.value) {
+                    return false
+                }
+            }
+        },
+        Arr(items) => {
+            for item in items {
+                if !unique_tool_members(item) {
+                    return false
+                }
+            }
+        },
+        _ => (),
+    }
+    true
+}
+
+fn tool_object(x: std.json.Json) -> bool {
+    if let Obj(_) = view x {
+        return unique_tool_members(x)
+    }
+    false
+}
+
 fn check_call_args(p: lash.Payload) -> Result[String, lash.ModelFault] {
     let Inline(b) = view p else {
         return Error(encode_fault("non_inline_arguments", "input"))
@@ -183,7 +217,7 @@ fn check_call_args(p: lash.Payload) -> Result[String, lash.ModelFault] {
         let Ok(doc) = std.json.parse(r, s) else {
             return Error(encode_fault("invalid_arguments_json", "input"))
         }
-        if let Error(_) = unambiguous_object(doc) {
+        if !tool_object(doc) {
             return Error(encode_fault("arguments_not_object", "input"))
         }
     }
@@ -472,14 +506,11 @@ fn check_plan_tools(
             let Ok(schema) = std.json.parse(r, t.input) else {
                 return Error(encode_fault("invalid_tool_schema", "tools"))
             }
-            let Obj(members) = view schema else {
+            if !tool_object(schema) {
                 return Error(encode_fault("invalid_tool_schema", "tools"))
             }
-            if std.json.has_duplicates(std.json.index(members)) {
-                return Error(encode_fault("invalid_tool_schema", "tools"))
-            }
-            if let Some(kind) = str_at(schema, "/type") {
-                if kind != "object" {
+            if let Some(kind) = std.json.pointer(schema, "/type") {
+                if std.json.as_text(kind) != Some("object") {
                     return Error(encode_fault("invalid_tool_schema", "tools"))
                 }
             }

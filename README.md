@@ -36,6 +36,25 @@ To share Lash with an offline consumer, run
 `hirsel pack harness --frozen -o lash.hpkg`. The archive includes the required
 library frames, so the consumer can use an empty cache.
 
+## Install the released library
+
+Download the package and checksum from [Lash 2.0.0](https://github.com/hirsel-lang/lash/releases/tag/v2.0.0).
+In a new app using the pinned compiler, run the following from the directory
+containing both downloads and the app manifest. Review the authority list
+before granting it.
+
+```sh
+sha256sum --check SHA256SUMS
+hirsel add ./lash-2.0.0.hpkg --offline \
+  --root sha256:26f544d0b87c0ea7aca24ba71eb8d7530a1f4e6e041edbf01b4d352b1978a354 \
+  --allow Dir,Net,Clock,Random,Tasks,Secret,Cred,Places,Seed,Telemetry
+hirsel check . --frozen
+```
+
+For a v1 app, update workspace bindings and test selectors to `hirsel.ai/lash@2`,
+regenerate the lock and vendored frames, and use a new Store. Keep the v1
+Store with its original binary. There is no in-place history migration.
+
 ## Check and test
 
 ```sh
@@ -45,7 +64,7 @@ hirsel test notes --frozen --rerun
 ```
 
 See [Verifying Lash](tests/VERIFY.md) for recovery traces, simulated transport,
-coverage, failure replay, and Lean proofs of the read budget and usage arithmetic.
+coverage, failure replay, the TLA+ crash model and Lean proofs of the read budget and usage arithmetic.
 
 For reproducible paired trials, see [Comparing notes profiles](tests/PROFILES.md).
 The [Responses gateway](harness/README.md#recovering-an-accepted-model-request)

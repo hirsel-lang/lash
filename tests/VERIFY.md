@@ -7,7 +7,7 @@ each law established.
 
 ```sh
 out=$(mktemp -d)
-for check in protocol plan-protocol budget eval-protocol eval-plan-protocol eval-budget transport replay plan-transport plan-replay plan-reopen plan-failed reopen deadline capacity; do
+for check in protocol plan-protocol budget eval-protocol eval-plan-protocol eval-budget transport replay plan-transport plan-replay plan-reopen plan-failed plan-tools plan-interrupt reopen deadline capacity; do
   python3 -B tests/evidence.py "$check" "$out" || exit 1
 done
 ```
@@ -37,7 +37,7 @@ done
   expiry. Three liveness checks verify that every sealed effect settles, every
   started attempt releases its reservation and retires its worker, and every
   committed answer derives or closes without retraction. The companion test
-  `hirsel.ai/lash@1/laws/test_plan_protocol_conformance_and_boundaries` checks
+  `hirsel.ai/lash@2/laws/test_plan_protocol_conformance_and_boundaries` checks
   boundary conformance and divergence against the same model.
 - **reopen**, **deadline**, and **capacity** compare the fake provider's call
   journal and the final Store balances and publication decision against
@@ -64,19 +64,40 @@ done
   Store with the plan model. They also check a mismatched account grant,
   a streamed usage limit after finalized calls, the queue, pause and token totals.
   The peer must observe zero tool executions on stream failure.
+- **plan-tools** and **plan-interrupt** run a real disk-backed Runner against
+  a simulated TLS origin. The model asks for two calls. The second runs
+  while the first waits for approval. The interrupted case stops the Runner
+  after the peer records the second tool's effect but before it replies.
+  On reopen the owner repeats an approval and a different issuer is refused.
+  Each case requires three observations in the protocol model (POST,
+  settlement, tool derivation), one execution per tool, exact replay bytes
+  in model order and correct usage after a final reopen. The interrupted
+  tool must be reported as uncertain. Its effect must never run twice.
 
-The full harness suite also runs `test_plan_tools_survive_approval_and_reopen`.
-A simulated origin completes two calls. The second runs while the first waits
-for approval. After the Store reopens, a different issuer is refused and the
-owner repeats the same approval. The peer checks one execution per tool and
-the exact bytes of both POSTs, including ordered calls, private replay fields
-and results. A final reopen checks the completed turn, usage and reserves.
-To isolate this test on either native backend, run
+The recovery checks draw on [Pi Durable's interrupted tool cases](https://github.com/earendil-works/pi/blob/4f0708b71853160954a644d633ccb233a7b350e4/packages/durable/test/harness-tools-recovery.test.ts)
+and [Nanocode's cold-resume wire comparison](https://github.com/nanocodexyz/nanocode/blob/217e037f7f57de4a8bcc052fb97a5f1bec06b101/bin/nanocode-sim/src/cold_resume_wire.rs). Lash checks the full request
+after restart, including message phase, encrypted replay and tool outputs.
+The synthetic peer exercises the plan contract without a paid request.
+It cannot establish eligibility or tool support on a particular live model.
+
+## TLA+ crash and approval checks
+
+Run with Java 17 or newer and Python 3. CI uses the same TLC release and checksum.
 
 ```sh
-hirsel test harness --frozen --backend cranelift --rerun --exact \
-  hirsel.ai/lash@1/laws/test_plan_tools_survive_approval_and_reopen
+jar=$(mktemp)
+curl -fsSL -o "$jar" https://github.com/tlaplus/tlaplus/releases/download/v1.8.0/tla2tools.jar
+echo "b6cd3c359d6b9f5ee8af6699fb8e0e87606cbbff644954fbe79fd8f4b68da6f7  $jar" | sha256sum --check && python3 -B proofs/check_tla.py "$jar"
 ```
+
+[Plan.tla](../proofs/Plan.tla) models one request, two tool calls, one approval
+and up to two process crashes. Settlement and its charge commit atomically.
+TLC checks deadlocks, eventual settlement, late replies, cancellation and
+at-most-once dispatch. The [checker](../proofs/check_tla.py) requires all 21
+witness states and five specific transitions to be reachable. It then injects
+12 faults into temporary copies and checks which property catches each one.
+This checks the bounded protocol. The disk-backed tests above separately
+exercise the implementation at selected failure points.
 
 ## Guarded session forks
 
@@ -88,7 +109,7 @@ It returns `InDoubt` during both resolution and creation, then `Busy` during
 creation. Every retry must send the original bytes. After the Hub decodes
 the checkpoint, it must accept the same child and reject a different cut.
 
-The harness law `hirsel.ai/lash@1/lash/test_class_fork_initialization`
+The harness law `hirsel.ai/lash@2/lash/test_class_fork_initialization`
 runs child initialization on a real Store branch. It checks reader access,
 inherited tools, the history boundary, separate meters and initialization
 replay. Fleet placement and Catalog handoff require the Fleet suite. The
@@ -100,7 +121,7 @@ Prepare the executable separately on hosts with a short command deadline.
 Only the second command runs the sweep.
 
 ```sh
-law=hirsel.ai/lash@1/laws/test_background_job_crash_matrix
+law=hirsel.ai/lash@2/laws/test_background_job_crash_matrix
 hirsel test harness --frozen --backend cranelift -j 2 --link-only --exact "$law"
 hirsel test harness --frozen --backend cranelift -j 1 --rerun \
   --exact "$law"
@@ -144,7 +165,7 @@ Keep the output directory private. Each check saves a JSON report. Use
 `--explain` with the exact selection to inspect grants and recording eligibility.
 
 ```sh
-law=hirsel.ai/lash@1/laws/test_job_protocol_closes
+law=hirsel.ai/lash@2/laws/test_job_protocol_closes
 hirsel test harness --frozen --exact "$law" --explain
 hirsel coverage diff "$out/protocol.coverage" --test "$law"
 hirsel debug bundle harness/serve --entry local/lash_dev_serve@1/main/scripted --out "$out/scripted.hirsel-debug"

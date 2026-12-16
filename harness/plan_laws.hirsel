@@ -337,7 +337,7 @@ fn plan_final() -> String {
 
 // Independent wire oracle. The second call executes first, but the committed
 // presentations and replay retain the model's original call order.
-fn round_input(resumed: bool) -> Bytes {
+fn round_input(resumed: bool, interrupted: bool) -> Bytes {
     let mut body =
         "{\"model\":\"gpt-law\",\"stream\":true,\"store\":false,\"input\":[{\"type\":\"additional_tools\",\"role\":\"developer\",\"tools\":[{\"type\":\"function\",\"name\":\"get_weather\",\"description\":\"weather\",\"parameters\":{},\"strict\":false},{\"type\":\"function\",\"name\":\"get_time\",\"description\":\"time\",\"parameters\":{},\"strict\":false}]},{\"type\":\"message\",\"role\":\"user\",\"content\":[{\"type\":\"input_text\",\"text\":\"hello\"}]}"
     if resumed {
@@ -367,7 +367,11 @@ fn round_input(resumed: bool) -> Bytes {
         )
         string.push(
             mut body,
-            ",{\"type\":\"function_call_output\",\"call_id\":\"call_b\",\"output\":\"noon\"}",
+            if interrupted {
+                ",{\"type\":\"function_call_output\",\"call_id\":\"call_b\",\"output\":\"the call was interrupted and may or may not have taken effect; check before repeating it\"}"
+            } else {
+                ",{\"type\":\"function_call_output\",\"call_id\":\"call_b\",\"output\":\"noon\"}"
+            },
         )
     }
     string.push(mut body, "]}")
@@ -384,6 +388,7 @@ fn plan_round(
     expected: Bytes,
     terminal: String,
     calls: List[Bytes],
+    interrupt_tool: bool,
 ) -> Result[u64, String] waits {
     provider.with_plan_origin(
         tasks,
@@ -391,7 +396,24 @@ fn plan_round(
         expected,
         terminal,
         fn(origin: Net) -> Result[(), String] waits {
-            let (service, models, tools) = open_peer(tasks, list.new(), BYTES)
+            let (model, models) = open_model_peer(tasks, list.new(), BYTES)
+            let (tool, inbox): (Sender[ToolAsk], Receiver[ToolAsk]) = channel.new(4u64)
+            let (seen, arrived): (Sender[()], Receiver[()]) = channel.new(1u64)
+            let tools = task.spawn(
+                tasks,
+                bytes 262144u64,
+                ToolSeed(
+                    inbox: take inbox,
+                    seen: take seen,
+                    hold: if interrupt_tool {
+                        1u64
+                    } else {
+                        0u64
+                    },
+                ),
+                tool_service,
+            )
+            let service = Services(model: take model, tool: take tool, blobs: None)
             let mut peer = copy_services(service)
             peer
                 .blobs = Some(BlobFixture(
@@ -415,14 +437,26 @@ fn plan_round(
                 Some(IDLE_MS),
             )
             let (running, stop, _) = launch(tasks, take config)
+            // The peer records the mutation and withholds its reply. Stop the
+            // Runner at that boundary, before any result can reach the Store.
+            if interrupt_tool {
+                result
+                    .unwrap(channel.receive_until(
+                    arrived,
+                    At(clock, host.mono_ns(clock) + 30000000000u64),
+                ))
+                result.unwrap(channel.send(stop, ()))
+            }
             let result1 = task.join(take running)
             let _ = take stop
             let observed = peer_mutations(service)
             drop(take service)
             let _ = task.join(take models)
             let _ = task.join(take tools)
-            let Ok(Ok(Stopped(_))) = result1 else {
-                return Error("plan Runner stop")
+            match result1 {
+                Ok(Ok(Stopped(_))) => (),
+                Ok(Ok(Forced(_))) if interrupt_tool => (),
+                _ => return Error("plan Runner stop"),
             }
             if observed != calls {
                 return Error("unexpected tool executions")
@@ -464,9 +498,10 @@ fn check_plan_runner(
         tasks,
         net,
         telemetry,
-        round_input(false),
+        round_input(false, false),
         terminal,
         list.new(),
+        false,
     )?
     let mut after = result
         .unwrap(store.open(tasks, dir, clock, random, runner.triggers.law_options()))
@@ -556,11 +591,11 @@ fn inspect_tool_round(mut tx: store.Tx, h: lash.Handles) -> Result[(), lash.Refu
     if meter.turns != 1u64
         || meter.tool_calls != 2u64
         || !meter.tokens.known
-        || meter.tokens.input != 130u64
-        || meter.tokens.output != 50u64
-        || meter.tokens.reasoning != 10u64
-        || meter.tokens.cache_read != 20u64
-        || run.spend.known != 180u64
+        || meter.tokens.input != 20u64
+        || meter.tokens.output != 10u64
+        || meter.tokens.reasoning != 2u64
+        || meter.tokens.cache_read != 4u64
+        || run.spend.known != 30u64
         || run.spend.reserved != 0u64
         || run.spend.unresolved != 0u64 {
         return Error(Conflict)
@@ -568,8 +603,22 @@ fn inspect_tool_round(mut tx: store.Tx, h: lash.Handles) -> Result[(), lash.Refu
     Ok(())
 }
 
-@test
-fn test_plan_tools_survive_approval_and_reopen(
+fn read_tool_settlement(mut tx: store.Tx, h: lash.Handles) -> Result[PlanSettlement, lash.Refused] {
+    let Some(run) = lash.test_fetch_run(tx, h, 0u64) ?=> |_| Storage else {
+        return Error(Storage)
+    }
+    let AwaitingRound(0u64, 2u64) = view run.phase else {
+        return Error(Conflict)
+    }
+    let meter = lash.local_usage(tx, h, alice(), plan_identity())?
+    if meter.tool_calls != 2u64 {
+        return Error(Conflict)
+    }
+    first_settlement(tx, h, run.spend, meter.tokens.known)
+}
+
+fn check_tool_reopen(
+    interrupted: bool,
     parent: Dir,
     clock: Clock,
     random: Random,
@@ -579,6 +628,7 @@ fn test_plan_tools_survive_approval_and_reopen(
 ) -> Result[(), String] waits {
     let mut name = string.with_capacity(32u64)
     let dir = result.unwrap(host.mkdtemp(parent, mut name))
+    let mut posts = 0u64
     for stage in 0u64 .. 3u64 {
         let mut db = result
             .unwrap(store.open(tasks, dir, clock, random, runner.triggers.law_options()))
@@ -591,6 +641,17 @@ fn test_plan_tools_survive_approval_and_reopen(
             },
             lash.declare_tables,
         ))
+        if stage == 1u64 {
+            let Committed(
+                snapshot,
+            ) = result
+                .unwrap(store.run(mut db, None, store.copy_env(h), read_tool_settlement)) else {
+                return Error("missing durable tool round")
+            }
+            // The first peer has observed the second tool execute. Both
+            // calls must already belong to a committed, metered answer.
+            check_plan_trace(PlanEnd(posts: posts, settlement: snapshot.value, derived: true))?
+        }
         let action = if stage == 0u64 {
             start_tool_round
         } else if stage == 1u64 {
@@ -606,16 +667,17 @@ fn test_plan_tools_survive_approval_and_reopen(
         result.unwrap(store.durable(mut db, saved.ticket))
         result.unwrap(store.close(take db))
         if stage == 0u64 {
-            let _ = plan_round(
+            posts = plan_round(
                 dir,
                 clock,
                 random,
                 tasks,
                 net,
                 telemetry,
-                round_input(false),
+                round_input(false, false),
                 provider.completed_plan_trace(),
                 [b"{}"],
+                interrupted,
             )?
         } else if stage == 1u64 {
             let _ = plan_round(
@@ -625,12 +687,37 @@ fn test_plan_tools_survive_approval_and_reopen(
                 tasks,
                 net,
                 telemetry,
-                round_input(true),
+                round_input(true, interrupted),
                 plan_final(),
                 [b"{\"city\":\"Paris\"}"],
+                false,
             )?
         }
     }
     result.unwrap(std.dir.remove_all(parent, name))
     Ok(())
+}
+
+@test
+fn test_plan_tools_survive_approval_and_reopen(
+    parent: Dir,
+    clock: Clock,
+    random: Random,
+    tasks: Tasks,
+    net: Net,
+    telemetry: Telemetry,
+) -> Result[(), String] waits {
+    check_tool_reopen(false, parent, clock, random, tasks, net, telemetry)
+}
+
+@test
+fn test_plan_once_tool_interrupted_before_reply(
+    parent: Dir,
+    clock: Clock,
+    random: Random,
+    tasks: Tasks,
+    net: Net,
+    telemetry: Telemetry,
+) -> Result[(), String] waits {
+    check_tool_reopen(true, parent, clock, random, tasks, net, telemetry)
 }

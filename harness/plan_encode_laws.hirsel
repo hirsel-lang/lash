@@ -663,19 +663,49 @@ fn test_plan_encode_refuses_corrupt_items_and_schemas() -> Result[(), u64] {
     }
 
     // Non-object tool schema and duplicate tool names.
+    for shape in [
+        "{\"type\":\"string\"}",
+        "{\"type\":false}",
+        "{\"type\":null}",
+        "{\"type\":[\"string\"]}",
+        "{\"properties\":{\"x\":{},\"\\u0078\":{}}}",
+    ] {
+        let Error(
+            take f7,
+        ) = plan_encode_all(
+            "gpt-6.3-astra",
+            true,
+            list.new(),
+            [plan_tool("bad", "desc", shape)],
+            [User("hi")],
+        ) else {
+            return Error(13u64)
+        }
+        if plan_fault_code(f7) != Some("invalid_tool_schema") {
+            return Error(14u64)
+        }
+    }
+    let ambiguous = lash.Answer(
+        text: "",
+        calls: [plan_call("c1", "read", "{\"rows\":[{\"x\":1,\"x\":2}]}")],
+        stop: "tool_calls",
+        usage: plan_test_usage(),
+        layout: list.new(),
+        prefix: list.new(),
+    )
     let Error(
-        take f7,
+        take nested,
     ) = plan_encode_all(
         "gpt-6.3-astra",
         true,
         list.new(),
-        [plan_tool("bad", "desc", "{\"type\":\"string\"}")],
-        [User("hi")],
+        list.new(),
+        [User("hi"), Assistant(take ambiguous), plan_result("c1", "ok", false)],
     ) else {
-        return Error(13u64)
+        return Error(21u64)
     }
-    if plan_fault_code(f7) != Some("invalid_tool_schema") {
-        return Error(14u64)
+    if plan_fault_code(nested) != Some("arguments_not_object") {
+        return Error(22u64)
     }
 
     let Error(

@@ -52,6 +52,8 @@ class EvidenceTest(unittest.TestCase):
             ("budget", "held", [271, 1], {}),
             ("budget", "truncated", [272, 0], {}),
             ("reopen", "conforms", [1], {}),
+            ("plan-tools", "conforms", [2], {}),
+            ("plan-interrupt", "conforms", [2], {}),
             ("reopen", "incomplete", [2], {}),
         ):
             law = {"class": strength, "numbers": counts, "witnessed": witnesses}

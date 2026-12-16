@@ -1,0 +1,33 @@
+// Run in a new application against only the released package and its frames.
+@test
+fn test_enrollment() -> Result[(), String] waits {
+    let owner = result.unwrap(lash.gateway.local_identity(b"synthetic-user-A"))
+    let other = result.unwrap(lash.gateway.local_identity(b"synthetic-user-B"))
+    let account = lash.provider.PlanAccount(owner: clone(owner), reference: b"registration")
+    let mut choice = lash.provider.Choice(
+        account: clone(account),
+        slug: "model",
+        label: "Display",
+        tools: true,
+    )
+    let id = lash.SessionIdentity(tenant: b"tenant", session: b"one")
+    let agent = result.unwrap(main.selected_agent(clone(choice)))
+    let Error(NotAllowed) = lash.plan_seed(b"key", id, agent.backend, All, other) else {
+        return Error("accepted wrong owner")
+    }
+    let (key, _) = result.unwrap(lash.plan_seed(b"key", id, agent.backend, All, owner))
+    choice.label = "Renamed"
+    let renamed = result.unwrap(main.selected_agent(clone(choice)))
+    let (same, _) = result.unwrap(lash.plan_seed(b"key", id, renamed.backend, All, owner))
+    let (
+        restricted,
+        _,
+    ) = result.unwrap(lash.plan_seed(b"key", id, agent.backend, Only(list.new()), owner))
+    choice.account.reference = b"different-registration"
+    let another = result.unwrap(main.selected_agent(take choice))
+    let (different, _) = result.unwrap(lash.plan_seed(b"key", id, another.backend, All, owner))
+    if same != key || key == restricted || key == different {
+        return Error("session enrollment key")
+    }
+    Ok(())
+}

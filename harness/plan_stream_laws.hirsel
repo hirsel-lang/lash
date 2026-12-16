@@ -371,7 +371,9 @@ fn test_plan_stream_answer_keeps_output_order() -> Result[(), u64] {
 }
 
 pub fn completed_plan_trace() -> String {
-    psl_completed(psl_trace("ENC_A"), psl_trace_output(), psl_usage())
+    let usage =
+        ",\"usage\":{\"input_tokens\":10,\"input_tokens_details\":{\"cached_tokens\":4},\"output_tokens\":5,\"output_tokens_details\":{\"reasoning_tokens\":2},\"total_tokens\":15}"
+    psl_completed(psl_trace("ENC_A"), psl_trace_output(), usage)
 }
 
 pub fn limited_plan_trace() -> String {
@@ -579,6 +581,11 @@ fn test_plan_stream_items_must_agree() -> Result[(), u64] {
     list.push(mut cases, (psl_one_call("[1]"), "bad_arguments", "report 120/45"))
     // 10: arguments that repeat a member
     list.push(mut cases, (psl_one_call("{\"a\":1,\"a\":2}"), "bad_arguments", "report 120/45"))
+    // Nested members must also be unambiguous after JSON escape decoding.
+    list.push(
+        mut cases,
+        (psl_one_call("{\"rows\":[{\"x\":1,\"\\u0078\":2}]}"), "bad_arguments", "report 120/45"),
+    )
     // 11: an SSE event name that is not the data's type
     let mut named = string.from("event: response.completed\n")
     string.push(mut named, psl_one_call("{}"))

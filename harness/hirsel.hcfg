@@ -1,6 +1,6 @@
 pkg_v1.Package(
     name: "hirsel.ai/lash",
-    version: "1.0.2",
+    version: "2.0.0",
     min_hirsel: "0.6.0",
     description: Some("Durable agent sessions, tools, approvals, and model execution."),
     topics: Some(["ai", "agents", "llm", "sessions", "harness"]),
@@ -119,7 +119,7 @@ pkg_v1.Package(
         grants: [Clock, Random, Telemetry, Tasks, Env(["HIRSEL_TEST_SIM_SEED"]), Dir("."), Net(
             Listen(cidr: "127.0.0.0/8", first_port: 0, last_port: 65535)), Net(
             Connect(cidr: "127.0.0.0/8", first_port: 0, last_port: 65535))],
-        runs: [("hirsel.ai/lash@1/laws/test_class_session_meter", TestRun(
+        runs: [("hirsel.ai/lash@2/laws/test_class_session_meter", TestRun(
             place_seed: Some(PlaceSeed(key: b"\x06tenant\x07session",
                 body: b"\x08\x00\x00\x00scripted\x00\x00\x00\x00\x01\x00\x00\x00\x00\x03\x00\x00\x00law\x00\x00\x00\x00\x20\x00\x00\x00\xe3\xb0\xc4B\x98\xfc\x1c\x14\x9a\xfb\xf4\xc8\x99o\xb9\x24\x27\xaeA\xe4d\x9b\x93L\xa4\x95\x99\x1bxR\xb8U\x00\x00\x00\x00\x00\x00\x00\x00")),
         ))],

@@ -6,18 +6,20 @@ from pathlib import Path
 import subprocess
 import sys
 
-JOBS = "hirsel.ai/lash@1/laws/test_"
+JOBS = "hirsel.ai/lash@2/laws/test_"
 CHECKS = {
     "budget": ("notes", "local/notes@1/main/test_read_budget_domain", "held"),
     "protocol": ("harness", JOBS + "job_protocol_closes", "closed"),
     "plan-protocol": ("harness", JOBS + "plan_protocol_closes", "closed"),
+    "plan-tools": ("harness", JOBS + "plan_tools_survive_approval_and_reopen", "conforms"),
+    "plan-interrupt": ("harness", JOBS + "plan_once_tool_interrupted_before_reply", "conforms"),
     "plan-reopen": ("harness", JOBS + "plan_runner_reopen_and_pause", "conforms"),
     "plan-failed": ("harness", JOBS + "plan_runner_failed_after_calls", "conforms"),
     "reopen": ("harness", JOBS + "background_job_reopen_at_ticket", "conforms"),
     "deadline": ("harness", JOBS + "background_job_deadline_turns_to_cleanup", "conforms"),
     "capacity": ("harness", JOBS + "background_job_answer_over_capacity_polls_and_never_recreates", "conforms"),
-    "plan-transport": ("harness", "hirsel.ai/lash@1/provider/test_plan_post_is_one_request_to_the_fixed_origin", None),
-    "transport": ("harness", "hirsel.ai/lash@1/provider/test_create_is_sent_once_and_doubted_after_send", None),
+    "plan-transport": ("harness", "hirsel.ai/lash@2/provider/test_plan_post_is_one_request_to_the_fixed_origin", None),
+    "transport": ("harness", "hirsel.ai/lash@2/provider/test_create_is_sent_once_and_doubted_after_send", None),
 }
 CHECKS["replay"] = CHECKS["transport"]
 CHECKS["plan-replay"] = CHECKS["plan-transport"]
@@ -73,6 +75,8 @@ def verify(name, rows):
             for label in CLOSED_WITNESSES[name]:
                 if law["witnessed"].get(label, 0) <= 0:
                     raise ValueError(f"missing witness for {label}")
+        if name in ("plan-tools", "plan-interrupt") and counts != [3]:
+            raise ValueError("expected POST, settlement and tool derivation")
         if strength == "conforms" and (len(counts) != 1 or counts[0] < 2):
             raise ValueError("expected provider and accounting observations")
         print(definition, strength, counts, law["witnessed"])
