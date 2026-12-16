@@ -357,10 +357,11 @@ fn serve(
             mint_steps: runner.DEFAULT_STEPS,
         )),
     )
-    let ran = runner.serve_hosted(
+    let ran = runner.serve_hosted_with_telemetry(
         entry,
         args,
         config(data, clock, random, tasks, args, Some(take grants))?,
+        Some(telemetry),
     )
     let _ = task.join(take observing)
     lash.preview.stop(take previews)
