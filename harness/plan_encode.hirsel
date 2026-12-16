@@ -48,12 +48,9 @@ pub opaque type PlanEncoder: send {
     body_bytes: u64,
     items: u64,
     first: bool,
-    // Call IDs emitted by an assistant turn that have not yet received a
-    // matching ToolResult. Must be empty before the next non-ToolResult entry
-    // and at finish.
-    pending_calls: Map[String, ()],
-    // Every call_id emitted across the request; rejects duplicate call IDs.
-    seen_calls: Map[String, ()],
+    // Each id appears once. Its value changes from pending to answered.
+    answered: Map[String, bool],
+    pending: u64,
     // First local validation refusal in scan order.
     fault: Option[lash.ModelFault],
 }
@@ -65,8 +62,8 @@ pub fn plan_encoder() -> PlanEncoder {
         body_bytes: 0u64,
         items: 0u64,
         first: true,
-        pending_calls: map.new(),
-        seen_calls: map.new(),
+        answered: map.new(),
+        pending: 0u64,
         fault: None,
     )
 }
@@ -136,7 +133,7 @@ fn begin_item(mut enc: PlanEncoder) -> Result[(), lash.ModelFault] {
 }
 
 fn require_no_pending(enc: PlanEncoder) -> Result[(), lash.ModelFault] {
-    if map.len(enc.pending_calls) > 0u64 {
+    if enc.pending > 0u64 {
         return Error(encode_fault("unmatched_tool_call", "input"))
     }
     Ok(())
@@ -273,11 +270,11 @@ fn emit_function_call(
     if !valid_tool_name(call.name) {
         return Error(encode_fault("invalid_tool_name", "input"))
     }
-    if map.contains(enc.seen_calls, call.id) {
+    if map.contains(enc.answered, call.id) {
         return Error(encode_fault("duplicate_call_id", "input"))
     }
-    map.insert(mut enc.seen_calls, clone(call.id), ())
-    map.insert(mut enc.pending_calls, clone(call.id), ())
+    map.insert(mut enc.answered, clone(call.id), false)
+    enc.pending += 1u64
     let args = check_call_args(call.args)?
     begin_item(mut enc)?
     push_str(mut enc, "{\"type\":\"function_call\"")?
@@ -391,12 +388,19 @@ fn emit_tool_result(
     if !valid_id(call_id) {
         return Error(encode_fault("invalid_call_id", "input"))
     }
-    if !option.is_some(map.remove(mut enc.pending_calls, call_id)) {
-        if map.contains(enc.seen_calls, call_id) {
-            return Error(encode_fault("duplicate_tool_result", "input"))
-        }
+    let Some(done) = map.update(
+        mut enc.answered,
+        call_id,
+        fn(mut v: bool) -> bool {
+            replace(mut v, true)
+        },
+    ) else {
         return Error(encode_fault("orphan_tool_result", "input"))
     }
+    if done {
+        return Error(encode_fault("duplicate_tool_result", "input"))
+    }
+    enc.pending -= 1u64
     begin_item(mut enc)?
     push_str(mut enc, "{\"type\":\"function_call_output\",\"call_id\":")?
     push_quoted_checked(mut enc, call_id)?
@@ -618,8 +622,8 @@ pub fn plan_finish(
         body_bytes: _,
         items: _,
         first: _,
-        pending_calls: _,
-        seen_calls: _,
+        answered: _,
+        pending: _,
         fault: _,
     ) = take enc
     let mut chunks: List[Bytes] = list.with_capacity(list.len(body_chunks) + 2u64)
