@@ -653,7 +653,9 @@ seed records the prefix so the child can check its key without a manager grant.
 PlaceKey as `after` until the result is empty. Decode a listed key with
 `class_session_identity(class, tenant, child.key)` using the authenticated
 tenant. The decoder rejects a different partition, tenant or extra components.
-`remove_class_session` takes the PlaceKey returned by ensure or list, so a delayed retry can retire only that birth of the session. The child reads
+`remove_class_session` takes the PlaceKey returned by ensure or list. A retry
+succeeds while the key is vacant. If a replacement has taken that key, the
+old request returns `Denied` and leaves the replacement intact. The child reads
 its own launcher-issued grant with `class_session` and passes the result to
 `start_class_session` in its initialization transaction. Repeating startup
 keeps the existing session and reader policy.
