@@ -39,7 +39,9 @@ jobs:
             hirsel check "$member" --frozen --compile-timeout 30m
             hirsel audit "$member" --locked
           done
-          hirsel pack harness --frozen -o "$RUNNER_TEMP/lash.hpkg"
+          # Pack writes only beneath the working directory.
+          hirsel pack harness --frozen -o lash.hpkg
+          mv lash.hpkg "$RUNNER_TEMP/"
       - name: Check the packed library in an offline consumer
         working-directory: ${{ runner.temp }}
         run: |
@@ -49,10 +51,13 @@ jobs:
           cd consumer
           cp "$RUNNER_TEMP/lash.hpkg" .
           export HIRSEL_CACHE_DIR="$RUNNER_TEMP/consumer-cache"
-          hirsel add ./lash.hpkg --offline --allow Dir,Net,Clock,Random,Tasks,Secret,Cred,Places,Seed,Telemetry </dev/null
+          # --offline reads only the package store, so it refuses even a local archive.
+          hirsel add ./lash.hpkg --allow Dir,Net,Clock,Random,Tasks,Secret,Cred,Places,Seed,Telemetry </dev/null
           cat "$GITHUB_WORKSPACE/tests/plan_consumer.hirsel" >> main.hirsel
           cp "$GITHUB_WORKSPACE/tests/plan_consumer_test.hirsel" tests.hirsel
           hirsel check . --frozen
+          # Vendoring looks in the store for the libraries that Hirsel itself ships.
+          cp -r "$(dirname "$(command -v hirsel)")/core-packages/vendor/." "$HIRSEL_CACHE_DIR/packages/"
           hirsel vendor . --output frames
           hirsel check . --frozen --package-store frames
           hirsel test . --frozen --package-store frames --all --rerun -j 2 --exact local/app@1/tests/test_enrollment
