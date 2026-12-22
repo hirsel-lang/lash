@@ -10,7 +10,7 @@ from evidence import CHECKS, PLAN_WITNESSES, SEEDS, WITNESSES, run, verify
 
 def row(name, **fields):
     definition = CHECKS[name][1]
-    return {"definition": definition, "engine": "cranelift", "passed": True,
+    return {"definition": definition, "engine": "direct", "passed": True,
             "source": "executed", **fields}
 
 
@@ -22,10 +22,10 @@ class EvidenceTest(unittest.TestCase):
             err = io.StringIO()
             with tempfile.TemporaryDirectory() as work, redirect_stderr(err), redirect_stdout(io.StringIO()):
                 with self.assertRaises(SystemExit) as failure:
-                    run("eval-budget", Path(work))
+                    run("budget", Path(work))
                 self.assertEqual(failure.exception.code, status or 1)
                 self.assertIn("without a complete JSON report", err.getvalue())
-                self.assertIn(str(Path(work) / "eval-budget.json"), err.getvalue())
+                self.assertIn(str(Path(work) / "budget.json"), err.getvalue())
 
     def test_incomplete_or_reused_simulation(self):
         rounds = [row("transport", seed=i) for i in range(SEEDS)]
@@ -33,7 +33,7 @@ class EvidenceTest(unittest.TestCase):
             with self.assertRaises(ValueError):
                 verify("transport", bad)
         for change in (dict(source="cached"), dict(passed=False), dict(incomplete=True),
-                       dict(engine="eval"), dict(definition="other")):
+                       dict(engine="other"), dict(definition="other")):
             with self.assertRaises(ValueError):
                 verify("transport", [{**rounds[0], **change}, *rounds[1:]])
 

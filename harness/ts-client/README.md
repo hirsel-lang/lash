@@ -84,7 +84,7 @@ parsed without `client.ts`.
 ```sh
 out=$(mktemp -d)
 mkdir "$out/data"
-hirsel build gateway --frozen --backend direct --no-debug-bundle --dir "$out/data" --grant Stdin --grant Stdout --grant Clock \
+hirsel build gateway --frozen --no-debug-bundle --dir "$out/data" --grant Stdin --grant Stdout --grant Clock \
     --grant Random --grant Tasks --grant Telemetry --grant 'Net=Listen 127.0.0.0/8 0-65535;Connect 127.0.0.0/8 0-65535' \
     -o "$out/gateway"
 node test.ts "$out/gateway"          # the checks

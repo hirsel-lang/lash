@@ -17,7 +17,7 @@ from fleet_openwebui import Fleet, LAWS, require, run_laws
 
 
 ROOT = Path(__file__).resolve().parents[1]
-ADMISSION_SECONDS = {"cranelift": 600, "llvm": 1800}
+ADMISSION_SECONDS = 600
 FORK_JOB_BYTES = 256 << 20
 HUB_PLACE = 1
 
@@ -34,9 +34,7 @@ class LocalFleet:
     def __init__(self, work, args, runtime=None):
         self.work = work
         self.hirsel = args.hirsel
-        self.backend = args.backend
         self.package_store = args.package_store
-        self.admission_seconds = ADMISSION_SECONDS[args.backend]
         self.control, self.http = addresses()
         runtime = work if runtime is None else runtime
         self.state = runtime / "host"
@@ -61,7 +59,7 @@ class LocalFleet:
         return run.stdout
 
     def receipt(self, name, *args, data=None, codes=(0,)):
-        raw = self.command(*args, "--json", data=data, codes=codes, timeout=self.admission_seconds + 60,
+        raw = self.command(*args, "--json", data=data, codes=codes, timeout=ADMISSION_SECONDS + 60,
                            receipt=self.work / f"{name}.json")
         return json.loads(raw)
 
@@ -71,14 +69,14 @@ class LocalFleet:
         return text
 
     def build(self):
-        print(f"Building scripted Fleet recipes on {self.backend}", flush=True)
+        print("Building scripted Fleet recipes", flush=True)
         image = self.work / "image"
         store = ["--package-store", self.package_store] if self.package_store else []
         recipes = {}
         for member, package in (("lash-session", "lash_session"), ("lash-hub", "lash_hub")):
-            recipe = self.command("build", package, "--frozen", *store, "--backend", self.backend,
+            recipe = self.command("build", package, "--frozen", *store,
                                   "--emit", "recipe", "--code-store", image / "code",
-                                  timeout=self.admission_seconds).decode().strip()
+                                  timeout=ADMISSION_SECONDS).decode().strip()
             require(len(recipe) == 64 and all(c in "0123456789abcdef" for c in recipe),
                     f"{package} build printed {recipe!r} instead of a recipe")
             recipes[member] = recipe
@@ -138,7 +136,7 @@ class LocalFleet:
                 "--state", str(self.state), "--operator-listen", str(self.state / "operator.sock"),
                 "--set", f"host.control_listen={self.control}",
                 "--set", "host.idle_ms=10000",
-                "--set", f"host.operator.admission_ms={self.admission_seconds * 1000}",
+                "--set", f"host.operator.admission_ms={ADMISSION_SECONDS * 1000}",
             ], cwd=ROOT, env=self.env, stdin=subprocess.DEVNULL, stdout=log, stderr=log)
         self.command("host", "ready", "--state", self.state, timeout=60)
         self.command("login", self.state, "--local")
@@ -169,7 +167,7 @@ class LocalFleet:
             "--fork-job-capture-bytes", FORK_JOB_BYTES, "--fork-job-reseal-bytes", FORK_JOB_BYTES,
             "--fork-workers", 1,
         )
-        wait = f"--wait={self.admission_seconds + 30}s"
+        wait = f"--wait={ADMISSION_SECONDS + 30}s"
         plan = self.receipt("app-plan", *deployment, wait)
         root, = plan["result"]["roots"]
         require(root["group"] == "lash-hub", "scripted App plan targets a different root")
@@ -185,7 +183,7 @@ class LocalFleet:
             self.receipt(f"{stage}-approval", "op", "decide", operation,
                          "--decision", "-", *options, data=decision.encode(), codes=(0, 75))
 
-        deadline = time.monotonic() + self.admission_seconds + 30
+        deadline = time.monotonic() + ADMISSION_SECONDS + 30
         while time.monotonic() < deadline:
             observed = self.receipt("store-acceptance", "op", "get", operation)
             if observed["outcome"].get("effect") == "awaiting_store":
@@ -278,7 +276,6 @@ class LocalFleet:
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--backend", required=True, choices=("cranelift", "llvm"))
     parser.add_argument("--hirsel", default=os.environ.get("HIRSEL", "hirsel"))
     parser.add_argument("--package-store", type=Path, help="resolve locked dependencies from this package store")
     parser.add_argument("--work-dir", type=Path, help="retain logs and receipts in a new directory")
@@ -303,7 +300,7 @@ def main():
         try:
             return local.run(args)
         except (RuntimeError, AssertionError, KeyError, ValueError, OSError, subprocess.SubprocessError) as error:
-            print(f"FAIL scripted Fleet setup on {args.backend}: {error}", flush=True)
+            print(f"FAIL scripted Fleet setup: {error}", flush=True)
             log = work / "launcher.log"
             if log.exists():
                 print(local.redact(log.read_text(errors="replace"))[-6000:], flush=True)

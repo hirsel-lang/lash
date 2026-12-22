@@ -3,7 +3,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import Mock, patch
 
-from run_fleet_openwebui import ADMISSION_SECONDS, LocalFleet, ROOT
+from run_fleet_openwebui import LocalFleet, ROOT
 
 
 class Deployment(unittest.TestCase):
@@ -12,8 +12,6 @@ class Deployment(unittest.TestCase):
         self.fleet.work = Path("work")
         self.fleet.package_store = Path("packages")
         self.fleet.http = "127.0.0.1:18083"
-        self.fleet.backend = "cranelift"
-        self.fleet.admission_seconds = ADMISSION_SECONDS[self.fleet.backend]
         self.fleet.command = Mock(side_effect=[b"a" * 64, b"b" * 64])
         self.recipes = self.fleet.build()
         self.args = self.fleet.deployment(self.recipes)

@@ -34,7 +34,7 @@ def build_caller(work):
     binary = work / "caller"
     subprocess.run([
         "hirsel", "build", "lash_hub", "--entry", "local/lash_hub@1/main/fork_wire",
-        "--frozen", "--backend", "direct", "-o", binary,
+        "--frozen", "-o", binary,
     ], cwd=work, check=True)
     return binary
 

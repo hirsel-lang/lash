@@ -1,5 +1,5 @@
 name: Set up Hirsel and the locked packages
-description: Install the checksum-pinned Direct toolchain and import the vendored library closure.
+description: Install the checksum-pinned Hirsel toolchain and import the vendored library closure.
 inputs:
   proofs:
     description: Fetch the Hirsel sources in hirsel.rev for Lean extraction

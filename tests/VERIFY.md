@@ -1,13 +1,13 @@
 # Verifying Lash
 
 Run from the workspace root with the [pinned compiler and frozen packages](../README.md#the-hirsel-toolchain).
-The ordinary CI suite compares the list of tests with fresh results on both
-Cranelift and LLVM. The following focused checks also examine what
+The ordinary CI suite compares the list of tests with fresh results.
+The following focused checks also examine what
 each law established.
 
 ```sh
 out=$(mktemp -d)
-for check in protocol plan-protocol budget eval-protocol eval-plan-protocol eval-budget transport replay plan-transport plan-replay plan-reopen plan-failed plan-tools plan-interrupt reopen deadline capacity; do
+for check in protocol plan-protocol budget transport replay plan-transport plan-replay plan-reopen plan-failed plan-tools plan-interrupt reopen deadline capacity; do
   python3 -B tests/evidence.py "$check" "$out" || exit 1
 done
 ```
@@ -51,8 +51,6 @@ done
 - **transport** runs seeds 0–15 against a simulated TLS peer. It checks
   create attempts and post-send ambiguity without provider credentials.
   These seeds drive the network fixture. They do not enumerate schedules.
-- **eval-budget**, **eval-protocol**, and **eval-plan-protocol** rerun the
-  pure checks in the CoreIR evaluator. The other checks use Cranelift.
 - **plan-transport** runs seeds 0–15 against the fixed ChatGPT origin on
   simulated TLS. It checks request bytes, one POST, protected headers,
   admission refusals and interrupted sends.
@@ -122,8 +120,8 @@ Only the second command runs the sweep.
 
 ```sh
 law=hirsel.ai/lash@2/laws/test_background_job_crash_matrix
-hirsel test harness --frozen --all --backend direct -j 2 --link-only --exact "$law"
-hirsel test harness --frozen --all --backend direct -j 1 --rerun \
+hirsel test harness --frozen --all -j 2 --link-only --exact "$law"
+hirsel test harness --frozen --all -j 1 --rerun \
   --exact "$law"
 ```
 

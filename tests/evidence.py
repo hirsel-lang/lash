@@ -23,9 +23,6 @@ CHECKS = {
 }
 CHECKS["replay"] = CHECKS["transport"]
 CHECKS["plan-replay"] = CHECKS["plan-transport"]
-CHECKS["eval-budget"] = (*CHECKS["budget"][:2], None)
-CHECKS["eval-protocol"] = (*CHECKS["protocol"][:2], None)
-CHECKS["eval-plan-protocol"] = (*CHECKS["plan-protocol"][:2], None)
 WITNESSES = {"lost reply", "answer after repoll", "cancelled", "late charge only"}
 PLAN_WITNESSES = {
     "cancel before start",
@@ -52,12 +49,11 @@ SEEDS = 16
 
 def verify(name, rows):
     _, definition, strength = CHECKS[name]
-    engine = "eval" if name.startswith("eval-") else "cranelift"
     seeds = list(range(SEEDS)) if name in ("transport", "plan-transport") else [None]
     if [row.get("seed") for row in rows] != seeds:
         raise ValueError(f"{name}: wrong tests or seeds")
     for row in rows:
-        if (row["definition"] != definition or row["engine"] != engine
+        if (row["definition"] != definition or row["engine"] != "direct"
                 or row["source"] != "executed" or row["passed"] is not True
                 or row.get("incomplete") or row.get("timed_out")):
             raise ValueError(f"{name}: missing fresh pass")
@@ -88,14 +84,11 @@ def run(name, out):
     package, definition, strength = CHECKS[name]
     out.mkdir(mode=0o700, parents=True, exist_ok=True)
     report = out / (name + ".json")
-    command = ["hirsel", "test", package, "--frozen", "--rerun", "--json", "--exact", definition]
-    if name.startswith("eval-"):
-        command += ["--backend", "eval"]
-    else:
-        # These single-test Place builds spend most of their time compiling
-        # Runner. Give the compiler two workers without grouping the tests.
-        jobs = "2" if strength == "conforms" else "1"
-        command += ["--backend", "cranelift", "--no-cache-write", "-j", jobs]
+    # These single-test Place builds spend most of their time compiling
+    # Runner. Give the compiler two workers without grouping the tests.
+    jobs = "2" if strength == "conforms" else "1"
+    command = ["hirsel", "test", package, "--all", "--frozen", "--rerun", "--json", "--exact", definition,
+               "--no-cache-write", "-j", jobs]
     if strength:
         command += ["--laws", "--coverage-runs", "--coverage-out", out / (name + ".coverage")]
     elif name in ("transport", "plan-transport"):

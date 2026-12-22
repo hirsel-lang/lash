@@ -19,7 +19,7 @@ Run the commands below from the workspace root.
 Use the Hirsel main commit in [hirsel.rev](hirsel.rev). The workspace requires
 the 0.6.0 package format and Runner protocol `hirsel.17`. The
 [CI setup](.github/actions/setup-hirsel/action.yml) installs the organization's
-checksum-pinned Direct toolchain. To use your own kit, put its directory on PATH.
+checksum-pinned toolchain. To use your own kit, put its directory on PATH.
 
 Import the [vendored libraries](vendor/README.md) once per cache from the
 workspace root. Lash resolves its pinned dependencies from this package store.
@@ -79,19 +79,18 @@ can resume accepted background jobs under an explicitly bound OpenAI project.
 
 The same commands take `notes`, `harness/serve`, `harness/ts-client/gateway`,
 `lash_hub`, and `lash_session`. To exercise both Places on a local Fleet with the
-scripted notes model, run the suite for each backend.
+scripted notes model, run the Fleet suite.
 
 ```sh
-python3 tests/run_fleet_openwebui.py --backend cranelift
-python3 tests/run_fleet_openwebui.py --backend llvm
+python3 tests/run_fleet_openwebui.py
 ```
 
 [app.hirsel](app.hirsel) declares the Hub and up to 256 process-isolated
 session Places that may fork. Build both recipes into one code store.
 
 ```sh
-hub=$(hirsel build lash_hub --frozen --backend direct --emit recipe --code-store OUT/code)
-session=$(hirsel build lash_session --frozen --backend direct --emit recipe --code-store OUT/code)
+hub=$(hirsel build lash_hub --frozen --emit recipe --code-store OUT/code)
+session=$(hirsel build lash_session --frozen --emit recipe --code-store OUT/code)
 ```
 
 Each package declares its grants and build root limit in `hirsel.hdata`.

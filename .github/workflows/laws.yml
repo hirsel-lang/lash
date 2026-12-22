@@ -93,7 +93,7 @@ jobs:
       matrix:
         include:
           # hirsel test refuses a whole run that selects a places.Places law, so these
-          # three run apart and stay red until the Direct test command supplies the handle.
+          # three run apart and stay red until the test command supplies the handle.
           - name: harness-places
             package: harness
             select: test_(release_proposal_settles|class_session_lifecycle|class_session_pages)$
@@ -115,7 +115,7 @@ jobs:
         with:
           persist-credentials: false
       - uses: ./.github/actions/setup-hirsel
-      - name: Run every listed law on the Direct engine
+      - name: Run every listed law
         env:
           PACKAGE: ${{ matrix.package }}
           GRANTS: ${{ matrix.grants }}
@@ -152,7 +152,7 @@ jobs:
         run: python3 -B tests/fork_wire.py
       - name: Check protocol witnesses, real traces, read limits and seeded transport
         run: |
-          for check in protocol plan-protocol budget eval-protocol eval-plan-protocol eval-budget transport replay plan-transport plan-replay plan-reopen plan-failed plan-tools plan-interrupt reopen deadline capacity; do
+          for check in protocol plan-protocol budget transport replay plan-transport plan-replay plan-reopen plan-failed plan-tools plan-interrupt reopen deadline capacity; do
             python3 -B tests/evidence.py "$check" "$RUNNER_TEMP/evidence"
           done
       - uses: actions/upload-artifact@v4
@@ -163,11 +163,7 @@ jobs:
 
   fleet-openwebui:
     runs-on: ubuntu-24.04
-    timeout-minutes: ${{ matrix.backend == 'llvm' && 75 || 30 }}
-    strategy:
-      fail-fast: false
-      matrix:
-        backend: [cranelift, llvm]
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
         with:
@@ -175,10 +171,7 @@ jobs:
       - uses: ./.github/actions/setup-hirsel
       - run: python3 -B tests/test_session_retention.py
       - name: Run OpenWebUI laws on a local Fleet
-        env:
-          BACKEND: ${{ matrix.backend }}
-        run: |
-          python3 -B tests/run_fleet_openwebui.py --backend "$BACKEND"
+        run: python3 -B tests/run_fleet_openwebui.py
 
   scripted:
     runs-on: ubuntu-24.04
