@@ -76,7 +76,8 @@ fn tenant_prefix(tenant: Bytes) -> Bytes {
     take key
 }
 
-fn session_key(id: SessionIdentity) -> Bytes {
+// The key a session's Place has. To list from a name on, pass this as `after`.
+pub fn session_key(id: SessionIdentity) -> Bytes {
     let mut key = tenant_prefix(id.tenant)
     put_session_component(mut key, id.session)
     take key
@@ -195,6 +196,21 @@ pub fn remove_session(
     intent: places.Intent,
 ) -> Result[(), places.Refused] waits {
     places.remove(sessions, session_key(id), expected, intent)
+}
+
+// The one session `id` names, if it is there, with its reach.
+pub fn find_session(
+    sessions: places.Places,
+    generation: u64,
+    id: SessionIdentity,
+) -> Result[Option[places.Child], places.Refused] waits {
+    let key = session_key(id)
+    for take row in take places.list(places.within(sessions, key), generation, None, 1u32)? {
+        if row.key == key {
+            return Ok(Some(take row))
+        }
+    }
+    Ok(None)
 }
 
 // One tenant's sessions in key order, after the listed key `after`.

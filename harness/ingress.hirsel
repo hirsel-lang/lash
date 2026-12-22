@@ -135,6 +135,19 @@ fn lodge[G: send, App: inert + send](
                 start_input_run(mut tx, h, a, w, mut s, caller, take text, None, had_warm)?
                 return Ok(Placed(id))
             },
+            Asked(take to, take text) => {
+                let id = s.next_run
+                let caller = clone(key.caller)
+                kept(store.put(
+                    mut tx,
+                    h.inbox,
+                    key,
+                    Received(digest: take d, disposition: Placed(id)),
+                ))?
+                owe_reply(mut tx, h, id, take to)?
+                start_input_run(mut tx, h, a, w, mut s, caller, take text, None, had_warm)?
+                return Ok(Placed(id))
+            },
             NoTools(take text) => {
                 let id = s.next_run
                 let caller = clone(key.caller)
@@ -267,6 +280,10 @@ fn boundary[G: send, App: inert + send](
     for (seq, row) in rows {
         let (text, restore_narrow): (String, Option[Narrow]) = match view row.item {
             Input(_, text) => (clone(text), None),
+            Asked(to, text) => {
+                owe_reply(mut tx, h, s.next_run, clone(to))?
+                (clone(text), None)
+            },
             NoTools(text) => (clone(text), Some(replace(mut s.tools_narrow, Only(list.new())))),
             _ => continue,
         }

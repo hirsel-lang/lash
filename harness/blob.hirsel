@@ -319,6 +319,9 @@ fn perform[G: send, App: inert + send, F](
             },
         )
     }
+    if key.kind == REPLY {
+        return deliver_reply(ctx, h, port, key, a, settle_entry)
+    }
     let attempt = runner.trigger_attempt(ctx)
     let attempt_n = runner.triggers.number(attempt)
     let Ok((take initial_read, initial_snap)) = runner.trigger_snapshot(ctx) else {
@@ -485,14 +488,26 @@ fn perform[G: send, App: inert + send, F](
         let outcome: Receipt = if mcp_tools.reserved(c.name) {
             Tool(remote_effect(read_handle, snap, h, e, c, a, port))
         } else {
-            let Some(Outside(f, _, _)) = tool_named(a, c.name) else {
-                return Ok(Lost)
-            }
             let Inline(raw) = view c.args else {
                 return Ok(Lost)
             }
-            let go = code.callable(f)
-            Tool(tool_result(port, a, go(port, clone(raw))))
+            match tool_named(a, c.name) {
+                Some(Outside(f, _, _)) => {
+                    let go = code.callable(f)
+                    Tool(tool_result(port, a, go(port, clone(raw))))
+                },
+                Some(Agents) => match agent_call(c.name, raw) {
+                    Ok(take asked) => match view a.agents {
+                        Some(agents) => {
+                            let go = code.callable(agents.call)
+                            Tool(tool_result(port, a, go(port, agent_key(key), take asked)))
+                        },
+                        None => Tool(Gone),
+                    },
+                    Error(take why) => Tool(Failed(take why)),
+                },
+                _ => return Ok(Lost),
+            }
         }
         let _ = take progress
         take outcome

@@ -67,6 +67,15 @@ fn test_place_session_lifecycle(sessions: places.Places) -> Result[(), String] w
     if list.len(listed) != 1u64 || listed[0u64].reach.place != first.place {
         return Error("tenant boundary")
     }
+    let mut longer = clone(a)
+    list.push(mut longer.session, b'x')
+    let Some(found) = lash.find_session(sessions, generation, a) ?=> |_| "find" else {
+        return Error("a listed session was not found by name")
+    }
+    if found.reach.place != first.place
+        || option.is_some(lash.find_session(sessions, generation, longer) ?=> |_| "find longer") {
+        return Error("a session answered to another name")
+    }
     let key = view listed[0u64].key
     let decoded = lash.session_identity(a.tenant, key) ?=> |_| "listed key"
     if key != b"\x01a\x04same"

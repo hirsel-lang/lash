@@ -8,7 +8,7 @@ that wires every part an app composes into one agent and runs it offline.
 | Inside tool | `note_add`, `note_delete` | runs in advance's transaction and writes the app's own `notes.notes` and `notes.stats` tables with its result |
 | Outside tool | `clock` (Repeatable) | runs in a worker, off the write lock, with what the place granted |
 | gate with approval | `confirm_delete` | holds `note_delete`; the program finds the open wait and approves it under the key of those exact arguments |
-| subagent | `summarize` (Once) | an Outside tool that asks a second place, with its own session and agent, and returns its final answer |
+| helper Place | `summarize` (Once) | an Outside tool that asks a second place, with its own session and agent, and returns its final answer |
 | reaction | `tally` | counts tool results in the transaction that appends each one |
 | section | `notes` | the current notes up to 2048 bytes, rendered from rows before each request, then a count of the notes not shown |
 | behavior profile | `notes.direct@1`, `notes.batch@1` | the read tools: `note_read`, `note_search`, `note_list`, or one batched `notes_query`; both run one read core with a budget of 32 read ops per run, and a session's profile is bound once (`profile.hirsel`) |

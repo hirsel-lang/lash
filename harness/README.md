@@ -5,8 +5,9 @@ set and an append-only list of entries. A turn is rows and short `store.Tx`
 transitions, and no code runs between effects, so a place that stops or dies
 at any point reopens and carries on from its rows.
 
-The gateway can fork a session at a transcript cut. A subagent is an Outside
-tool that calls another session's place and waits for its answer.
+The gateway can fork a session at a transcript cut. With
+[agent tools](#agents-that-reach-each-other), an agent creates, messages and
+reads other agents by name.
 
 ## Quickstart
 
@@ -366,6 +367,35 @@ newest bytes and moves its offset.
 Dropping the last observer clears the draft. Preview adds no journal writes,
 and the front and workers can be configured without it.
 
+## Agents that reach each other
+
+`lash.add_agent_tools(mut agent, call, deliver)` gives an agent seven tools:
+`agent_create`, `agent_send`, `agent_ask`, `agent_read`, `agent_list`,
+`agent_stop` and `agent_fork`. An agent is addressed by name. One that another
+agent created is an ordinary agent: nothing links the two, and stopping or
+deleting the creator leaves it running.
+
+Lash owns the tools, their inputs and the reply. The app supplies the host:
+
+- `call(g, key, request) -> Result[Bytes, Fault]` performs one `AgentCall` and
+  returns the tool's result. The host decides which agents the session may
+  reach, keeps names unique and sets any limit it wants. Every attempt of one
+  tool call carries the same `key`, and no other call of that session does. Use
+  it with the calling session's name to make a repeated create, send, ask or
+  fork the same one.
+- `deliver(g, reply) -> Result[(), Fault]` puts an `AgentReply` into the
+  asker's session. Submit `reply_text(from, reply)` under `reply_key(reply.to)`,
+  so a second delivery is the first. Return `Unavailable` to be asked again
+  later, and any other fault when the asker is gone.
+
+`agent_ask` returns at once. The host admits the question with `submit_ask`,
+which records that the run answering it owes a reply. That run commits the
+reply in the transaction that finishes it, whether it answered, stopped or was
+cancelled. A worker then hands it over until the host takes it, waiting from one
+second up to five minutes between attempts. The reply arrives as a message and
+wakes the asker. `agent_create` with `reply: true` treats its first message the
+same way. A fork of the asked session does not answer for it.
+
 ## Publishing releases to another Place
 
 A Place that publishes to others keeps its agent, source rows and proposals in its own store. After
@@ -486,7 +516,7 @@ same numeric ID across restart. Changing any of these creates a distinct
 session. Give each new application session a fresh identity. Reconstruct the
 same backend on wake from the saved `Session.binding.selection` and your
 compiled callbacks. The HTTP session creation route, ordinary forks and
-subagent creation never enroll a plan.
+agents created by agents never enroll a plan.
 
 The [disk-backed example](plan_laws.hirsel) exercises the complete path with
 a simulated origin. Supply a static function with signature
@@ -620,18 +650,14 @@ and `Full` for local resource exhaustion (`platform.local.LocalCapacity`).
   host answers when the stop ends and keeps serving meanwhile. A
   cut run (`Forced`, `Unstarted`) is woken again at once. A place that cannot
   start stays Dirty until the next route or gateway start; there is no backoff.
-- **Subagent.** `ask(door, key, seeding, child, text)` is an Outside tool body.
-  It starts the child session named by `key` (`child_key(place name, trigger
-  context)`, so every attempt of one effect reaches one child), submits `text`
-  under a credential derived from the key, and returns the child's last
-  assistant line once its status is "answered". It holds no lease or
-  connection while it waits: `await_down` wakes it when the child's place
-  stops. A look wakes the child, so after a look that finds the child as the
-  last one did, `ask` waits for a stop that someone else's wake caused. The
-  gateway's seed holds the door (`doorway()` makes the inbox before the
-  gateway). The effect entry and the attempt mint's `mint_bytes` must hold the wire client's two
-  1 MiB tasks. An effect that runs out of bytes raises, its run stays
-  unsettled, and the place idles out.
+- **Agents.** The gateway keeps no agent names and serves no agent tools by
+  itself. An app that offers them supplies the
+  [host](#agents-that-reach-each-other); its seed can hold a door to the
+  gateway (`doorway()` makes the inbox before the gateway).
+
+An effect that runs out of bytes raises, its run stays unsettled, and the place
+idles out. The effect entry and the attempt mint's `mint_bytes` must hold
+whatever the effect opens; a wire client needs two 1 MiB tasks.
 
 ## The HTTP front
 
@@ -727,7 +753,7 @@ history headers. Denied requests leave a cold place asleep.
 | F1 `test_fork_shares_prefix` | A fork cut after a finished tool round holds exactly the parent's entries before the cut and their visible lines, with no run. Its first request after a new submit is those messages plus the new one, under a fresh baseline. A cut inside a tool round (one of two calls answered) conflicts. | The parent log and the lines each entry shows, written by hand. |
 | B1 `test_front_fork_history` (gateway_laws) | Through the front: a message wakes the session and the open stream shows its rows up to "waiting"; the place then stops under the open stream and is not started again in a quiet second; the browser's approval wakes it and the same stream shows the run's end; halting the front ends the stream. A fork of the finished run owns its five-entry prefix even after the source is deleted. | The rows derived by hand from the script, and the gateway's start and stop counts. |
 | W1 `test_wake_resumes_transcript` (gateway_laws) | A session whose place stopped by itself while a call waits for approval is woken by the route that carries the approval. The log read while it was unloaded is the first three entries of the finished log, and the run finishes as the script says. | The five-entry log derived by hand from the script. |
-| S1 `test_subagent_once_child_crash`, `test_subagent_once_parent_crash` (gateway_laws) | A subagent's Once tool runs at most once across a cut of either place. The cut call settles InDoubt, there are exactly two sessions, and both logs are as the script says. The cut is a stop with a client left open on the place, so it ends Forced at the grace deadline while the held call is in flight. | The test's own count of `tally` runs and the logs derived by hand. |
+| S1 `test_agent_created_once_across_a_crash` (gateway_laws) | An agent whose place is cut after the host created its helper, but before it recorded that, creates one helper and hears one reply, even when the first hand-over of that reply loses its answer. | The two sessions and their messages, derived by hand. |
 | S1 `test_documented_streams_read` | The Anthropic docs' tool-use stream and an OpenAI tool-call stream read to their documented answer (text, calls, joined arguments, stop reason, usage), fed whole or in pieces of 1, 2, 7 or 61 bytes. | The Anthropic streaming docs' example, copied verbatim, and a stream built from OpenAI's documented chunk schema; the expected answers are read off the fixtures by hand. |
 | S2 `test_answer_needs_terminator` | A stream cut before `message_stop` or `[DONE]`, cut inside a tool argument, or ending in an error event gives no answer. | Each provider's documented success terminator. |
 | W1 `test_request_bodies_follow_wire_format` | Bodies follow each provider's documented message shape: Anthropic groups one turn's tool results into one user message with `is_error`, and OpenAI sends arguments as a string and asks for usage. | The message shapes in each provider's API reference. |
@@ -746,7 +772,8 @@ components for the tenant and session. Each component starts with its shortest
 unsigned LEB128 byte count. `list_sessions` narrows the grant to one tenant.
 Pass each page's last key as `after` until the result is empty. Decode a
 listed key with `session_identity(tenant, key)` using the authenticated tenant.
-The decoder rejects another tenant or extra components.
+The decoder rejects another tenant or extra components. `find_session` returns
+the one listed row that an identity names, and `session_key` is its key.
 
 `remove_session` takes the PlaceKey returned by ensure or list. If a
 replacement has taken that key, the old request leaves the replacement intact.

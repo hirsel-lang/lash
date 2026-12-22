@@ -1,0 +1,498 @@
+// Module lash: named agents. An agent reaches another by name, through the host that keeps
+// them all. An agent that another one created is an ordinary agent: nothing links the two,
+// and stopping or deleting its creator leaves it alone.
+//
+// `ask` returns at once. The message it lodges owes a reply, and the run that answers it
+// commits that reply with its own finish. A worker then hands the reply to the host until
+// the host takes it or says the asker is gone, so a crash neither loses it nor sends two.
+pub const MAX_AGENT_NAME: u64 = 256u64
+
+// Room for the host's heading inside one submission.
+const MAX_REPLY: u64 = 49152u64
+
+const REPLY_LEASE_MS: u64 = 600000u64
+
+const REPLY_BACKOFF_MS: u64 = 1000u64
+
+const MAX_REPLY_BACKOFF_MS: u64 = 300000u64
+
+// Who waits for the answer, and the asker's own key for the question.
+pub type ReplyTo: codec + send {
+    agent: String,
+    ask: String
+}
+
+// How the asked run ended and the last thing the agent said in it.
+pub type AgentReply: codec + send {
+    to: ReplyTo,
+    finish: Finish,
+    text: String
+}
+
+// One reply this session owes, keyed by the run that answers. The origin keeps a fork of
+// the session from answering for it.
+pub type Owed: codec + send {
+    to: ReplyTo,
+    said: Option[(Finish, String)],
+    trigger: Option[runner.triggers.Id],
+    watch: Option[runner.park.ParkId],
+    tries: u64,
+    store_hi: u64,
+    store_lo: u64,
+    branch: u32
+}
+
+pub type ReplyFate: codec + send = Delivered | Undeliverable | NotYet
+
+pub type NewAgent: codec + send {
+    name: String,
+    instructions: Option[String],
+    message: Option[String],
+    // The first message owes a reply, as an `ask` does.
+    reply: Option[bool]
+}
+
+pub type AgentMessage: codec + send {
+    name: String,
+    text: String
+}
+
+pub type AgentPage: codec + send {
+    name: String,
+    before: Option[u64]
+}
+
+pub type AgentsPage: codec + send {
+    after: Option[String]
+}
+
+pub type AgentName: codec + send {
+    name: String
+}
+
+pub type AgentFork: codec + send {
+    from: String,
+    name: String
+}
+
+pub type AgentCall: codec + send =
+    CreateAgent(NewAgent)
+    | SendAgent(AgentMessage)
+    | AskAgent(AgentMessage)
+    | ReadAgent(AgentPage)
+    | ListAgents(AgentsPage)
+    | StopAgent(AgentName)
+    | ForkAgent(AgentFork)
+
+// What the host does for a session's agent tools. `call` is given a key that every attempt
+// of the same tool call shares and no other call of this session has: with the session's own
+// name it makes a repeated create, send, ask or fork the same one. `deliver` answers Ok
+// once the asker's session holds the reply (submit it under `reply_key`, so a second
+// delivery is the first), Unavailable to be asked again later, and any other fault when
+// the asker is gone.
+pub type AgentHost[G: send]: send {
+    call: StaticFn[fn(G, String, take AgentCall) -> Result[Bytes, Fault] waits],
+    deliver: StaticFn[fn(G, take AgentReply) -> Result[(), Fault] waits]
+}
+
+const NAME_INPUT: String =
+    "{\"type\":\"object\",\"properties\":{\"name\":{\"type\":\"string\"}},\"required\":[\"name\"]}"
+
+const MESSAGE_INPUT: String =
+    "{\"type\":\"object\",\"properties\":{\"name\":{\"type\":\"string\"},\"text\":{\"type\":\"string\"}},\"required\":[\"name\",\"text\"]}"
+
+fn agent_tool[G: send, App: inert + send](
+    take name: String,
+    take about: String,
+    take input: String,
+) -> Tool[G, App] {
+    Tool(
+        name: take name,
+        about: take about,
+        input: take input,
+        rev: 1u64,
+        repair: None,
+        run: Agents,
+    )
+}
+
+// Gives an agent the tools that reach other agents. The host decides which agents the
+// session may see, and any limit it wants to keep.
+pub fn add_agent_tools[G: send, App: inert + send](
+    mut a: Agent[G, App],
+    call: StaticFn[fn(G, String, take AgentCall) -> Result[Bytes, Fault] waits],
+    deliver: StaticFn[fn(G, take AgentReply) -> Result[(), Fault] waits],
+) {
+    a.agents = Some(AgentHost(call: call, deliver: deliver))
+    list.push(
+        mut a.tools,
+        agent_tool(
+            "agent_create",
+            "Creates an agent with its own conversation. Its name must be new; a deleted agent's name is never free again. `message` starts it working. With `reply` true, its answer to that message comes back to you later as a message.",
+            "{\"type\":\"object\",\"properties\":{\"name\":{\"type\":\"string\"},\"instructions\":{\"type\":\"string\"},\"message\":{\"type\":\"string\"},\"reply\":{\"type\":\"boolean\"}},\"required\":[\"name\"]}",
+        ),
+    )
+    list.push(
+        mut a.tools,
+        agent_tool(
+            "agent_send",
+            "Sends a message to the named agent and expects no answer. A busy agent takes it up when its current turn ends.",
+            string.from(MESSAGE_INPUT),
+        ),
+    )
+    list.push(
+        mut a.tools,
+        agent_tool(
+            "agent_ask",
+            "Asks the named agent and returns at once. Its answer comes back to you later as a message, so end your turn when you have nothing else to do.",
+            string.from(MESSAGE_INPUT),
+        ),
+    )
+    list.push(
+        mut a.tools,
+        agent_tool(
+            "agent_read",
+            "Reads the newest part of the named agent's conversation, or the part before position `before`.",
+            "{\"type\":\"object\",\"properties\":{\"name\":{\"type\":\"string\"},\"before\":{\"type\":\"integer\",\"minimum\":0}},\"required\":[\"name\"]}",
+        ),
+    )
+    list.push(
+        mut a.tools,
+        agent_tool(
+            "agent_list",
+            "Lists the agents you can reach, a page at a time. For the next page, pass the last name you got as `after`.",
+            "{\"type\":\"object\",\"properties\":{\"after\":{\"type\":\"string\"}}}",
+        ),
+    )
+    list.push(
+        mut a.tools,
+        agent_tool(
+            "agent_stop",
+            "Stops the named agent's current turn. The agent and its conversation stay.",
+            string.from(NAME_INPUT),
+        ),
+    )
+    list.push(
+        mut a.tools,
+        agent_tool(
+            "agent_fork",
+            "Creates the agent `name` with a copy of the conversation of the agent `from`.",
+            "{\"type\":\"object\",\"properties\":{\"from\":{\"type\":\"string\"},\"name\":{\"type\":\"string\"}},\"required\":[\"from\",\"name\"]}",
+        ),
+    )
+}
+
+fn agent_args[A: codec](raw: Bytes) -> Result[A, String] {
+    let format: std.json.Format[A] = std.json.interop(RejectUnknown) ?=> |_| "agent tool format"
+    let args = std.json.decode_typed(format, clone(raw), INLINE_LIMIT) ?=> |_| "invalid arguments"
+    Ok(take args)
+}
+
+fn named(name: String) -> Result[(), String] {
+    let n = string.byte_len(name)
+    if n == 0u64 || n > MAX_AGENT_NAME {
+        return Error("an agent name is 1 to 256 bytes")
+    }
+    Ok(())
+}
+
+fn agent_call(tool: String, raw: Bytes) -> Result[AgentCall, String] {
+    if tool == "agent_create" {
+        let a: NewAgent = agent_args(raw)?
+        named(a.name)?
+        if a.reply == Some(true) && option.is_none(a.message) {
+            return Error("`reply` needs a `message`")
+        }
+        return Ok(CreateAgent(take a))
+    }
+    if tool == "agent_send" || tool == "agent_ask" {
+        let a: AgentMessage = agent_args(raw)?
+        named(a.name)?
+        return Ok(
+            if tool == "agent_ask" {
+                AskAgent(take a)
+            } else {
+                SendAgent(take a)
+            },
+        )
+    }
+    if tool == "agent_read" {
+        let a: AgentPage = agent_args(raw)?
+        named(a.name)?
+        return Ok(ReadAgent(take a))
+    }
+    if tool == "agent_list" {
+        return Ok(ListAgents(agent_args(raw)?))
+    }
+    if tool == "agent_stop" {
+        let a: AgentName = agent_args(raw)?
+        named(a.name)?
+        return Ok(StopAgent(take a))
+    }
+    if tool == "agent_fork" {
+        let a: AgentFork = agent_args(raw)?
+        named(a.from)?
+        named(a.name)?
+        return Ok(ForkAgent(take a))
+    }
+    Error("unknown agent tool")
+}
+
+fn agent_key(key: EffectKey) -> String {
+    "\(key.run).\(key.round).\(key.ordinal)"
+}
+
+// The client key a reply is submitted under in the asker's session.
+pub fn reply_key(to: ReplyTo) -> String {
+    let mut out = string.from("reply/")
+    string.push(mut out, to.ask)
+    take out
+}
+
+// The message the asked agent is given.
+pub fn message_text(from: String, text: String) -> String {
+    let mut out = string.from("Message from agent ")
+    string.push(mut out, from)
+    string.push(mut out, ":\n\n")
+    string.push(mut out, text)
+    take out
+}
+
+// The message the asker is given.
+pub fn reply_text(from: String, r: AgentReply) -> String {
+    let mut out = string.from(
+        match r.finish {
+            Answered => "Reply from agent ",
+            OutOfRounds => "Ran out of rounds before answering: agent ",
+            Stopped(_) => "Stopped before answering: agent ",
+            Cancelled => "Cancelled before answering: agent ",
+        },
+    )
+    string.push(mut out, from)
+    if let Stopped(why) = view r.finish {
+        string.push(mut out, " (")
+        string.push(mut out, why)
+        string.push(mut out, ")")
+    }
+    if string.byte_len(r.text) > 0u64 {
+        string.push(mut out, ":\n\n")
+        string.push(mut out, r.text)
+    }
+    take out
+}
+
+// Admits a message whose answer goes back to another agent. It takes its turn like any
+// other next-turn input.
+pub fn submit_ask[G: send, App: inert + send](
+    mut tx: store.Tx,
+    h: Handles,
+    a: Agent[G, App],
+    w: Wiring,
+    caller: store.Caller,
+    take to: ReplyTo,
+    take m: Submit,
+) -> Result[Disposition, Refused] {
+    if option.is_none(a.agents) {
+        return Error(Malformed("no agent host"))
+    }
+    if string.byte_len(m.text) > INLINE_LIMIT || string.byte_len(to.agent) > MAX_AGENT_NAME {
+        return Error(TooLarge)
+    }
+    let Submit(client_key: take client_key, text: take text) = take m
+    lodge(
+        mut tx,
+        h,
+        a,
+        w,
+        InboxKey(caller: clone(caller), client_key: take client_key),
+        Asked(take to, take text),
+    )
+}
+
+fn owe_reply(mut tx: store.Tx, h: Handles, run: u64, take to: ReplyTo) -> Result[(), Refused] {
+    let origin = store.info(mut tx).id
+    kept(store.put(
+        mut tx,
+        h.replies,
+        run,
+        Owed(
+            to: take to,
+            said: None,
+            trigger: None,
+            watch: None,
+            tries: 0u64,
+            store_hi: origin.store.hi,
+            store_lo: origin.store.lo,
+            branch: origin.branch,
+        ),
+    ))
+}
+
+fn last_said(tx: store.Tx, h: Handles, s: Session) -> Result[String, Refused] {
+    let mut at = s.next_pos
+    while at > s.frame {
+        at -= 1u64
+        match kept(entry_in(tx, h, at))? {
+            Some(Assistant(answer)) => if let Some((take text, _)) = split_layout(answer) {
+                if string.byte_len(text) > 0u64 {
+                    return Ok(truncate_middle(text, MAX_REPLY))
+                }
+            },
+            Some(User(_)) => break,
+            _ => (),
+        }
+    }
+    Ok(string.new())
+}
+
+// Called by the run's finish, in its transaction.
+fn answer_ask(
+    mut tx: store.Tx,
+    h: Handles,
+    w: Wiring,
+    s: Session,
+    run: u64,
+    why: Finish,
+) -> Result[(), Refused] {
+    let Some(take found) = kept(store.fetch(tx, h.replies, run))? else {
+        return Ok(())
+    }
+    let mut owed = take found
+    let origin = store.info(mut tx).id
+    if owed.store_hi != origin.store.hi
+        || owed.store_lo != origin.store.lo
+        || owed.branch != origin.branch {
+        let _ = kept(store.delete(mut tx, h.replies, run))?
+        return Ok(())
+    }
+    owed.said = Some((clone(why), last_said(tx, h, s)?))
+    send_reply(mut tx, h, w, run, take owed, 0u64)
+}
+
+// Arms one delivery after `delay_ms`, and a wake that arms the next one should this
+// attempt end without settling.
+fn send_reply(
+    mut tx: store.Tx,
+    h: Handles,
+    w: Wiring,
+    run: u64,
+    take saved: Owed,
+    delay_ms: u64,
+) -> Result[(), Refused] {
+    let mut owed = take saved
+    let at = int.saturating_add(now(mut tx), delay_ms)
+    let due: runner.triggers.Due = if delay_ms == 0u64 {
+        AfterCommit
+    } else {
+        At(at)
+    }
+    owed
+        .trigger = Some(
+        armed(runner.triggers.write_for(
+            mut tx,
+            h.triggers,
+            w.entries,
+            w.effect,
+            EffectKey(run: run, round: owed.tries, kind: REPLY, ordinal: 0u64),
+            due,
+            Obligation(list.new()),
+        ))?,
+    )
+    let lease = int.saturating_add(at, REPLY_LEASE_MS)
+    owed.watch = Some(arm_wake(mut tx, h, w, ReplyDue(run), lease)?)
+    owed.tries += 1u64
+    kept(store.put(mut tx, h.replies, run, owed))
+}
+
+fn reply_due(mut tx: store.Tx, h: Handles, w: Wiring, run: u64) -> Result[(), Refused] {
+    let Some(take owed) = kept(store.fetch(tx, h.replies, run))? else {
+        return Ok(())
+    }
+    if option.is_none(owed.said) {
+        return Ok(())
+    }
+    send_reply(mut tx, h, w, run, take owed, 0u64)
+}
+
+fn reply_backoff(tries: u64) -> u64 {
+    let mut delay = REPLY_BACKOFF_MS
+    for _ in 1u64 .. order.min(tries, 16u64) {
+        delay = order.min(delay * 2u64, MAX_REPLY_BACKOFF_MS)
+    }
+    delay
+}
+
+fn settle_reply(
+    mut tx: store.Tx,
+    h: Handles,
+    w: Wiring,
+    attempt: runner.triggers.Attempt,
+    run: u64,
+    took: ReplyFate,
+) -> Result[Filed, Refused] {
+    let Some(take owed) = kept(store.fetch(tx, h.replies, run))? else {
+        return Ok(Ignored)
+    }
+    if owed.trigger != Some(runner.triggers.run_id(attempt)) {
+        return Ok(Ignored)
+    }
+    if let Some(id) = owed.watch {
+        cancel_wake(mut tx, h, id)?
+    }
+    match took {
+        Delivered | Undeliverable => {
+            let _ = kept(store.delete(mut tx, h.replies, run))?
+        },
+        NotYet => {
+            let delay = reply_backoff(owed.tries)
+            send_reply(mut tx, h, w, run, take owed, delay)?
+        },
+    }
+    Ok(Recorded)
+}
+
+// The granted worker's half: hand the committed reply to the host, then settle.
+fn deliver_reply[G: send, App: inert + send, F](
+    ctx: runner.TriggerContext,
+    h: Handles,
+    port: G,
+    key: EffectKey,
+    a: Agent[G, App],
+    settle_entry: StaticFn[F],
+) -> Result[Worked, Capacity] waits {
+    let attempt = runner.trigger_attempt(ctx)
+    let Ok((take reader, snap)) = runner.trigger_snapshot(ctx) else {
+        return Ok(Lost)
+    }
+    let Ok(row) = store.get(reader, snap, h.replies, key.run) else {
+        return Ok(Lost)
+    }
+    let _ = take reader
+    let Some(take owed) = take row else {
+        return Ok(Skipped)
+    }
+    if owed.trigger != Some(runner.triggers.run_id(attempt)) {
+        return Ok(Skipped)
+    }
+    let Owed(to: take to, said: Some((take why, take text)), ..) = take owed else {
+        return Ok(Skipped)
+    }
+    let took: ReplyFate = match a.agents {
+        None => Undeliverable,
+        Some(agents) => {
+            let go = code.callable(agents.deliver)
+            match go(port, AgentReply(to: take to, finish: take why, text: take text)) {
+                Ok(()) => Delivered,
+                Error(Unavailable) => NotYet,
+                Error(_) => Undeliverable,
+            }
+        },
+    }
+    let done: Option[Filed] = call_attempt(ctx, settle_entry, Settle(key: key, report: Told(took)))
+    Ok(
+        match done {
+            Some(_) => Sent,
+            None => Lost
+        },
+    )
+}

@@ -4,7 +4,7 @@ pub type Settle: codec + send {
 }
 
 // What a worker reports. Unknown closes the effect in doubt.
-pub type Report: codec + send = Unknown | Got(Receipt) | FromJob(JobReply)
+pub type Report: codec + send = Unknown | Got(Receipt) | FromJob(JobReply) | Told(ReplyFate)
 
 // A background job reply other than a finished answer, which arrives as
 // Got(Model). JobPending carries the id a create returned.
@@ -84,6 +84,12 @@ fn settle_in[G: send, App: inert + send](
     if key.kind == CELL_DRIVER {
         return cell_step(mut tx, h, a, w, attempt, key)
     }
+    if key.kind == REPLY {
+        return match report {
+            Told(took) => settle_reply(mut tx, h, w, attempt, key.run, took),
+            _ => Ok(Ignored),
+        }
+    }
     let Some(take found) = kept(fetch_effect(tx, h, key))? else {
         return Ok(Ignored)
     }
@@ -99,7 +105,7 @@ fn settle_in[G: send, App: inert + send](
     let receipt = match take report {
         Got(take r) => Some(take r),
         Unknown => None,
-        FromJob(_) => return Ok(Ignored),
+        FromJob(_) | Told(_) => return Ok(Ignored),
     }
     let mut e = take found
     let Some(t) = e.trigger else {

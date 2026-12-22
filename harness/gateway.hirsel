@@ -10,8 +10,8 @@
 // cold session's ACL before a wake.
 // The wire sessions a session's place admits at once. A front's following stream holds
 // one for as long as the session is busy, so a history page, a status read, a message or
-// a decision meanwhile needs its own, and a subagent's look at a child needs one more; a
-// read never waits for a running turn to end.
+// a decision meanwhile needs its own, and another agent's message needs one more; a read
+// never waits for a running turn to end.
 const PLACE_SESSIONS: u64 = 4u64
 
 // How a new session's store starts: an empty session, or a fork's exported prefix.
@@ -57,7 +57,7 @@ pub opaque type Door: send {
 }
 
 // A gateway's inbox, made before the gateway so that its seed can hold a door to it
-// (a session's subagent tool starts its child through that door).
+// (a session's agent tools reach the other sessions through that door).
 pub opaque type Doorway: send {
     way: platform.local.Doorway,
     schema: Schema
@@ -483,22 +483,7 @@ pub fn stop(take g: Gateway) -> List[platform.local.Unloaded] waits {
     platform.local.stop(take host)
 }
 
-// ---- the reference subagent ----
-// What a child session's place registers for its parent: a submit entry and a query
-// over the ACL-checked transcript, and how to reach it.
-pub type Child: send {
-    submit: runner.client.Callee[lash.Submit, Result[lash.Disposition, lash.Refused]],
-    shown: runner.client.ViewEntry[lash.Window, Option[String]],
-    keys: List[Bytes],
-    socket: std.wsock.Config,
-    authority: Bytes,
-    tasks: Tasks,
-    clock: Clock,
-    random: Random,
-    net: Net,
-    within_ms: u64,
-}
-
+// ---- the loopback credential ----
 // The ASCII bearer token a wire session or HTTP header carries for a 16-byte credential.
 pub fn bearer_token(credential: Bytes) -> Bytes {
     let mut encoded = string.new()
@@ -556,193 +541,4 @@ pub fn local_credential(random: Random) -> Bytes {
 
 pub fn credential_source(credential: Bytes) -> runner.credential.Credential {
     runner.credential.fixed(bearer_token(credential))
-}
-
-// The credential the subagent presents to its child: 16 bytes derived from the child's
-// key, so every connection to one child is one Caller under a binding that maps a
-// 16-byte credential to a Caller (`lash.gateway.local_caller`).
-pub fn child_credential(key: Bytes) -> Bytes {
-    let tag = string.as_bytes("hirsel.harness.subagent.v1")
-    let mut hash = std.sha256.start()
-    std.sha256.add(mut hash, tag, 0u64, list.len(tag))
-    std.sha256.add(mut hash, key, 0u64, list.len(key))
-    let digest = std.sha256.finish(hash)
-    let mut out: Bytes = list.with_capacity(16u64)
-    for i in 0u64 .. 16u64 {
-        list.push(mut out, digest[i])
-    }
-    out
-}
-
-// The key of the child a parent's effect starts: the parent's place name and the
-// effect's trigger run, which every attempt of that effect shares.
-pub fn child_key(parent: String, ctx: runner.TriggerContext) -> Bytes {
-    let mut key = string.into_bytes(string.from(parent))
-    list.push(mut key, 0u8)
-    let codec: std.codec.Codec[runner.triggers.Id] = std.codec.of()
-    let _ = std.codec.encode(codec, mut key, runner.triggers.run_id(runner.trigger_attempt(ctx)))
-    key
-}
-
-type Seen: send = Busy(String, u64) | Ended(String, String)
-
-// One look at the child: its status and its last assistant line, read from one image
-// of its transcript query.
-fn look(
-    d: Door,
-    id: u64,
-    c: Child,
-    credential: Bytes,
-    take submit: Option[lash.Submit],
-) -> Result[Seen, lash.Fault] waits {
-    let Ok(lease) = route(d, id) else {
-        return Error(Unavailable)
-    }
-    let Some(dialer) = platform.local.dialer(lease) else {
-        return Error(Unavailable)
-    }
-    let source = credential_source(credential)
-    let budget = runner.client.client_cost(source)
-    let Ok(
-        take opened,
-    ) = runner.client.client_dial(
-        c.tasks,
-        budget,
-        dialer,
-        c.clock,
-        c.random,
-        c.keys,
-        c.socket,
-        take source,
-        None,
-    ) else {
-        return Error(Unavailable)
-    }
-    let _ = take lease
-    let mut client = take opened
-    if let Some(take m) = take submit {
-        let placed = match runner.client.call(mut client, c.submit, take m, 5000u32) {
-            Ok(runner.client.Replied(answer: Returned(Ok(_)), ..)) => true,
-            _ => false,
-        }
-        if !placed {
-            runner.client.close(take client);
-            return Error(Unavailable)
-        }
-    }
-    let Ok(sub) = runner.client.subscribe(mut client, c.shown, Transcript, c.within_ms) else {
-        runner.client.close(take client);
-        return Error(Unavailable)
-    }
-    let seen = runner.client.changed(mut client, sub, 0u64, c.within_ms)
-    runner.client.close(take client)
-    let Ok(image) = take seen else {
-        return Error(Unavailable)
-    }
-    let codec: std.codec.Codec[lash.View] = std.codec.of()
-    let mut status = match view image.value {
-        Some(text) => clone(text),
-        None => string.new(),
-    }
-    let mut last = string.new()
-    let mut last_at = 0u64
-    let rows = list.len(image.rows)
-    for r in image.rows {
-        let Some(raw) = view r.value else {
-            continue
-        }
-        // A query row's key carries the table's prefix before the u64 key, so the
-        // position is the key's last eight bytes, big-endian.
-        let width = list.len(r.key)
-        if width < 8u64 {
-            continue
-        }
-        let mut at = 0u64
-        for i in width - 8u64 .. width {
-            at = at * 256u64 + int.widen(r.key[i])
-        }
-        match std.codec.decode(codec, raw) {
-            Ok(Status(text)) => {
-                status = clone(text)
-            },
-            Ok(Line(kind, text)) => if kind == "assistant" && at >= last_at {
-                last_at = at
-                last = clone(text)
-            },
-            Ok(AssistantEvent(text, _, _))
-                | Ok(SettledAssistantEvent(text, _, _, _))
-                | Ok(OrderedAssistantEvent(text, _, _, _)) => if at >= last_at {
-                last_at = at
-                last = clone(text)
-            },
-            _ => (),
-        }
-    }
-    if status == "" {
-        return Error(Unavailable)
-    }
-    if status == "answered"
-        || status == "out of rounds"
-        || status == "cancelled"
-        || string.starts_with(status, "stopped") {
-        Ok(Ended(take status, take last))
-    } else {
-        Ok(Busy(take status, rows))
-    }
-}
-
-// A subagent: an Outside tool body that starts the child session named by `key`, gives
-// it `text` and waits for its run to end, then returns its last answer. It holds no
-// lease and no connection while it waits; it looks at the child only after the child's
-// place has stopped. A look wakes the child, which then stops again by itself, so when a
-// look finds the child as the last one did (it waits on a person or a tool), the next
-// look waits for a stop after that one: someone else must wake the child first. A child
-// waiting on a person therefore costs one wake per outside wake, not a wake loop.
-// Starting is idempotent by key and the submit by the child's Caller and client key, so
-// a repeated attempt reaches the same child and the same run.
-pub fn ask(
-    d: Door,
-    take key: Bytes,
-    take seeding: Seeding,
-    c: Child,
-    take text: String,
-) -> Result[Bytes, lash.Fault] waits {
-    let credential = child_credential(key)
-    let caller = match local_identity(credential) {
-        Ok(take caller) => take caller,
-        Error(Unavailable) => return Error(Unavailable),
-        Error(_) => return Error(Refused("child credential rejected")),
-    }
-    let id = match create_with(d, take key, take seeding, Some(take caller)) {
-        Ok(n) => n,
-        Error(_) => return Error(Unavailable)
-    }
-    let mut submit: Option[lash.Submit] = Some(lash.Submit(client_key: "parent", text: take text))
-    let mut before: Option[(String, u64)] = None
-    loop {
-        let ended = marks(d, id).downs
-        let (status, rows) = match look(d, id, c, credential, take submit)? {
-            Ended(status, answer) => {
-                if status == "answered" {
-                    return Ok(string.into_bytes(take answer))
-                }
-                return Error(Refused(take status))
-            },
-            Busy(status, rows) => (take status, rows),
-        }
-        submit = None
-        let unchanged = match before {
-            Some((s0, r0)) => s0 == status && r0 == rows,
-            None => false
-        }
-        if let Error(_) = await_down(d, id, ended) {
-            return Error(Unavailable)
-        }
-        if unchanged {
-            if let Error(_) = await_down(d, id, ended + 1u64) {
-                return Error(Unavailable)
-            }
-        }
-        before = Some((take status, rows))
-    }
 }

@@ -254,7 +254,7 @@ fn tool_stream(
     let seed = Services(
         model: take asks,
         tallies: take tallies,
-        subagents: None,
+        agents: None,
         name: "",
         tasks: tasks,
         clock: clock,
@@ -757,7 +757,7 @@ fn catalog_config(
     let seed = Services(
         model: conn.client(asks),
         tallies: take asks,
-        subagents: None,
+        agents: None,
         name: "",
         tasks: tasks,
         clock: clock,
@@ -996,7 +996,7 @@ fn test_concurrent_fresh_sessions_wake_without_503_storm(
     let seed = Services(
         model: take asks,
         tallies: take tallies,
-        subagents: None,
+        agents: None,
         name: "",
         tasks: tasks,
         clock: clock,
@@ -1106,7 +1106,7 @@ fn test_gateway_config_rejects_undersized_place_units(
     let seed = Services(
         model: take asks,
         tallies: take tallies,
-        subagents: None,
+        agents: None,
         name: "",
         tasks: tasks,
         clock: clock,
@@ -1176,7 +1176,7 @@ fn test_gateway_http_try_serve_refuses_oversized_front(
     let seed = Services(
         model: take asks,
         tallies: take tallies,
-        subagents: None,
+        agents: None,
         name: "",
         tasks: tasks,
         clock: clock,
@@ -1272,7 +1272,7 @@ fn test_front_tool_transcript_and_waits_metadata(
     let seed = Services(
         model: take asks,
         tallies: take tallies,
-        subagents: None,
+        agents: None,
         name: "",
         tasks: tasks,
         clock: clock,
@@ -1832,7 +1832,7 @@ fn test_front_request_reader_framing(
     let seed = Services(
         model: take asks,
         tallies: take tallies,
-        subagents: None,
+        agents: None,
         name: "",
         tasks: tasks,
         clock: clock,
@@ -2363,7 +2363,7 @@ fn test_front_stream_commit_receipts(
     let seed = Services(
         model: take asks,
         tallies: take tallies,
-        subagents: None,
+        agents: None,
         name: "",
         tasks: tasks,
         clock: clock,

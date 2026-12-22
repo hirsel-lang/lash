@@ -91,6 +91,7 @@ fn finish(
     if let Some(take narrow) = replace(mut run.restore_narrow, None) {
         s.tools_narrow = take narrow
     }
+    answer_ask(mut tx, h, w, s, id, why)?
     meter_finish(mut tx, h)?
     disarm_run_deadline(mut tx, h, id)?
     kept(clear_active_run(mut tx, h))?
@@ -1178,6 +1179,9 @@ fn advance_with[G: send, App: inert + send](
     if let Warm(frame) = wake {
         return warm_wake(mut tx, h, a, w, mut s, frame)
     }
+    if let ReplyDue(run) = wake {
+        return reply_due(mut tx, h, w, run)
+    }
     if let EffectDue(key) = wake {
         if key.kind == WARM {
             return expire_warm(mut tx, h, mut s, key)
@@ -1197,7 +1201,7 @@ fn advance_with[G: send, App: inert + send](
             expire(mut tx, h, wait)?
         },
         Kick => (),
-        Warm(_) => return Ok(()),
+        Warm(_) | ReplyDue(_) => return Ok(()),
     }
     s = session_of(tx, h)?
     if s.active_run != Some(id) {
@@ -1487,16 +1491,16 @@ fn derive_calls[G: send, App: inert + send](
         let direct_outside: Option[(Repeat, Option[u64])] = if coalesce {
             match member.phase {
                 Pending => if let Some(t) = tool_of(a, given.name) {
-                    match t.run {
-                        Outside(_, repeat, _) => Some((
-                            clone(repeat),
+                    match outside_repeat(t.run) {
+                        Some(take repeat) => Some((
+                            take repeat,
                             if t.repair == None {
                                 asst_pos
                             } else {
                                 None
                             },
                         )),
-                        _ => None,
+                        None => None,
                     }
                 } else {
                     None
@@ -1538,6 +1542,16 @@ fn derive_calls[G: send, App: inert + send](
     }
     let _ = arm_kick(mut tx, h, w)?
     Ok(())
+}
+
+// How often a tool that runs in a worker may be dispatched. An agent call carries its own
+// key, so its host makes a second dispatch the first one.
+fn outside_repeat[G: send, App: inert + send](run: ToolRun[G, App]) -> Option[Repeat] {
+    match run {
+        Outside(_, repeat, _) => Some(clone(repeat)),
+        Agents => Some(Repeatable(3u64)),
+        _ => None,
+    }
 }
 
 fn approval_for[G: send, App: inert + send](tool: Tool[G, App], args: Payload) -> Bytes {
@@ -1816,10 +1830,10 @@ fn step_round_with[G: send, App: inert + send](
                 }
                 kept(put_effect_full(mut tx, h, key, e))?
             },
-            Outside(_, repeat, _) => {
+            Outside(_, _, _) | Agents => {
                 open = true
                 working = true
-                e.repeat = clone(repeat)
+                e.repeat = option.unwrap(outside_repeat(run))
                 e.deadline = tool_deadline(now(mut tx), a.limits.tool_ms, e.deadline)
                 let compact_pos = if i < n {
                     match tool_of(a, call.name) {

@@ -9,7 +9,7 @@ fn lodging(mut db: store.Db, take item: lash.Item, take key: String) -> lash.Dis
         (store.copy_env(item), store.copy_env(key), store.copy_env(h), store.copy_env(w)),
         fn(mut tx, call_env) -> Result[lash.Disposition, lash.Refused] {
             match call_env.0 {
-                NoTools(_) => Error(Malformed("expected ordinary ingress")),
+                NoTools(_) | Asked(_, _) => Error(Malformed("expected ordinary ingress")),
                 Input(
                     when,
                     text,
@@ -372,7 +372,7 @@ fn chat_lodge_as(
         ),
         fn(mut tx, env) -> Result[lash.Disposition, lash.Refused] {
             match env.3 {
-                NoTools(_) => Error(Malformed("expected ordinary ingress")),
+                NoTools(_) | Asked(_, _) => Error(Malformed("expected ordinary ingress")),
                 Input(
                     when,
                     text,
@@ -585,7 +585,7 @@ fn scripted_ingress(
 ) -> Result[lash.Disposition, lash.Refused] {
     let w = wired()?
     match m.item {
-        NoTools(_) => Error(Malformed("expected ordinary ingress")),
+        NoTools(_) | Asked(_, _) => Error(Malformed("expected ordinary ingress")),
         Input(
             when,
             text,

@@ -154,7 +154,12 @@ pub type When: codec + send = Early | NextTurn
 // the inputs queued with it.
 pub type Command: codec + send = Narrow(Narrow) | Compact(Option[u64])
 
-pub type Item: codec + send = Input(When, String) | Command(Command) | NoTools(String)
+pub type Item: codec + send =
+    Input(When, String)
+    | Command(Command)
+    | NoTools(String)
+    // Next-turn input whose answer goes back to another agent.
+    | Asked(ReplyTo, String)
 
 // One admitted ingress item, keyed by the session's enqueue_seq. The submitter
 // is `key.caller`.
@@ -204,6 +209,9 @@ pub const TOOL: u8 = 1u8
 pub const WARM: u8 = 2u8
 
 const SUMMARY: u8 = 4u8
+
+// Hands a finished run's answer to the agent that asked. Its row is in `replies`.
+const REPLY: u8 = 5u8
 
 fn charged_model(kind: u8) -> bool {
     kind == MODEL || kind == SUMMARY
@@ -502,6 +510,7 @@ pub type Handles: shareable + send {
     fork_parent: store.Table[u64, ForkParent],
     abandoned: store.Table[u64, u64],
     fork_cuts: store.Table[u64, u64],
+    replies: store.Table[u64, Owed],
     mcp_catalog: store.Table[String, mcp_tools.Remote],
     triggers: runner.triggers.Tables,
     source: release.Tables,
@@ -692,6 +701,7 @@ pub fn declare_tables(mut d: store.Declare) -> Result[Handles, store.Error] {
         fork_parent: declare_table(mut d, "harness.fork_parent")?,
         abandoned: declare_table(mut d, "harness.abandoned")?,
         fork_cuts: declare_table(mut d, "harness.fork_cuts")?,
+        replies: declare_table(mut d, "harness.replies")?,
         mcp_catalog: take mcp_catalog,
         triggers: take trigger_tables,
         source: release.declare_tables(mut d)?,
@@ -741,6 +751,8 @@ pub type ToolRun[
     | Inside(StaticFn[fn(mut store.Tx, Handles, App, Invoke) -> Result[Reply, Fault]])
     | Cell
     | Mcp(Bytes)
+    // One of the `add_agent_tools` tools, which the agent's `agents` host serves.
+    | Agents
 
 // `rev` names the tool's behaviour in approval keys: raise it when the same
 // arguments would now do something else, so earlier approvals stop matching.
@@ -872,6 +884,7 @@ pub type Agent[G: send, App: inert + send]: send {
     store_result: Option[StaticFn[fn(G, take Bytes) -> Result[BlobRef, Fault] waits]],
     tools: List[Tool[G, App]],
     mcp_peer: Option[StaticFn[fn(G, String) -> Option[mcp_tools.Peer]]],
+    agents: Option[AgentHost[G]],
     gates: List[Gate[App]],
     sections: List[Section[App]],
     reactions: List[After[App]],
@@ -893,6 +906,7 @@ pub fn agent[G: send, App: inert + send](
         store_result: None,
         tools: list.new(),
         mcp_peer: None,
+        agents: None,
         gates: list.new(),
         sections: list.new(),
         reactions: list.new(),
@@ -950,7 +964,12 @@ pub fn inside[G: send, App: inert + send](
 }
 
 // ---- wiring: the app's trigger targets, rebuilt in each transaction ----
-pub type Wake: codec + send = Kick | EffectDue(EffectKey) | ApprovalDue(WaitKey) | Warm(u64)
+pub type Wake: codec + send =
+    Kick
+    | EffectDue(EffectKey)
+    | ApprovalDue(WaitKey)
+    | Warm(u64)
+    | ReplyDue(u64)
 
 pub type Refused: codec + send = NotAllowed | Conflict | TooLarge | Malformed(String) | Storage
 

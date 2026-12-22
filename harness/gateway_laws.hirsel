@@ -9,18 +9,18 @@ const IDLE_MS: u64 = 300u64
 const WITHIN_MS: u64 = 5000u64
 
 // A granted trigger attempt spawns from the place head's own bytes, which fund it
-// only to a 2 MiB floor; the subagent and wake laws run their effects within 1 MiB.
+// only to a 2 MiB floor; the agent and wake laws run their effects within 1 MiB.
 const EFFECT_BYTES: u64 = 1048576u64
 
 const EFFECT_GRANT: u64 = 8388608u64
 
 // ---- scripted services ----
 // What every session's place shares: the scripted model, the test's hold on `tally`, and
-// the gateway's door for the subagent tool. Each place adds its own name and services.
+// the relay behind the agent tools. Each place adds its own name and services.
 type Services: cross {
     model: Client[Client[()]],
     tallies: Client[Client[()]],
-    subagents: Option[Client[ChildAsk]],
+    agents: Option[Client[AgentJob]],
     name: String,
     tasks: Tasks,
     clock: Clock,
@@ -129,8 +129,8 @@ fn scripted_model(
                     args = "{}"
                     text_out = ""
                 } else if text == "delegate it" {
-                    tool = "delegate"
-                    args = "{}"
+                    tool = "agent_create"
+                    args = "{\"name\":\"helper\",\"message\":\"tally it\",\"reply\":true}"
                     text_out = ""
                 } else if text == "bump args" {
                     tool = "bump"
@@ -251,72 +251,60 @@ fn fail_me(g: Grants, take args: Bytes) -> Result[Bytes, lash.Fault] waits {
     Error(Refused("tool exploded"))
 }
 
-fn child_spec(tasks: Tasks, clock: Clock, random: Random, net: Net) -> lash.gateway.Child {
-    let views: std.codec.Codec[lash.View] = std.codec.of()
-    lash.gateway.Child(
-        submit: runner.client.transact_entry(code.describe(submit_entry)),
-        shown: runner.client.query_as_entry(
-            code.describe(lash.window),
-            result.unwrap(lash.window_slots()),
-        ),
-        keys: result.unwrap(runner.client.entry_keys(code.describe(place))),
-        socket: clone(wire().socket),
-        authority: string.into_bytes("localhost"),
-        tasks: tasks,
-        clock: clock,
-        random: random,
-        net: net,
-        within_ms: WITHIN_MS,
-    )
-}
-
-type ChildAsk: cross {
-    key: Bytes,
+// One agent-tool call or finished reply, on its way from a session's effect to the relay.
+type AgentJob: cross {
+    from: String,
+    key: String,
+    // An encoded lash.AgentReply when `reply` is set, otherwise a lash.AgentCall.
+    what: Bytes,
+    reply: bool,
     to: Client[Result[Bytes, lash.Fault]],
 }
 
-type ChildRelay: send {
-    inbox: Inbox[ChildAsk],
-    door: lash.gateway.Door,
-    child: lash.gateway.Child,
-}
-
-fn relay_child(take job: ChildRelay) -> () waits {
-    while let Ok(take ask) = conn.receive(job.inbox) {
-        let ChildAsk(key: take key, to: take to) = take ask
-        let answer = lash.gateway.ask(
-            job.door,
-            take key,
-            Fresh("scripted", All),
-            job.child,
-            "tally it",
-        )
-        let _ = conn.send(to, take answer)
-    }
-}
-
-// The subagent: a child session, keyed by this place and this effect's trigger run,
-// asked to tally.
-fn delegate(g: Grants, take args: Bytes) -> Result[Bytes, lash.Fault] waits {
-    let Some(ctx) = view g.context else {
-        fail("only an attempt's G reaches an effect; a bind's G has no trigger context")
-    }
-    let key = lash.gateway.child_key(g.s.name, ctx)
-    let Some(subagents) = view g.s.subagents else {
+fn relayed(
+    g: Grants,
+    take key: String,
+    take what: Bytes,
+    reply: bool,
+) -> Result[Bytes, lash.Fault] waits {
+    let Some(agents) = view g.s.agents else {
         return Error(Unavailable)
     }
     let (
-        reply,
+        to,
         waiting,
     ): (
         Client[Result[Bytes, lash.Fault]],
         Inbox[Result[Bytes, lash.Fault]],
     ) = conn.new(1u64, bytes 16384u64) ?=> |_| Unavailable
-    let _ = conn.send(subagents, ChildAsk(key: take key, to: take reply)) ?=> |_| Unavailable
+    let _ = conn.send(
+        agents,
+        AgentJob(
+            from: string.from(g.s.name),
+            key: take key,
+            what: take what,
+            reply: reply,
+            to: take to,
+        ),
+    )
+        ?=> |_| Unavailable
     match conn.receive(waiting) {
         Ok(take answered) => take answered,
         Error(_) => Error(Unavailable),
     }
+}
+
+fn call_agents(
+    g: Grants,
+    key: String,
+    take call: lash.AgentCall,
+) -> Result[Bytes, lash.Fault] waits {
+    relayed(g, string.from(key), bytes_of(call), false)
+}
+
+fn deliver_reply(g: Grants, take r: lash.AgentReply) -> Result[(), lash.Fault] waits {
+    let _ = relayed(g, string.new(), bytes_of(r), true)?
+    Ok(())
 }
 
 fn hold_bump(tx: store.Tx, h: lash.Handles, app: (), ask: lash.Ask) -> lash.Verdict {
@@ -336,10 +324,7 @@ fn gated_agent() -> lash.Agent[Grants, ()] {
         mut a.tools,
         lash.outside("fail_me", "fails on purpose", "{}", Once, code.describe(fail_me)),
     )
-    list.push(
-        mut a.tools,
-        lash.outside("delegate", "asks a subagent", "{}", Once, code.describe(delegate)),
-    )
+    lash.add_agent_tools(mut a, code.describe(call_agents), code.describe(deliver_reply))
     list.push(mut a.gates, lash.Gate(name: "hold", check: code.describe(hold_bump)))
     a
 }
@@ -399,6 +384,21 @@ fn submit_entry(
     lash.submit(mut tx, h, a, w, caller, NextTurn, take m)
 }
 
+type Asking: codec + send {
+    to: lash.ReplyTo,
+    m: lash.Submit
+}
+
+fn ask_entry(
+    mut tx: store.Tx,
+    h: lash.Handles,
+    caller: store.Caller,
+    take ask: Asking,
+) -> Result[lash.Disposition, lash.Refused] {
+    let Asking(to: take to, m: take m) = take ask
+    lash.submit_ask(mut tx, h, gated_agent(), wired()?, caller, take to, take m)
+}
+
 fn decide_entry(
     mut tx: store.Tx,
     h: lash.Handles,
@@ -438,6 +438,7 @@ fn place(mut r: runner.Registry[Grants, lash.Handles]) -> Result[(), runner.Regi
         EFFECT_BYTES,
     )?
     runner.transact_recovered(mut r, code.describe(submit_entry), BYTES, runner.DEFAULT_STEPS)?
+    runner.transact_recovered(mut r, code.describe(ask_entry), BYTES, runner.DEFAULT_STEPS)?
     runner.transact_recovered(mut r, code.describe(decide_entry), BYTES, runner.DEFAULT_STEPS)?
     runner.transact_recovered(mut r, code.describe(revoke_reader), BYTES, runner.DEFAULT_STEPS)?
     runner.transact_recovered(
@@ -475,7 +476,7 @@ fn services_of(s: Services, take name: String) -> Services {
     Services(
         model: conn.client(s.model),
         tallies: conn.client(s.tallies),
-        subagents: match s.subagents {
+        agents: match s.agents {
             Some(to) => Some(conn.client(to)),
             None => None
         },
@@ -739,16 +740,20 @@ fn log_of(take tool: String, take outcome: lash.Outcome) -> List[Bytes] {
             catalog: None,
         ),
     )
-    list.push(
-        mut defs,
-        lash.ToolDef(
-            name: "delegate",
-            about: "asks a subagent",
-            input: "{}",
-            rev: 1u64,
-            catalog: None,
-        ),
-    )
+    let offered = gated_agent()
+    for i in 3u64 .. list.len(offered.tools) {
+        let t = view offered.tools[i]
+        list.push(
+            mut defs,
+            lash.ToolDef(
+                name: clone(t.name),
+                about: clone(t.about),
+                input: clone(t.input),
+                rev: t.rev,
+                catalog: None,
+            ),
+        )
+    }
     let mut said = string.from(tool)
     string.push(mut said, " it")
     let mut entries_want: List[lash.Entry] = list.new()
@@ -796,7 +801,7 @@ pub fn law_wake_resumes_transcript(
     let seed = Services(
         model: take asks,
         tallies: take tallies,
-        subagents: None,
+        agents: None,
         name: "",
         tasks: tasks,
         clock: clock,
@@ -916,46 +921,145 @@ fn test_wake_resumes_transcript(
     }
 }
 
-// ---- law S1: the subagent's Once tool across a crash ----
-fn same(got: List[Bytes], want: List[Bytes]) -> bool {
-    if list.len(got) != list.len(want) {
-        return false
+// ---- law S1: an agent made by another agent, across a crash ----
+type AgentRelay: send {
+    inbox: Inbox[AgentJob],
+    door: lash.gateway.Door,
+    // Told once the first create is done but not answered, and once a repeated delivery is.
+    created: Sender[()],
+    delivered: Sender[()],
+    tasks: Tasks,
+    clock: Clock,
+    random: Random,
+    net: Net,
+}
+
+fn relay_submit[A: codec](
+    r: AgentRelay,
+    id: u64,
+    e: runner.fixture.Callee[A, Result[lash.Disposition, lash.Refused]],
+    a: A,
+) -> bool waits {
+    let codec: std.codec.Codec[A] = std.codec.of()
+    let raw = bytes_of(a)
+    for _ in 0u64 .. 100u64 {
+        let sent = result.unwrap(std.codec.decode(codec, raw))
+        if let Ok(
+            (Ok(_), _),
+        ) = call_routed(
+            r.door,
+            id,
+            b"relay-credential",
+            None,
+            e,
+            take sent,
+            r.tasks,
+            r.clock,
+            r.random,
+            r.net,
+        ) {
+            return true
+        }
+        std.clock.sleep_ns(r.clock, 50000000u64)
     }
-    for i in 0u64 .. list.len(want) {
-        if got[i] != want[i] {
-            return false
+    false
+}
+
+// The host side of the agent tools. It does every job it is given, but leaves the first
+// create unanswered and answers the first delivery as if it had not happened.
+fn relay_agents(take r: AgentRelay) -> () waits {
+    let mut unanswered: Option[Client[Result[Bytes, lash.Fault]]] = None
+    let mut delivered = false
+    while let Ok(take job) = conn.receive(r.inbox) {
+        let AgentJob(from: take from, key: take key, what: take what, reply, to: take to) = take job
+        if reply {
+            let codec: std.codec.Codec[lash.AgentReply] = std.codec.of()
+            let said = result.unwrap(std.codec.decode(codec, what))
+            let mut done = false
+            for id in lash.gateway.listing(r.door) {
+                if platform.local.name_of(id) == said.to.agent {
+                    done = relay_submit(
+                        r,
+                        id,
+                        runner.fixture.transact_entry(code.describe(submit_entry)),
+                        lash.Submit(
+                            client_key: lash.reply_key(said.to),
+                            text: lash.reply_text(from, said),
+                        ),
+                    )
+                }
+            }
+            if done && delivered {
+                let _ = conn.send(to, Ok(list.new()))
+                let _ = channel.send(r.delivered, ())
+            } else {
+                let _ = conn.send(to, Error(Unavailable))
+                delivered = delivered || done
+            }
+            continue
+        }
+        let codec: std.codec.Codec[lash.AgentCall] = std.codec.of()
+        let CreateAgent(
+            lash.NewAgent(name: take named, message: take message, ..),
+        ) = result.unwrap(std.codec.decode(codec, what)) else {
+            let _ = conn.send(to, Error(Refused("not in this script")))
+            continue
+        }
+        let Ok(
+            id,
+        ) = lash.gateway.create(
+            r.door,
+            string.into_bytes(take named),
+            Fresh("scripted", All),
+        ) else {
+            let _ = conn.send(to, Error(Unavailable))
+            continue
+        }
+        let done = relay_submit(
+            r,
+            id,
+            runner.fixture.transact_entry(code.describe(ask_entry)),
+            Asking(
+                to: lash.ReplyTo(agent: take from, ask: clone(key)),
+                m: lash.Submit(client_key: take key, text: option.unwrap(take message)),
+            ),
+        )
+        if done && option.is_none(unanswered) {
+            unanswered = Some(take to)
+            let _ = channel.send(r.created, ())
+        } else if done {
+            let _ = conn.send(to, Ok(string.into_bytes("created")))
+        } else {
+            let _ = conn.send(to, Error(Unavailable))
         }
     }
-    true
 }
 
-fn unload_task(
-    take job: (
-        lash.gateway.Door,
-        u64,
-        Sender[Result[platform.local.Unloaded, lash.gateway.Refused]],
-    ),
-) -> () waits {
-    let (door, id, reply) = take job
-    let _ = channel.send(reply, lash.gateway.unload(door, id))
+fn messages_to(dir: Dir, clock: Clock, random: Random, tasks: Tasks) -> List[String] waits {
+    let codec: std.codec.Codec[lash.Entry] = std.codec.of()
+    let mut out: List[String] = list.new()
+    for raw in transcript_of(dir, clock, random, tasks) {
+        if let User(take text) = result.unwrap(std.codec.decode(codec, raw)) {
+            list.push(mut out, take text)
+        }
+    }
+    out
 }
 
-// Law S1 (a subagent's Once tool runs at most once across a crash of either place): the
-// parent's `delegate` starts a child session that calls `tally`, which the test holds.
-// With `crash_child` the test cuts the child's place while tally runs; otherwise it cuts
-// the parent's while delegate waits, then lets tally answer. Either way the gateway wakes
-// the cut place, the cut call settles InDoubt, tally ran exactly once, there are exactly
-// two sessions, and both logs are as the script says. Oracle: the hand-derived logs and
-// the test's own count of tally runs. The answer is the first check that failed, or 0.
-pub fn law_subagent_once(
+// Law S1 (an agent creates one agent and hears back once, across a crash): the creator's
+// place is cut after the host has made the helper and given it the message, but before the
+// creator has recorded that. The helper's reply is then handed over twice, because the
+// first hand-over's answer is lost. There are exactly two sessions; the helper was told
+// once and the creator hears one reply. Oracle: the messages, derived by hand.
+@test
+fn test_agent_created_once_across_a_crash(
     parent: Dir,
     clock: Clock,
     random: Random,
     tasks: Tasks,
     net: Net,
     telemetry: Telemetry,
-    crash_child: bool,
-) -> u64 waits {
+) -> Result[(), u64] waits {
     let mut name = string.with_capacity(32u64)
     let root = result.unwrap(host.mkdtemp(parent, mut name))
     let (
@@ -963,30 +1067,33 @@ pub fn law_subagent_once(
         inbox,
     ): (Client[Client[()]], Inbox[Client[()]]) = result.unwrap(conn.new(4u64, bytes 0u64))
     let modelling = task.spawn(tasks, bytes 1048576u64, take inbox, model_service)
-    let (
-        tallies,
-        held,
-    ): (Client[Client[()]], Inbox[Client[()]]) = result.unwrap(conn.new(4u64, bytes 0u64))
     let way: lash.gateway.Doorway = lash.gateway.doorway(lash.declare_tables)
     let door = lash.gateway.door_of(way)
     let (
-        subagents,
-        child_calls,
-    ): (Client[ChildAsk], Inbox[ChildAsk]) = result.unwrap(conn.new(4u64, bytes 16384u64))
-    let relay = task.spawn(
+        agents,
+        jobs,
+    ): (Client[AgentJob], Inbox[AgentJob]) = result.unwrap(conn.new(4u64, bytes 65536u64))
+    let (created, was_created): (Sender[()], Receiver[()]) = channel.new(1u64)
+    let (delivered, was_delivered): (Sender[()], Receiver[()]) = channel.new(1u64)
+    let relaying = task.spawn(
         tasks,
-        bytes 8388608u64,
-        ChildRelay(
-            inbox: take child_calls,
+        bytes 16777216u64,
+        AgentRelay(
+            inbox: take jobs,
             door: lash.gateway.copy_door(door),
-            child: child_spec(tasks, clock, random, net),
+            created: take created,
+            delivered: take delivered,
+            tasks: tasks,
+            clock: clock,
+            random: random,
+            net: net,
         ),
-        relay_child,
+        relay_agents,
     )
     let seed = Services(
-        model: take asks,
-        tallies: take tallies,
-        subagents: Some(take subagents),
+        model: conn.client(asks),
+        tallies: take asks,
+        agents: Some(take agents),
         name: "",
         tasks: tasks,
         clock: clock,
@@ -1011,22 +1118,15 @@ pub fn law_subagent_once(
         telemetry: telemetry,
         seed: take seed,
     )
-    let g = match lash.gateway.gateway(take way, take config) {
-        Ok(take made) => take made,
-        Error(_) => return 1u64
-    }
-    let id = match lash.gateway.create(door, string.into_bytes("parent"), Fresh("scripted", All)) {
-        Ok(n) => n,
-        Error(_) => return 2u64
-    }
-    let submit = runner.fixture.transact_entry(code.describe(submit_entry))
-    let credential = lash.gateway.local_credential(random)
+    let g = lash.gateway.gateway(take way, take config) ?=> |_| 1u64
+    let id = lash.gateway.create(door, string.into_bytes("creator"), Fresh("scripted", All))
+        ?=> |_| 2u64
     match call_routed(
         door,
         id,
-        credential,
+        lash.gateway.local_credential(random),
         None,
-        submit,
+        runner.fixture.transact_entry(code.describe(submit_entry)),
         lash.Submit(client_key: "k1", text: "delegate it"),
         tasks,
         clock,
@@ -1034,38 +1134,18 @@ pub fn law_subagent_once(
         net,
     ) {
         Ok((Ok(Placed(_)), _)) => (),
-        Error(n) => return n,
-        _ => return 3u64,
+        Error(n) => return Error(n),
+        _ => return Error(3u64),
     }
-    // Tally's first run: the child exists and its call is in flight.
-    let Ok(first) = conn.receive(held) else {
-        return 4u64
-    }
-    let sessions = lash.gateway.listing(door)
-    if list.len(sessions) != 2u64 {
-        return 5u64
-    }
-    let child = if sessions[0] == id {
-        sessions[1]
-    } else {
-        sessions[0]
-    }
-    let cut = if crash_child {
-        child
-    } else {
-        id
-    }
+    let _ = channel.receive(was_created) ?=> |_| 4u64
     // The cut: a client left open on the place makes its stop end Forced at the grace
-    // deadline, with the held call still in flight; the stop must end while it is held.
-    let lease = match lash.gateway.route(door, cut) {
-        Ok(take l) => take l,
-        Error(_) => return 14u64
-    }
+    // deadline, with the create still unanswered.
+    let lease = lash.gateway.route(door, id) ?=> |_| 5u64
     let Some(dialer) = platform.local.dialer(lease) else {
-        return 15u64
+        return Error(6u64)
     }
     let Ok(keys) = runner.fixture.entry_keys(code.describe(place)) else {
-        return 16u64
+        return Error(7u64)
     }
     // The place has one seat and frees it only after the submit client's close arrives.
     let seated_by = std.clock.deadline_after_ms(host.mono_ns(clock), WITHIN_MS)
@@ -1088,143 +1168,40 @@ pub fn law_subagent_once(
             Error(
                 Closed,
             ) if host.mono_ns(clock) < seated_by => std.clock.sleep_ns(clock, 1000000u64),
-            Error(_) => return 17u64
+            Error(_) => return Error(8u64)
         }
     }
     let lingering = option.unwrap(take seated)
     let _ = take lease
-    let (
-        unloaded,
-        unload_answer,
-    ): (
-        Sender[Result[platform.local.Unloaded, lash.gateway.Refused]],
-        Receiver[Result[platform.local.Unloaded, lash.gateway.Refused]],
-    ) = channel.new(1u64)
-    let unloading = task.spawn(
-        tasks,
-        bytes 1048576u64,
-        (lash.gateway.copy_door(door), cut, take unloaded),
-        unload_task,
-    )
-    let mut ended: Option[Result[platform.local.Unloaded, lash.gateway.Refused]] = None
-    for i in 0u64 .. 50u64 {
-        if let Ok(take got) = channel.try_receive(unload_answer) {
-            ended = Some(take got);
-            break
-        }
-        std.clock.sleep_ns(clock, 100000000u64)
-    }
-    if crash_child {
-        let _ = take first
-    } else {
-        let _ = conn.send(first, ())
-    }
+    let unloaded = lash.gateway.unload(door, id)
     runner.fixture.close(take lingering)
-    let _ = task.join(take unloading)
-    match take ended {
-        Some(Ok(u)) => match u.ended {
+    match take unloaded {
+        Ok(u) => match u.ended {
             Ok(Forced(_)) => (),
-            Ok(Stopped(_)) => return 60u64,
-            Ok(Unstarted) => return 61u64,
-            Ok(Deposed(_, _)) => return 64u64,
-            Error(_) => return 62u64
+            _ => return Error(9u64)
         },
-        Some(Error(_)) => return 7u64,
-        None => return 63u64,
+        Error(_) => return Error(10u64),
     }
-    if !stopped(
-        door,
-        root,
-        clock,
-        id,
-        if crash_child {
-            0u64
-        } else {
-            1u64
-        },
-        false,
-    )
-        || !stopped(
-            door,
-            root,
-            clock,
-            child,
-            if crash_child {
-                1u64
-            } else {
-                0u64
-            },
-            false,
-        ) {
-        return 8u64
+    let _ = channel.receive(was_delivered) ?=> |_| 11u64
+    let sessions = lash.gateway.listing(door)
+    if list.len(sessions) != 2u64 {
+        return Error(12u64)
+    }
+    if !stopped(door, root, clock, sessions[0], 0u64, false)
+        || !stopped(door, root, clock, sessions[1], 0u64, false) {
+        return Error(13u64)
     }
     let _ = lash.gateway.stop(take g)
+    let _ = task.join(take relaying)
     let _ = task.join(take modelling)
-    let mut runs = 1u64
-    while let Ok(_) = conn.try_receive(held) {
-        runs += 1u64
-    }
-    if runs != 1u64 {
-        return 11u64
-    }
-    let parent_log = transcript_of(result.unwrap(std.dir.narrow(root, "s0")), clock, random, tasks)
-    let child_log = transcript_of(result.unwrap(std.dir.narrow(root, "s1")), clock, random, tasks)
-    let parent_want = log_of(
-        "delegate",
-        if crash_child {
-            Returned(Inline(string.into_bytes("done")))
-        } else {
-            InDoubt
-        },
-    )
-    let child_want = log_of(
-        "tally",
-        if crash_child {
-            InDoubt
-        } else {
-            Returned(Inline(string.into_bytes("1")))
-        },
-    )
+    let heard = messages_to(result.unwrap(std.dir.narrow(root, "s0")), clock, random, tasks)
+    let told = messages_to(result.unwrap(std.dir.narrow(root, "s1")), clock, random, tasks)
     result.unwrap(std.dir.remove_all(parent, name))
-    if !same(parent_log, parent_want) {
-        return 12u64
+    if told != ["tally it"] {
+        return Error(14u64)
     }
-    if !same(child_log, child_want) {
-        return 13u64
+    if heard != ["delegate it", "Reply from agent s1:\n\ndone"] {
+        return Error(15u64)
     }
-    0u64
-}
-
-@test
-fn test_subagent_once_child_crash(
-    parent: Dir,
-    clock: Clock,
-    random: Random,
-    tasks: Tasks,
-    net: Net,
-    telemetry: Telemetry,
-) -> Result[(), u64] waits {
-    let bad = law_subagent_once(parent, clock, random, tasks, net, telemetry, true)
-    if bad == 0u64 {
-        Ok(())
-    } else {
-        Error(bad)
-    }
-}
-
-@test
-fn test_subagent_once_parent_crash(
-    parent: Dir,
-    clock: Clock,
-    random: Random,
-    tasks: Tasks,
-    net: Net,
-    telemetry: Telemetry,
-) -> Result[(), u64] waits {
-    let bad = law_subagent_once(parent, clock, random, tasks, net, telemetry, false)
-    if bad == 0u64 {
-        Ok(())
-    } else {
-        Error(bad)
-    }
+    Ok(())
 }

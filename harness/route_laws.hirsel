@@ -101,7 +101,7 @@ fn cold_routes(
     let seed = Services(
         model: take asks,
         tallies: take tallies,
-        subagents: None,
+        agents: None,
         name: "",
         tasks: tasks,
         clock: clock,
@@ -319,7 +319,7 @@ fn test_gateway_fork_checks_reader_in_export_snapshot(
     let seed = Services(
         model: take asks,
         tallies: take tallies,
-        subagents: None,
+        agents: None,
         name: "",
         tasks: tasks,
         clock: clock,

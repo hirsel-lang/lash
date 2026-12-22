@@ -9,6 +9,7 @@ pkg_v1.Package(
         ("harness.hirsel", "lash"),
         ("charge.hirsel", "lash"),
         ("backend.hirsel", "lash"),
+        ("agents.hirsel", "lash"),
         ("children.hirsel", "lash"),
         ("cell.hirsel", "lash"),
         ("place-session.hirsel", "lash"),

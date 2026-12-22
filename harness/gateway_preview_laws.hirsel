@@ -249,7 +249,7 @@ fn preview_run(
     let seed = Services(
         model: take asks,
         tallies: take tallies,
-        subagents: None,
+        agents: None,
         name: "",
         tasks: tasks,
         clock: clock,

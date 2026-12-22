@@ -1,7 +1,7 @@
 // The reference agent for the harness: a notes keeper. It wires each part an
 // app composes from: an Inside tool (`note_add`, `note_delete`), an Outside
 // tool (`clock`), a gate that holds a call for approval (`confirm_delete`), a
-// subagent (`summarize`, an Outside tool that asks another place), a
+// helper Place (`summarize`, an Outside tool that asks it), a
 // reaction (`tally`) and a system section (`notes`). Its read tools come from the
 // session's behavior profile (profile.hirsel).
 //
@@ -361,7 +361,7 @@ fn clock_tool(g: Grants, take args: Bytes) -> Result[Bytes, lash.Fault] waits {
     Ok(numbered("wall clock ms ", host.wall_ms(g.clock)))
 }
 
-// The subagent: asks the helper place and returns its final answer.
+// Asks the helper place and returns its final answer.
 fn summarize(g: Grants, take args: Bytes) -> Result[Bytes, lash.Fault] waits {
     let line = text_arg(args, "text")?
     let (
