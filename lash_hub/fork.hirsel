@@ -1,11 +1,16 @@
-// The destination (or trial root for a shared resolution) is fixed before
-// dispatch. Domain separation and length framing keep tenants and arms apart.
-fn request_id(id: lash.SessionIdentity) -> Bytes {
-    let mut raw = b"lash/session-fork/1"
+// One step of a session's life is one operation: its retry names the same step and session,
+// whatever the first attempt's reply. Length framing keeps tenants, arms and steps apart.
+fn step_intent(generation: u64, step: String, id: lash.SessionIdentity) -> places.Intent {
+    let mut raw = b"lash/session-step/1"
+    std.codec.encode_key(std.codec.key_bytes(), mut raw, string.as_bytes(step))
     std.codec.encode_key(std.codec.key_bytes(), mut raw, id.tenant)
     std.codec.encode_key(std.codec.key_bytes(), mut raw, id.session)
     let hash = lash.digest(raw)
-    clone(list.slice(hash, 0u64, 16u64))
+    let mut operation: Inline[u8, 16] = [0u8; 16]
+    for i in 0u64 .. 16u64 {
+        operation[i] = hash[i]
+    }
+    places.Intent(generation, operation)
 }
 
 // A Busy answer to a replay cannot disprove a previous lost confirmation.
@@ -42,7 +47,7 @@ fn resolve_retrying(
     root: lash.SessionIdentity,
     expected: places.PlaceKey,
     version: u64,
-    request: Bytes,
+    intent: places.Intent,
 ) -> Result[places.CutId, places.ForkRefused] waits {
     let mut uncertain = replay
     loop {
@@ -52,7 +57,7 @@ fn resolve_retrying(
             }
             return Error(Busy)
         }
-        match lash.resolve_class_cut(sessions, root, expected, version, request) {
+        match lash.resolve_session_cut(sessions, root, expected, version, intent) {
             Ok(take cut) => return Ok(take cut),
             Error(why) => retry_fork(clock, end, mut uncertain, why)?,
         }
@@ -65,12 +70,12 @@ fn fork_retrying(
     end: u64,
     replay: bool,
     id: lash.SessionIdentity,
-    seed: lash.ClassSessionSeed,
+    seed: lash.SessionSeed,
     root: lash.SessionIdentity,
     expected: places.PlaceKey,
     cut: places.CutId,
+    intent: places.Intent,
 ) -> Result[places.Forked, places.ForkRefused] waits {
-    let request = request_id(id)
     let mut uncertain = replay
     loop {
         if host.mono_ns(clock) >= end {
@@ -79,7 +84,7 @@ fn fork_retrying(
             }
             return Error(Busy)
         }
-        match lash.fork_class_session(sessions, id, seed, root, expected, cut, request) {
+        match lash.fork_session(sessions, id, seed, root, expected, cut, intent) {
             Ok(take forked) => return Ok(take forked),
             Error(why) => retry_fork(clock, end, mut uncertain, why)?,
         }

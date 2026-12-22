@@ -132,14 +132,14 @@ fn put_file(mut db: store.Db, take path: String, take text: String) -> () waits 
 }
 
 // A release proposal parks its call and names the source the tool saw. The Places
-// harness gives the Hub a fixed class, whose publish refusal becomes the tool result
-// exactly once. A changed tree is refused before it reaches that class.
+// harness gives the Hub a pinned configuration, whose publish refusal becomes the tool result
+// exactly once. A changed tree is refused before it reaches that configuration.
 fn law_release_proposal_settles(
     parent: Dir,
     clock: Clock,
     random: Random,
     tasks: Tasks,
-    class: places.Places,
+    sessions: places.Places,
     changed: bool,
 ) -> bool waits {
     let a = release_agent()
@@ -227,17 +227,20 @@ fn law_release_proposal_settles(
     }
     let h = result.unwrap(store.bind_declaration(mut db2, Open, lash.declare_tables))
     let w = result.unwrap(wired())
-    let reached = match result.unwrap(places.ensure(class, b"app", b"seed")) {
+    let generation = places.generation(sessions)
+    let created = places.Intent(generation, operation: [1u8; 16])
+    let reached = match result
+        .unwrap(places.ensure(sessions, b"app", b"seed", Process, None, created)) {
         Created(take reach) | Exists(take reach) => take reach,
     }
-    let observed = result.unwrap(places.inspect(class, b"app"))
-    assert(observed.place == reached.place)
-    let child = release.Child(
-        class: class,
+    let observed = result
+        .unwrap(places.inspect(sessions, generation, b"app", Some(clone(reached.place))))
+    let target = release.Target(
+        sessions,
         key: b"app",
         expected: clone(reached.place),
         activation: observed.activation,
-        request_id: b"release-probe-01",
+        intent: places.Intent(generation, operation: [2u8; 16]),
         required: list.new(),
     )
     let fates = places.Fates(all: None, entries: list.new())
@@ -246,11 +249,11 @@ fn law_release_proposal_settles(
     } else {
         "the class pins its code"
     }
-    let first = match release.publish_step(mut db2, h, a, w, id, child, fates) {
+    let first = match release.publish_step(mut db2, h, a, w, id, target, fates) {
         Ok(Decided(Rejected(why))) => why == reason,
         _ => false
     }
-    let again = match release.publish_step(mut db2, h, a, w, id, child, fates) {
+    let again = match release.publish_step(mut db2, h, a, w, id, target, fates) {
         Ok(Idle) => true,
         _ => false
     }
@@ -274,10 +277,10 @@ fn test_release_proposal_settles(
     clock: Clock,
     random: Random,
     tasks: Tasks,
-    class: places.Places,
+    sessions: places.Places,
 ) -> Result[(), ()] waits {
-    if law_release_proposal_settles(parent, clock, random, tasks, class, false)
-        && law_release_proposal_settles(parent, clock, random, tasks, class, true) {
+    if law_release_proposal_settles(parent, clock, random, tasks, sessions, false)
+        && law_release_proposal_settles(parent, clock, random, tasks, sessions, true) {
         Ok(())
     } else {
         Error(())

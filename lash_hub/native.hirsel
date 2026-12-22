@@ -18,9 +18,10 @@ fn native_route(
         return error(503u16)
     }
     let mut ids: List[String] = list.new()
-    let mut after: Option[places.PlaceKey] = None
+    let generation = places.generation(app.sessions)
+    let mut after: Option[Bytes] = None
     loop {
-        let children = match lash.list_class_sessions(app.sessions, tenant, after, 256u32) {
+        let children = match lash.list_sessions(app.sessions, generation, tenant, after, 256u32) {
             Ok(take children) => take children,
             Error(_) => return error(503u16),
         }
@@ -31,33 +32,13 @@ fn native_route(
             let birth = view child.reach.place
             if let Some(id) = std.http.capture(req, "session") {
                 if places.key_text(birth) == id {
-                    // A listed name may have been retired and reused while paging.
-                    let identity = match lash.class_session_identity(
-                        app.sessions,
-                        tenant,
-                        child.key,
-                    ) {
-                        Ok(take found) => take found,
-                        Error(_) => return error(404u16),
-                    }
-                    match lash.inspect_class_session(app.sessions, identity) {
-                        Ok(current) if current.place == birth => (),
-                        Ok(_) | Error(Gone) | Error(Denied) => return error(404u16),
-                        Error(_) => return error(503u16),
-                    }
                     return native_child(req, app, child, id, credential)
                 }
             } else {
                 list.push(mut ids, string.from(places.key_text(birth)))
             }
         }
-        let last = view children[list.len(children) - 1u64].reach.place
-        if let Some(previous) = view after {
-            if previous == last {
-                return error(503u16)
-            }
-        }
-        after = Some(clone(last))
+        after = Some(clone(children[list.len(children) - 1u64].key))
     }
     if let Some(_) = std.http.capture(req, "session") {
         return error(404u16)

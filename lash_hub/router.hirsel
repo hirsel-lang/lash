@@ -16,7 +16,10 @@ type Branch: codec + send {
     origin: Option[ForkEdge],
 }
 
+// `generation` is the namespace the fork was decided in. A restore moves the namespace, and
+// the saved fork must then be refused instead of running against the restored one.
 type ForkIntent: codec + send {
+    generation: u64,
     parent: u64,
     count: u64,
     cut: Option[places.CutId],

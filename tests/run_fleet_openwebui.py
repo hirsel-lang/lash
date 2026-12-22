@@ -33,6 +33,8 @@ def addresses():
 class LocalFleet:
     def __init__(self, work, args, runtime=None):
         self.work = work
+        # hirsel writes only inside the workspace, and this store is content addressed.
+        self.code = ".hirsel/fleet-code"
         self.hirsel = args.hirsel
         self.package_store = args.package_store
         self.control, self.http = addresses()
@@ -70,12 +72,11 @@ class LocalFleet:
 
     def build(self):
         print("Building scripted Fleet recipes", flush=True)
-        image = self.work / "image"
         store = ["--package-store", self.package_store] if self.package_store else []
         recipes = {}
-        for member, package in (("lash-session", "lash_session"), ("lash-hub", "lash_hub")):
-            recipe = self.command("build", package, "--frozen", *store,
-                                  "--emit", "recipe", "--code-store", image / "code",
+        for member, package in (("sessions", "lash_session"), ("lash-hub", "lash_hub")):
+            recipe = self.command("build", package, "--frozen", "--compile-timeout", "30m", *store,
+                                  "--emit", "recipe", "--code-store", self.code,
                                   timeout=ADMISSION_SECONDS).decode().strip()
             require(len(recipe) == 64 and all(c in "0123456789abcdef" for c in recipe),
                     f"{package} build printed {recipe!r} instead of a recipe")
@@ -85,9 +86,9 @@ class LocalFleet:
     def deployment(self, recipes):
         store = ["--package-store", self.package_store] if self.package_store else []
         return [
-            "deploy", ROOT / "app.hirsel", *store, "--code-store", self.work / "image/code",
+            "deploy", ROOT / "app.hirsel", *store, "--code-store", self.code,
             "--recipe", f"lash-hub={recipes['lash-hub']}",
-            "--recipe", f"lash-session={recipes['lash-session']}",
+            "--recipe", f"sessions={recipes['sessions']}",
             "--set", "deploy.trusted.lash-hub=true",
             "--set", f"deploy.listen.lash-hub={self.http}",
             "--set", 'deploy.arguments.lash-hub=["--model","scripted"]',
@@ -109,7 +110,7 @@ class LocalFleet:
         require(create["listen"] == self.http and create["args"] == ["--origin", "{origin}", "--model", "scripted"],
                 "offline App plan changed the scripted Hub listener or arguments")
         child, = create["places"]
-        require(child["param"] == "sessions" and child["code"] == {"pinned": recipes["lash-session"]}
+        require(child["param"] == "sessions" and child["code"] == {"pinned": recipes["sessions"]}
                 and child["room"] == "Process" and child["fork"] is True,
                 "offline App plan lost the session recipe, process isolation or fork permission")
         require(create["memory_bytes"] == str(2 << 30) and child["memory_bytes"] == str(1 << 30)
@@ -160,7 +161,7 @@ class LocalFleet:
         raise RuntimeError("could not reap the owned fixture launcher")
 
     def deploy(self, deployment):
-        print("Deploying the scripted Hub and process-isolated session class", flush=True)
+        print("Deploying the scripted Hub and process-isolated sessions", flush=True)
         self.receipt(
             "quota", "host", "quota", "set", "lash-hub", "--groups", 257, "--live", 257,
             "--fork-capture-bytes", FORK_JOB_BYTES, "--fork-reseal-bytes", FORK_JOB_BYTES,
@@ -210,32 +211,6 @@ class LocalFleet:
         installed = approved["target"]
         require(approved["operation"]["id"] == operation and installed["group"] == "lash-hub",
                 "installed operation does not name this Hub")
-        self.decide_history(installed["incarnation"])
-
-    def decide_history(self, incarnation):
-        # This fixture creates the first sessions class in an empty Fleet.
-        request = str(secrets.randbits(64))
-        (self.work / "session-history-request").write_text(request)
-        command = ["fleet", "class-history", "--context", "local",
-                   "--group", f"lash-hub@{incarnation}", "--class", "sessions@1",
-                   "--days", 1, "--request-id", request]
-        decision = self.receipt("session-history", *command)
-        require(decision["outcome"] == {"kind": "HorizonPolicyDecided", "effect": "committed"}
-                and decision["operation"]["request_id"] == request,
-                "class history decision was not committed under the submitted request")
-        result = decision["result"]
-        require(result["incarnation_source"] == "pinned_catalog_snapshot"
-                and (result["group"], result["group_incarnation"]) == ("lash-hub", str(incarnation))
-                and (result["class"], result["class_incarnation"]) == ("sessions", "1"),
-                "class history decision names another Hub or sessions class")
-        require(result["request_id"] == request and result["days"] == 1
-                and result["revision"] == str(len(result["prefix"])) and result["prefix"]
-                and result["prefix"][-1]["request"] == result["revision_request"]
-                and result["prefix"][-1]["days"] == 1
-                and result["no_op"] == (result["revision_request"] != request),
-                "class history receipt lost the request or the signed revision")
-        replay = self.receipt("session-history-replay", *command)
-        require(replay["result"] == result, "class history retry returned another signed prefix")
 
     def ready(self, fleet):
         deadline = time.monotonic() + 30

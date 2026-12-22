@@ -87,6 +87,7 @@ type ArmRecord: codec + send {
 
 // Keep the typed founding facts in the Store. Only the report is public.
 type TrialRecord: codec + send {
+    generation: u64,
     source: Option[places.Reach],
     selected: Option[places.CutId],
     report: TrialReport,
@@ -204,6 +205,7 @@ fn new_record(app: App, r: TrialRequest, text: String) -> Option[TrialRecord] {
         )
     }
     Some(TrialRecord(
+        generation: places.generation(app.sessions),
         source: None,
         selected: None,
         report: TrialReport(
@@ -441,7 +443,7 @@ fn reach_of(take ensured: places.Ensured) -> places.Reach {
 fn open_child(
     job: TrialJob,
     reach: places.Reach,
-    take opening: lash.ClassOpening,
+    take opening: lash.SessionOpening,
 ) -> Result[(), String] waits {
     let mut init: Bytes = b"init."
     list.append(mut init, lash.gateway.bearer_token(job.credential))
@@ -466,7 +468,7 @@ fn readout(
     job: TrialJob,
     mut c: runner.client.Client,
     identity: lash.SessionIdentity,
-    turn: Option[notes.main.ClassTurn],
+    turn: Option[notes.main.SessionTurn],
 ) -> Result[notes.main.Readout, String] waits {
     let ask = notes.main.ReadoutAsk(identity: clone(identity), turn: clone(turn))
     match runner.client.call(
@@ -531,7 +533,7 @@ type Arm {
     identity: lash.SessionIdentity,
     reach: places.Reach,
     client: runner.client.Client,
-    turn: Option[notes.main.ClassTurn],
+    turn: Option[notes.main.SessionTurn],
     done: bool,
 }
 
@@ -592,35 +594,33 @@ fn run_trial(
             clone(saved)
         },
         None => {
-            let root_seed = lash.ClassSessionSeed(
+            let root_seed = lash.SessionSeed(
                 plan: None,
                 model: clone(job.app.model),
                 narrow: All,
                 reader: clone(reader),
                 profile: clone(default_profile),
             )
-            let ensured = lash.ensure_class_session_with_context(
+            let ensured = lash.ensure_session(
                 job.app.sessions,
                 root,
                 root_seed,
-                lash.ClassContext(system: "", parent: None),
+                lash.SessionContext(system: "", parent: None),
+                Process,
+                None,
+                step_intent(record.generation, "create", root),
             )
                 ?=> |_| "root: places refused the child"
             let root_reach = reach_of(take ensured)
-            let observed = lash.inspect_class_session(job.app.sessions, root)
-                ?=> |_| "root: inspection failed"
-            if observed.place != root_reach.place {
-                return Error("trial root changed before fixture load")
-            }
             list.push(mut born, (clone(root), clone(root_reach)))
             record.report.root = string.from(places.key_text(root_reach.place))
             open_child(
                 job,
                 root_reach,
-                lash.ClassOpening(
+                lash.SessionOpening(
                     identity: clone(root),
                     seed: clone(root_seed),
-                    context: lash.ClassContext(system: "", parent: None),
+                    context: lash.SessionContext(system: "", parent: None),
                 ),
             )
                 ?=> |why| "root: \(why)"
@@ -663,7 +663,7 @@ fn run_trial(
                 root,
                 root_reach.place,
                 record.report.fixture.version,
-                request_id(root),
+                step_intent(record.generation, "resolve", root),
             )
                 ?=> |why| trial_fork_error(mut record, "resolve cut", why)
             record.report.cut = hex(places.cut_id_bytes(cut))
@@ -680,7 +680,7 @@ fn run_trial(
             tenant: clone(job.tenant),
             session: arm_session(job.request.trial, "arm\(i)"),
         )
-        let seed = lash.ClassSessionSeed(
+        let seed = lash.SessionSeed(
             plan: None,
             model: clone(job.app.model),
             narrow: All,
@@ -697,6 +697,7 @@ fn run_trial(
             root,
             root_reach.place,
             cut,
+            step_intent(record.generation, "fork", identity),
         ) {
             Ok(take f) => take f,
             Error(take why) => {
@@ -714,10 +715,10 @@ fn run_trial(
         }
         record.report.arms[i].place = take place
         record.report.arms[i].cut = hex(places.cut_id_bytes(arm_cut))
-        let opening = lash.ClassOpening(
+        let opening = lash.SessionOpening(
             identity: clone(identity),
             seed: take seed,
-            context: lash.ClassContext(system: "", parent: Some(clone(root))),
+            context: lash.SessionContext(system: "", parent: Some(clone(root))),
         )
         if let Error(take why) = open_child(job, reach, take opening) {
             close_arms(take arms)
@@ -794,7 +795,7 @@ fn run_trial(
                 return Error(take why)
             }
         }
-        let submit = notes.main.ClassSubmit(
+        let submit = notes.main.SessionSubmit(
             client_key: arm_session(job.request.trial, "turn"),
             text: string.into_bytes(clone(job.request.prompt)),
             no_tools: false,
@@ -897,7 +898,12 @@ fn trial_worker(take job: TrialJob) -> () waits {
         return
     }
     while let Some((identity, reach)) = list.pop(mut born) {
-        let _ = lash.remove_class_session(job.app.sessions, identity, reach.place)
+        let _ = lash.remove_session(
+            job.app.sessions,
+            identity,
+            reach.place,
+            step_intent(record.generation, "remove", identity),
+        )
     }
 }
 

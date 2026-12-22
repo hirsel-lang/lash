@@ -164,11 +164,11 @@ fn session_identity(job: ChatJob, key: Bytes) -> lash.SessionIdentity {
 fn start_session(
     job: ChatJob,
     key: Bytes,
-    fork: Option[(lash.SessionIdentity, places.PlaceKey, places.CutId, bool)],
+    fork: Option[(lash.SessionIdentity, places.PlaceKey, places.CutId, u64, bool)],
 ) -> Result[places.Reach, u16] waits {
     let identity = session_identity(job, key)
     let reader = lash.gateway.local_identity(job.credential) ?=> |_| 503u16
-    let seed = lash.ClassSessionSeed(
+    let seed = lash.SessionSeed(
         plan: None,
         model: clone(job.app.model),
         narrow: if job.auxiliary {
@@ -180,8 +180,8 @@ fn start_session(
         profile: notes.main.profile_id(notes.main.default_profile()),
     )
     let (take ensured, take context) = match view fork {
-        Some((parent, expected, cut, replay)) => {
-            let context = lash.ClassContext(system: "", parent: Some(clone(parent)))
+        Some((parent, expected, cut, generation, replay)) => {
+            let context = lash.SessionContext(system: "", parent: Some(clone(parent)))
             let forked = fork_retrying(
                 job.app.sessions,
                 job.app.clock,
@@ -192,17 +192,21 @@ fn start_session(
                 parent,
                 expected,
                 cut,
+                step_intent(generation, "fork", identity),
             )
                 ?=> fork_status
             (clone(forked.ensured), take context)
         },
         None => {
-            let context = lash.ClassContext(system: clone(job.chat.system), parent: None)
-            let ensured = lash.ensure_class_session_with_context(
+            let context = lash.SessionContext(system: clone(job.chat.system), parent: None)
+            let ensured = lash.ensure_session(
                 job.app.sessions,
                 identity,
                 seed,
                 context,
+                Process,
+                None,
+                step_intent(places.generation(job.app.sessions), "create", identity),
             )
                 ?=> |_| 503u16
             (take ensured, take context)
@@ -214,7 +218,11 @@ fn start_session(
     let mut init: Bytes = b"init."
     list.append(mut init, lash.gateway.bearer_token(job.credential))
     let mut c = wire(job.app, reach, init)?
-    let opening = lash.ClassOpening(identity: take identity, seed: take seed, context: take context)
+    let opening = lash.SessionOpening(
+        identity: take identity,
+        seed: take seed,
+        context: take context,
+    )
     let reply = runner.client.call(
         mut c,
         session.main.open_entry(),
@@ -347,18 +355,22 @@ fn route(job: ChatJob, mut binding: Chat) -> Result[bool, u16] waits {
         // anchor can point to an ancestor of the branch shown in the UI.
         let root = session_identity(job, binding.branches[anchor.source].key)
         let replay = option.is_some(binding.pending)
+        let generation = match view binding.pending {
+            Some(intent) => intent.generation,
+            None => places.generation(job.app.sessions),
+        }
         if !replay {
-            let observed = lash.inspect_class_session(job.app.sessions, root) ?=> |_| 503u16
-            if observed.place != expected {
-                return Error(409u16)
+            match lash.inspect_session(job.app.sessions, generation, root, Some(clone(expected))) {
+                Ok(_) => (),
+                Error(Gone) | Error(Conflict) | Error(Denied) => return Error(409u16),
+                Error(_) => return Error(503u16),
             }
-            binding.pending = Some(ForkIntent(parent: i, count, cut: None))
+            binding.pending = Some(ForkIntent(generation, parent: i, count, cut: None))
             checkpoint(job, binding)?
         }
         let (take cut, replay_fork) = match clone(binding.pending) {
             Some(ForkIntent(cut: Some(take saved), ..)) => (take saved, true),
             _ => {
-                let request = request_id(session_identity(job, key))
                 let cut = match resolve_retrying(
                     job.app.sessions,
                     job.app.clock,
@@ -367,12 +379,13 @@ fn route(job: ChatJob, mut binding: Chat) -> Result[bool, u16] waits {
                     root,
                     expected,
                     anchor.before,
-                    request,
+                    step_intent(generation, "resolve", session_identity(job, key)),
                 ) {
                     Ok(take value) => take value,
                     Error(take why) => return refused_fork(job, mut binding, fork_status(take why)),
                 }
-                binding.pending = Some(ForkIntent(parent: i, count, cut: Some(clone(cut))))
+                binding
+                    .pending = Some(ForkIntent(generation, parent: i, count, cut: Some(clone(cut))))
                 checkpoint(job, binding)?
                 (take cut, false)
             },
@@ -380,7 +393,7 @@ fn route(job: ChatJob, mut binding: Chat) -> Result[bool, u16] waits {
         let reach = match start_session(
             job,
             key,
-            Some((take root, take expected, take cut, replay_fork)),
+            Some((take root, take expected, take cut, generation, replay_fork)),
         ) {
             Ok(take value) => take value,
             Error(status) => return refused_fork(job, mut binding, status),
@@ -427,10 +440,12 @@ fn chat_worker(take work: (ChatJob, Option[Chat])) -> () waits {
     }
     if job.auxiliary {
         let branch = view binding.branches[binding.active]
-        let _ = lash.remove_class_session(
+        let identity = session_identity(job, branch.key)
+        let _ = lash.remove_session(
             job.app.sessions,
-            session_identity(job, branch.key),
+            identity,
             branch.reach.place,
+            step_intent(places.generation(job.app.sessions), "remove", identity),
         )
     }
     if let Error(status) = result {
@@ -505,7 +520,7 @@ fn admit(job: ChatJob, mut c: runner.client.Client, from: u64) -> Result[TurnSta
     let call = runner.client.call(
         mut c,
         session.main.submit_entry(),
-        notes.main.ClassSubmit(
+        notes.main.SessionSubmit(
             client_key: take client_key,
             text: take text,
             no_tools: job.auxiliary || job.chat.no_tools,

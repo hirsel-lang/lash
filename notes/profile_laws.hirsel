@@ -554,17 +554,17 @@ fn inherit_binding(mut db: store.Db, h: Handles, b: ProfileBinding) -> Result[()
     }
 }
 
-fn submit_child(mut db: store.Db, h: Handles) -> Result[ClassTurn, lash.Refused] waits {
+fn submit_child(mut db: store.Db, h: Handles) -> Result[SessionTurn, lash.Refused] waits {
     let ran = store.run(
         mut db,
         None,
         store.copy_env(h),
-        fn(mut tx, env) -> Result[ClassTurn, lash.Refused] {
-            class_submit_entry(
+        fn(mut tx, env) -> Result[SessionTurn, lash.Refused] {
+            session_submit_entry(
                 mut tx,
                 env,
                 store.Caller(issuer: 1u8, subject: b"alice"),
-                ClassSubmit(client_key: b"trial", text: b"Remember Thursday", no_tools: false),
+                SessionSubmit(client_key: b"trial", text: b"Remember Thursday", no_tools: false),
             )
         },
     )

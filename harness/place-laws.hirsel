@@ -1,102 +1,104 @@
-@test
-fn test_class_session_lifecycle(class: places.Places) -> Result[(), String] waits {
-    let a = lash.SessionIdentity(tenant: b"a", session: b"same")
-    let b = lash.SessionIdentity(tenant: b"a\x00nested", session: b"same")
-    let seed = lash.ClassSessionSeed(
+fn law_seed(model: String, profile: String) -> lash.SessionSeed {
+    lash.SessionSeed(
         plan: None,
-        model: "scripted",
+        model: string.from(model),
         narrow: All,
         reader: alice(),
-        profile: "a",
+        profile: string.from(profile),
     )
-    let Ok(Created(first)) = lash.ensure_class_session(class, a, seed) else {
+}
+
+fn law_intent(sessions: places.Places, step: u8) -> places.Intent {
+    places.Intent(generation: places.generation(sessions), operation: [step; 16])
+}
+
+fn law_ensure(
+    sessions: places.Places,
+    id: lash.SessionIdentity,
+    seed: lash.SessionSeed,
+    step: u8,
+) -> Result[places.Ensured, places.Refused] waits {
+    lash.ensure_session(
+        sessions,
+        id,
+        seed,
+        lash.SessionContext(system: "", parent: None),
+        Process,
+        None,
+        law_intent(sessions, step),
+    )
+}
+
+@test
+fn test_place_session_lifecycle(sessions: places.Places) -> Result[(), String] waits {
+    let a = lash.SessionIdentity(tenant: b"a", session: b"same")
+    let b = lash.SessionIdentity(tenant: b"a\x00nested", session: b"same")
+    let seed = law_seed("scripted", "a")
+    let generation = places.generation(sessions)
+    let Ok(Created(first)) = law_ensure(sessions, a, seed, 1u8) else {
         return Error("first registration")
     }
-    let Ok(Exists(replay)) = lash.ensure_class_session(class, a, seed) else {
+    let Ok(Exists(replay)) = law_ensure(sessions, a, seed, 1u8) else {
         return Error("ensure retry")
     }
-    let Ok(Created(other)) = lash.ensure_class_session(class, b, seed) else {
+    let Ok(Created(other)) = law_ensure(sessions, b, seed, 2u8) else {
         return Error("second tenant registration")
     }
     if replay.place != first.place || other.place == first.place {
-        return Error("class child identity")
+        return Error("session birth identity")
     }
-    let observed = lash.inspect_class_session(class, a) ?=> |_| "inspect"
+    let observed = lash.inspect_session(sessions, generation, a, None) ?=> |_| "inspect"
     if observed.place != first.place || observed.activation != 1u64 {
         return Error("inspect returned the wrong birth or activation")
     }
-    let narrow = places.within(class, b"\x01a")
-    if result.is_ok(lash.inspect_class_session(narrow, b)) {
+    let narrow = places.within(sessions, b"\x01a")
+    if result.is_ok(lash.inspect_session(narrow, generation, b, None)) {
         return Error("inspect crossed a restricted tenant prefix")
     }
-    if let Error(Denied) = lash.resolve_class_cut(class, a, first.place, 1u64, b"short") {
-        ()
-    } else {
-        return Error("accepted a short resolution ID")
+    let Error(Conflict) = law_ensure(sessions, a, law_seed("replacement", "a"), 3u8) else {
+        return Error("a different seed replaced the session")
     }
-    let changed = lash.ClassSessionSeed(
-        plan: None,
-        model: "replacement",
-        narrow: All,
-        reader: alice(),
-        profile: "a",
-    )
-    if let Error(Conflict) = lash.ensure_class_session(class, a, changed) {
-        ()
-    } else {
-        return Error("different seed replaced child")
+    // A session's profile is a one-time assignment: a conflicting one never rebinds it.
+    let Error(Conflict) = law_ensure(sessions, a, law_seed("scripted", "b"), 4u8) else {
+        return Error("a different profile replaced the session")
     }
-    // A child's profile is a one-time assignment: a conflicting one never rebinds it.
-    let rebound = lash.ClassSessionSeed(
-        plan: None,
-        model: "scripted",
-        narrow: All,
-        reader: alice(),
-        profile: "b",
-    )
-    if let Error(Conflict) = lash.ensure_class_session(class, a, rebound) {
-        ()
-    } else {
-        return Error("different profile replaced child")
-    }
-    let listed = lash.list_class_sessions(class, a.tenant, None, 4u32) ?=> |_| "tenant listing"
+    let listed = lash.list_sessions(sessions, generation, a.tenant, None, 4u32)
+        ?=> |_| "tenant listing"
     if list.len(listed) != 1u64 || listed[0u64].reach.place != first.place {
         return Error("tenant boundary")
     }
     let key = view listed[0u64].key
-    let decoded = lash.class_session_identity(class, a.tenant, key) ?=> |_| "listed key"
+    let decoded = lash.session_identity(a.tenant, key) ?=> |_| "listed key"
     if key != b"\x01a\x04same"
         || decoded.tenant != a.tenant
         || decoded.session != a.session
-        || result.is_ok(lash.class_session_identity(class, b.tenant, key)) {
+        || result.is_ok(lash.session_identity(b.tenant, key)) {
         return Error("listed key crossed the authenticated tenant")
     }
-    lash.remove_class_session(class, a, first.place) ?=> |_| "remove first child"
-    if let Error(Gone) = lash.inspect_class_session(class, a) {
-        ()
-    } else {
+    let removal = law_intent(sessions, 5u8)
+    lash.remove_session(sessions, a, first.place, removal) ?=> |_| "remove first session"
+    let Error(Gone) = lash.inspect_session(sessions, generation, a, None) else {
         return Error("retired key was still inspectable")
     }
-    lash.remove_class_session(class, a, first.place) ?=> |_| "retry removal while vacant"
-    let Ok(Created(reborn)) = lash.ensure_class_session(class, a, seed) else {
+    lash.remove_session(sessions, a, first.place, removal) ?=> |_| "retry removal while vacant"
+    // A delayed first request must not bring the removed session back.
+    let Error(Gone) = law_ensure(sessions, a, seed, 1u8) else {
+        return Error("a delayed creation retry revived a removed session")
+    }
+    let Ok(Created(reborn)) = law_ensure(sessions, a, seed, 6u8) else {
         return Error("session was not recreated")
     }
     if reborn.place == first.place {
         return Error("reused birth identity")
     }
-    if let Error(Denied) = lash.remove_class_session(class, a, first.place) {
-        ()
-    } else {
-        return Error("stale removal after rebirth was not denied")
+    let _ = lash.remove_session(sessions, a, first.place, removal)
+    let replacement = lash.inspect_session(sessions, generation, a, None)
+        ?=> |_| "replacement inspection"
+    if replacement.place != reborn.place {
+        return Error("a delayed removal retired the replacement")
     }
-    let Ok(Exists(still_live)) = lash.ensure_class_session(class, a, seed) else {
-        return Error("stale removal retired the replacement")
-    }
-    let replacement = lash.inspect_class_session(class, a) ?=> |_| "replacement inspection"
-    if still_live.place != reborn.place || replacement.place != reborn.place {
-        return Error("replacement identity changed")
-    }
-    let remaining = lash.list_class_sessions(class, b.tenant, None, 4u32) ?=> |_| "other listing"
+    let remaining = lash.list_sessions(sessions, generation, b.tenant, None, 4u32)
+        ?=> |_| "other listing"
     if list.len(remaining) != 1u64 || remaining[0u64].reach.place != other.place {
         return Error("removal crossed tenant boundary")
     }
@@ -127,7 +129,7 @@ fn read_local_meter(
 }
 
 @test
-fn test_class_session_meter(
+fn test_place_session_meter(
     parent: Dir,
     clock: Clock,
     random: Random,
@@ -136,7 +138,7 @@ fn test_class_session_meter(
     telemetry: Telemetry,
     seed: places.Seed,
 ) -> Result[(), String] waits {
-    let child = lash.class_session(seed) ?=> |_| "class seed did not decode"
+    let child = lash.place_session(seed) ?=> |_| "class seed did not decode"
     let owner = store.Caller(issuer: 1u8, subject: list.new())
     let mut name = string.with_capacity(32u64)
     let dir = host.mkdtemp(parent, mut name) ?=> |_| "session directory"
@@ -149,8 +151,8 @@ fn test_class_session_meter(
         None,
         (take child, store.copy_env(h), take wiring, store.copy_env(owner)),
         fn(mut tx, args) -> Result[(), lash.Refused] {
-            lash.start_class_session(mut tx, args.1, args.0)?
-            lash.start_class_session(mut tx, args.1, args.0)?
+            lash.start_session(mut tx, args.1, args.0)?
+            lash.start_session(mut tx, args.1, args.0)?
             let msg = lash.Submit(client_key: "meter", text: "bump it")
             let _ = lash.submit(
                 mut tx,
@@ -167,7 +169,7 @@ fn test_class_session_meter(
     )
         ?=> |_| "submit failed"
     let Committed(saved) = take seeded else {
-        return Error("class session submit was refused")
+        return Error("session submit was refused")
     }
     store.durable(mut db, saved.ticket) ?=> |_| "durable submit"
     store.close(take db) ?=> |_| "close before Runner open"
@@ -241,48 +243,53 @@ fn test_class_session_meter(
 }
 
 @test
-fn test_class_session_pages(class: places.Places) -> Result[(), String] waits {
-    let seed = lash.ClassSessionSeed(
-        plan: None,
-        model: "scripted",
-        narrow: All,
-        reader: alice(),
-        profile: "a",
-    )
+fn test_place_session_pages(sessions: places.Places) -> Result[(), String] waits {
+    let seed = law_seed("scripted", "a")
+    let generation = places.generation(sessions)
     let foreign = lash.SessionIdentity(tenant: b"ab", session: b"foreign")
-    let _ = lash.ensure_class_session(class, foreign, seed) ?=> |_| "foreign tenant"
-    let narrowed = places.within(class, b"\x01a")
-    if let Error(Denied) = lash.ensure_class_session(narrowed, foreign, seed) {
-        ()
-    } else {
+    let _ = law_ensure(sessions, foreign, seed, 1u8) ?=> |_| "foreign tenant"
+    let narrowed = places.within(sessions, b"\x01a")
+    let Error(Denied) = law_ensure(narrowed, foreign, seed, 2u8) else {
         return Error("escaped tenant scope")
     }
     for i in 0u64 .. 257u64 {
         let mut session: Bytes = list.new()
         list.put_word_le(mut session, i)
         let id = lash.SessionIdentity(tenant: b"a", session: take session)
-        let _ = lash.ensure_class_session(narrowed, id, seed) ?=> |_| "create page entry"
+        let mut intent = law_intent(sessions, 3u8)
+        intent.operation[0u64] = int.truncate(i)
+        intent.operation[1u64] = int.truncate(i >> 8u64)
+        let _ = lash.ensure_session(
+            narrowed,
+            id,
+            seed,
+            lash.SessionContext(system: "", parent: None),
+            Process,
+            None,
+            intent,
+        )
+            ?=> |_| "create page entry"
     }
-    let mut after: Option[places.PlaceKey] = None
+    let mut after: Option[Bytes] = None
     let mut count = 0u64
     let mut seen: List[bool] = list.new()
     for _ in 0u64 .. 257u64 {
         list.push(mut seen, false)
     }
     loop {
-        let page = lash.list_class_sessions(class, b"a", after, 256u32) ?=> |_| "list page"
+        let page = lash.list_sessions(sessions, generation, b"a", after, 256u32) ?=> |_| "list page"
         if list.len(page) == 0u64 {
             break
         }
         assert(list.len(page) <= 256u64)
-        for child in page {
-            let id = lash.class_session_identity(class, b"a", child.key) ?=> |_| "tenant"
+        for row in page {
+            let id = lash.session_identity(b"a", row.key) ?=> |_| "tenant"
             assert(list.len(id.session) == 8u64)
             let n: u64 = list.word_le(id.session, 0u64)
             assert(n < 257u64 && !seen[n])
             seen[n] = true
             count += 1u64
-            after = Some(clone(child.reach.place))
+            after = Some(clone(row.key))
         }
     }
     assert(count == 257u64)

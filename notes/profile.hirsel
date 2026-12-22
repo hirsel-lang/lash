@@ -206,7 +206,7 @@ fn local_profile(mut tx: store.Tx, b: ProfileBinding) -> Result[Profile, lash.Re
     verified(b)
 }
 
-fn class_binding(mut tx: store.Tx, h: Handles) -> Result[ProfileBinding, lash.Refused] {
+fn session_binding(mut tx: store.Tx, h: Handles) -> Result[ProfileBinding, lash.Refused] {
     let Some(take b) = profile_binding(tx, h)? else {
         return Error(Conflict)
     }
@@ -235,11 +235,11 @@ fn bound_agent(mut tx: store.Tx, h: Handles) -> Result[lash.Agent[Grants, Tables
 fn admitted_agent(
     mut tx: store.Tx,
     h: Handles,
-    class_child: bool,
+    hosted: bool,
 ) -> Result[lash.Agent[Grants, Tables], lash.Refused] {
     let p = match store.fetch(tx, h.profile, 0u64) ?=> |_| Storage {
         Some(take b) => {
-            if class_child && b.owner == None {
+            if hosted && b.owner == None {
                 return Error(Conflict)
             }
             let p = local_profile(mut tx, b)?
@@ -250,7 +250,7 @@ fn admitted_agent(
             }
             p
         },
-        None if class_child => return Error(Conflict),
+        None if hosted => return Error(Conflict),
         None => {
             store.put(mut tx, h.profile, 0u64, binding_for(Direct, None, true, None))
                 ?=> |_| Storage
@@ -260,7 +260,7 @@ fn admitted_agent(
     session_agent(tx, h, notes_agent(h.tables, p))
 }
 
-// Binds a class child to its seed's profile in its initialization transaction. A retry of
+// Binds a session Place to its seed's profile in its initialization transaction. A retry of
 // the same binding is accepted. A fork child inherits its parent's binding; it may replace
 // it only while that binding has admitted nothing, so recorded turns are never read under
 // another profile.
@@ -311,10 +311,10 @@ pub fn profile_binding(tx: store.Tx, h: Handles) -> Result[Option[ProfileBinding
 // The child's initialization bound the same seed, and the process refuses to serve a seed
 // whose profile this release does not compile.
 fn effect_profile(g: Grants) -> Profile {
-    let Some(child) = view g.class_session else {
+    let Some(child) = view g.place_session else {
         return Direct
     }
-    match profile_named(lash.class_profile(child)) {
+    match profile_named(lash.session_profile(child)) {
         Some(p) => p,
         None => fail("the session process refused an unknown profile before serving"),
     }
@@ -731,7 +731,7 @@ pub fn fixture_entry(
     if !(lash.reader_allowed(tx, h.harness, caller) ?=> |_| Storage) {
         return Error(NotAllowed)
     }
-    let binding = class_binding(mut tx, h)?
+    let binding = session_binding(mut tx, h)?
     let n = list.len(f.notes)
     if n > FIXTURE_NOTES {
         return Error(TooLarge)
@@ -767,7 +767,7 @@ pub fn fixture_entry(
 // `turn` is the run to read, as its submission answered; None reads the arm before it.
 pub type ReadoutAsk: codec + send {
     identity: lash.SessionIdentity,
-    turn: Option[ClassTurn]
+    turn: Option[SessionTurn]
 }
 
 pub type NoteRow: codec + send {
@@ -858,7 +858,7 @@ pub fn readout_entry(
         ?=> |_| TooLarge
     Ok(Readout(
         grants: lash.digest(raw),
-        binding: Some(class_binding(mut tx, h)?),
+        binding: Some(session_binding(mut tx, h)?),
         status: take status,
         answer: take answer,
         held: take held,

@@ -1,28 +1,16 @@
 pub fn compose() -> app.App {
     let hub = app.place("lash-hub", "lash_hub")
-    let session = app.template("lash-session", "lash_session")
+    let sessions = app.place("sessions", "lash_session")
 
     app.new(
         "lash",
         [
-            app.host(hub),
-            app.limits(hub, 2147483648u64),
-            app.class(
-                hub,
-                "sessions",
-                app.pinned(session),
-                app.ClassPolicy(
-                    children: 256u64,
-                    memory: 1073741824u64,
-                    retire: app.Keep,
-                    room: app.Process,
-                    fork: true,
-                    origin: None,
-                    asset_bytes: 0u64,
-                    net_allowances: None,
-                    delegation: None,
-                ),
-            ),
+            app.host(hub, app.Process),
+            app.memory(hub, 2147483648u64),
+            app.create(hub, sessions, 256u64),
+            app.manage(hub, sessions, [app.List, app.Fork, app.Remove]),
+            app.rooms(sessions, [app.Process]),
+            app.memory(sessions, 1073741824u64),
         ],
     )
 }

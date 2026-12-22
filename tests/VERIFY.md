@@ -7,7 +7,7 @@ each law established.
 
 ```sh
 out=$(mktemp -d)
-for check in protocol plan-protocol budget transport replay plan-transport plan-replay plan-reopen plan-failed plan-tools plan-interrupt reopen deadline capacity; do
+for check in protocol plan-protocol budget transport plan-transport plan-reopen plan-failed plan-tools plan-interrupt reopen deadline capacity; do
   python3 -B tests/evidence.py "$check" "$out" || exit 1
 done
 ```
@@ -55,8 +55,8 @@ done
   simulated TLS. It checks request bytes, one POST, protected headers,
   admission refusals and interrupted sends.
 - **replay** and **plan-replay** require sealed replay of the corresponding
-  unseeded simulated transport test. Use a kit with the matching recording
-  runtime for replay, coverage and law witnesses.
+  unseeded simulated transport test. They need a kit whose runtime records.
+  The pinned one does not, so CI runs them in a separate step that fails.
 - **plan-reopen** and **plan-failed** compare the POST count observed at
   the simulated origin and the first model effect read from the reopened
   Store with the plan model. They also check a mismatched account grant,
@@ -102,13 +102,13 @@ exercise the implementation at selected failure points.
 Run `python3 -B tests/fork_wire.py` from the workspace. It compiles a test
 entry in a temporary copy of the Hub and attaches a scripted Places peer over
 a socket pair. The peer checks the tenant prefix, both keys, source birth,
-version, 16-byte request ID and physical cut on the actual native calls.
+version, intent and physical cut on the actual native calls.
 It returns `InDoubt` during both resolution and creation, then `Busy` during
 creation. Every retry must send the original bytes. After the Hub decodes
-the checkpoint, it must accept the same child and reject a different cut.
+the checkpoint, it must accept the same session and reject a different cut.
 
-The harness law `hirsel.ai/lash@2/lash/test_class_fork_initialization`
-runs child initialization on a real Store branch. It checks reader access,
+The harness law `hirsel.ai/lash@2/lash/test_session_fork_initialization`
+runs session initialization on a real Store branch. It checks reader access,
 inherited tools, the history boundary, separate meters and initialization
 replay. Fleet placement and Catalog handoff require the Fleet suite. The
 standard Places test helper denies fork creation.
@@ -174,15 +174,5 @@ prints its code revision. Keep a bundle with its matching build. Use
 `hirsel coverage diff BASE NEW` to compare compatible profiles. CI retains
 the coverage profiles for seven days.
 
-The pure and simulated checks request `--debug`. A determined failure
-with a complete recording supplies `tape`, `replay` and `tape_release` in
-its JSON row. Check `hirsel tape verify "$tape" --json` offline, then use
-the row's replay command with the original build inputs. A sealed replay
-reproduces the recorded outcome, including a failure. Verify a fix with
-a fresh `--rerun`. Check `tape_unrecorded` if no recording was retained.
-The Place tests use host grants. They rely on the journal and reopened
-Store for diagnosis. Keep recording off for live provider sessions.
-
-Recordings may contain inputs and outputs. CI uploads only coverage.
-After diagnosis, the release command collects test reports in that cache,
-so check for other reports you still need first.
+No check records its run. The Place tests rely on the journal and the
+reopened Store for diagnosis. CI uploads only coverage.

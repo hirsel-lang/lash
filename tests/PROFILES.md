@@ -24,8 +24,8 @@ Authenticate like the chat endpoint. Send the JSON from `paired_request` to
 `POST /v1/trials`, then read `GET /v1/trials/{trial}` as the same tenant.
 The Hub loads the fixture in a new root, forks two sessions at its recorded
 version and verifies both cut IDs, profiles and session scopes before submitting.
-A child refuses submissions until its own Store has committed the binding,
-even if the parent uses the same profile. An empty fixture also fixes the
+A fork refuses submissions until its own Store has committed the binding,
+even if its source uses the same profile. An empty fixture also fixes the
 source version and cannot be replaced. The Hub records the original body hash in `input_sha256` for the external grader.
 The separate `request` digest covers the parsed request and identifies
 idempotent retries. A conflicting request with the same trial ID returns 409.
@@ -38,8 +38,8 @@ The observed scope fingerprint covers the caller, model and session tool
 narrowing. Independently record the actual deployment grants in the plan.
 Forks share external services and provider caches. Run trials on a dedicated
 deployment with scripted or isolated tools. The default `keep: false`
-requests child removal after recording the results. Class retention still
-applies to disk and the Hub retains trial records including prompts and notes.
+removes the trial's sessions after recording the results. Host retention
+still applies to disk and the Hub retains trial records including prompts and notes.
 
 ## Freeze the trial
 

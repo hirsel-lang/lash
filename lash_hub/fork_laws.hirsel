@@ -1,15 +1,14 @@
+// A step's retry is the same operation. Another step, tenant split or session is not.
 @test
-fn test_fork_request_identity() {
+fn test_step_identity() {
     let a = lash.SessionIdentity(tenant: b"a", session: b"bc")
     let b = lash.SessionIdentity(tenant: b"ab", session: b"c")
     let c = lash.SessionIdentity(tenant: b"a", session: b"bd")
-    let id = request_id(a)
-    assert(list.len(id) == 16u64)
-    assert(id != request_id(b) && id != request_id(c))
-    let codec: std.codec.Codec[lash.SessionIdentity] = std.codec.of()
-    let mut raw: Bytes = list.new()
-    result.unwrap(std.codec.encode(codec, mut raw, a))
-    assert(id == request_id(result.unwrap(std.codec.decode(codec, raw))))
+    let first = step_intent(7u64, "fork", a)
+    assert(first.operation == step_intent(7u64, "fork", clone(a)).operation)
+    assert(first.operation != step_intent(7u64, "fork", b).operation)
+    assert(first.operation != step_intent(7u64, "fork", c).operation)
+    assert(first.operation != step_intent(7u64, "resolve", a).operation)
 }
 
 @test

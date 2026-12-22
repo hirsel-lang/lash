@@ -10,7 +10,7 @@ Apps that handle OpenAI sign-in can [use the user’s ChatGPT plan](harness/READ
 
 The OpenWebUI gateway runs as a Fleet Place. `lash_hub` authenticates HTTP requests,
 streams OpenAI completions, and stores each caller’s chat-to-Place bindings.
-Each `lash_session` child owns its notes, transcript, and pending approvals.
+Each `lash_session` Place owns its notes, transcript, and pending approvals.
 
 Run the commands below from the workspace root.
 
@@ -94,12 +94,11 @@ session=$(hirsel build lash_session --frozen --emit recipe --code-store OUT/code
 ```
 
 Each package declares its grants and build root limit in `hirsel.hdata`.
-The App’s class declaration gives the Hub its `sessions` handle. Declaring
-the same handle as a delegated `Places` grant makes deployment fail.
-Deploy checks the Hub’s grants against its recipe and uses the session
-grants as the class ceiling. The sealed secret names are
+`app.create` gives the Hub its `sessions` handle and `app.manage` the rights to
+list, fork and remove what it created. Deploy checks each package’s grants
+against its recipe. The sealed secret names are
 `lash_gateway_token` and `lash_jwt` for the Hub and `lash_api_key` for the
-session template.
+sessions.
 
 Initialize custody after creating the host seal and before starting the launcher.
 
@@ -117,7 +116,7 @@ address when planning the deployment.
 
 ```sh
 hirsel deploy app.hirsel --code-store OUT/code --plan \
-  --recipe "lash-hub=$hub" --recipe "lash-session=$session" \
+  --recipe "lash-hub=$hub" --recipe "sessions=$session" \
   --set deploy.trusted.lash-hub=true \
   --set deploy.listen.lash-hub=127.0.0.1:18083
 ```
@@ -137,18 +136,6 @@ it prints, which carries the same `--request-id`.
 ```sh
 hirsel fleet place --group lash-hub --place 1 --context local
 hirsel op get DEPLOY_OPERATION --context local --wait
-python3 -c 'import secrets; print(secrets.randbits(64))' > OUT/history-request
-hirsel fleet class-history --context local --group lash-hub@1 --class sessions@1 \
-  --days 1 --request-id "$(cat OUT/history-request)" --json
 ```
-
-Set session history retention after the Hub installs and before the first
-chat. The example uses the first Hub and sessions class on a fresh Fleet.
-On later deployments pin the actual incarnations of both. Hirsel checks them
-against one Catalog snapshot and verifies the signed policy prefix.
-Save a new request ID for each decision. If the reply is lost, retry the same
-command with the saved ID. A replay returns the original prefix. It cannot
-establish the current policy or installation. An equal-days decision can
-return an earlier `revision_request` alongside the submitted `request_id`.
 
 OpenWebUI connects to the Hub’s loopback listener at `/v1`.

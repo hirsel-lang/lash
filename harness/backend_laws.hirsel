@@ -22,7 +22,7 @@ fn offline_plan(take selection: provider.Choice) -> Backend[()] {
     result.unwrap(chatgpt(take selection, code.describe(no_grant), code.describe(no_tools_grant)))
 }
 
-fn bound_opening(child: bool) -> ClassOpening {
+fn bound_opening(child: bool) -> SessionOpening {
     let mut op = branch_opening(child)
     op.seed.plan = Some(bound_choice())
     take op

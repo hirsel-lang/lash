@@ -11,22 +11,22 @@ const WIRE_WATCH_BYTES: u64 = 4096u64
 
 type Seed: send {
     services: notes.main.Services,
-    child: lash.ClassSession,
+    child: lash.PlaceSession,
     preview: Option[Sender[notes.main.PreviewAsk]],
 }
 
-pub type Turn = notes.main.ClassTurn
+pub type Turn = notes.main.SessionTurn
 
 // The harness genesis and the profile binding commit together.
 fn initialize(
     mut tx: store.Tx,
     h: notes.main.Handles,
     caller: runner.Caller,
-    take opening: lash.ClassOpening,
+    take opening: lash.SessionOpening,
 ) -> Result[(), lash.Refused] {
     let profile = clone(opening.seed.profile)
     let fork = option.is_some(opening.context.parent)
-    lash.initialize_class_session(mut tx, h.harness, caller, take opening)?
+    lash.initialize_session(mut tx, h.harness, caller, take opening)?
     notes.main.bind_profile(mut tx, h, profile, fork)
 }
 
@@ -35,13 +35,13 @@ fn read_preview(
     caller: runner.Caller,
     take _arg: (),
 ) -> Result[Option[lash.preview.Draft], Capacity] waits {
-    let Some(child) = view g.class_session else {
+    let Some(child) = view g.place_session else {
         return Ok(None)
     }
     let Some(to) = view g.preview else {
         return Ok(None)
     }
-    if lash.class_reader(child) != caller {
+    if lash.session_reader(child) != caller {
         return Ok(None)
     }
     let (
@@ -77,17 +77,17 @@ fn serve_previews(
 pub fn place(
     mut reg: runner.Registry[notes.main.Grants, notes.main.Handles],
 ) -> Result[(), runner.RegisterError] {
-    notes.main.class_place(mut reg)?
+    notes.main.session_place(mut reg)?
     runner.transact_recovered(mut reg, code.describe(initialize), 2097152u64, runner.DEFAULT_STEPS)?
     runner.transact_recovered(
         mut reg,
-        code.describe(notes.main.class_submit_entry),
+        code.describe(notes.main.session_submit_entry),
         8388608u64,
         runner.DEFAULT_STEPS,
     )?
     runner.transact_unrecovered(
         mut reg,
-        code.describe(notes.main.class_user_slice_entry),
+        code.describe(notes.main.session_user_slice_entry),
         8388608u64,
         runner.DEFAULT_STEPS,
     )?
@@ -106,19 +106,22 @@ pub fn place(
     runner.granted(mut reg, code.describe(read_preview), PREVIEW_CALL_BYTES, runner.DEFAULT_STEPS)
 }
 
-pub fn open_entry() -> runner.client.Callee[lash.ClassOpening, Result[(), lash.Refused]] {
+pub fn open_entry() -> runner.client.Callee[lash.SessionOpening, Result[(), lash.Refused]] {
     runner.client.transact_entry(code.describe(initialize))
 }
 
-pub fn submit_entry() -> runner.client.Callee[notes.main.ClassSubmit, Result[Turn, lash.Refused]] {
-    runner.client.transact_entry(code.describe(notes.main.class_submit_entry))
+pub fn submit_entry() -> runner.client.Callee[
+    notes.main.SessionSubmit,
+    Result[Turn, lash.Refused],
+] {
+    runner.client.transact_entry(code.describe(notes.main.session_submit_entry))
 }
 
 pub fn user_slice_entry() -> runner.client.Callee[
     lash.EntryChunk,
     Result[Option[lash.EntrySlice], lash.Refused],
 ] {
-    runner.client.unrecovered_entry(code.describe(notes.main.class_user_slice_entry))
+    runner.client.unrecovered_entry(code.describe(notes.main.session_user_slice_entry))
 }
 
 pub fn fixture_entry() -> runner.client.Callee[
@@ -145,13 +148,13 @@ fn mint(
     ctx: runner.TriggerContext,
 ) -> Result[notes.main.Grants, Capacity] {
     let mut g = notes.main.make_grants(s.services, h, ctx)?
-    g.class_session = Some(clone(s.child))
+    g.place_session = Some(clone(s.child))
     Ok(take g)
 }
 
 fn mint_bind(s: Seed, h: notes.main.Handles, input: ()) -> Result[notes.main.Grants, Capacity] {
     let mut g = notes.main.bind_grants(s.services, h, input)?
-    g.class_session = Some(clone(s.child))
+    g.place_session = Some(clone(s.child))
     g.preview = match s.preview {
         Some(to) => Some(channel.sender(to)),
         None => None,
@@ -163,10 +166,10 @@ fn bind(
     g: notes.main.Grants,
     header: Bytes,
 ) -> Result[runner.BindAnswer[runner.BoundCaller], runner.BindRefusal] {
-    let Some(child) = view g.class_session else {
+    let Some(child) = view g.place_session else {
         return Error(Rejected)
     }
-    lash.bind_class_session(child, header)
+    lash.bind_session(child, header)
 }
 
 fn calls() -> runner.triggers.Entries {
@@ -328,17 +331,17 @@ fn serve(
     api_key: Secret[Bytes],
     entry: places.ServingEntry,
 ) -> Result[(), Exit] waits {
-    let child = lash.class_session(seed) ?=> |_| Exit(status: 1u8)
+    let child = lash.place_session(seed) ?=> |_| Exit(status: 1u8)
     // This example has no application account resolver. Refuse before DNS.
-    if option.is_some(lash.class_plan(child)) {
+    if option.is_some(lash.session_plan(child)) {
         return Error(Exit(status: 1u8))
     }
     // A seed naming a profile this release does not compile is never served.
-    if !option.is_some(notes.main.profile_named(lash.class_profile(child))) {
+    if !option.is_some(notes.main.profile_named(lash.session_profile(child))) {
         return Error(Exit(status: 1u8))
     }
     let group = string.from(places.key_text(places.seed_place(seed)))
-    let model = lash.class_model(child)
+    let model = lash.session_model(child)
     let address = if model == "scripted" {
         None
     } else {
@@ -377,7 +380,7 @@ fn serve(
         (
             lash.preview.copy_door(door),
             clone(group),
-            lash.class_reader(child),
+            lash.session_reader(child),
             take preview_requests,
         ),
         serve_previews,

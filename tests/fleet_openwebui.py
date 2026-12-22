@@ -195,7 +195,7 @@ class Fleet:
                 "streaming chat did not return text/event-stream",
             )
             place = response.headers.get("X-Lash-Session")
-            require(place, "completion has no child Place key in X-Lash-Session")
+            require(place, "completion has no session Place key in X-Lash-Session")
             seen = Completion(place)
             yield seen, sse_data(response)
 
@@ -223,7 +223,7 @@ class Fleet:
     def assignment(self, place):
         matches = self.current_assignments(place)
         require(len(matches) == 1, f"expected one current Fleet assignment for Place {place}")
-        require(place != self.args.hub, "completion named the Hub instead of a class child")
+        require(place != self.args.hub, "completion named the Hub instead of a session")
         return matches[0]
 
     def session_path(self, place, action):
@@ -340,16 +340,16 @@ def law_multiturn_durable_session_and_restart(fleet):
     jwt = fleet.principal("restart")
     first = tool_completion(fleet, jwt, "restart")
     assignment = fleet.assignment(first.place)
-    child = fleet.operator("status", "--group", first.place)
+    serving_session = fleet.operator("status", "--group", first.place)
     history = fleet.history(jwt, first.place)
     fleet.restart()
     second = fleet.complete(jwt, "restart", [user(REMEMBER), assistant(SAVED), user(RECALL)])
-    require(second.place == first.place, "restart or continuation changed the child Place")
+    require(second.place == first.place, "restart or continuation changed the session Place")
     require(second.content == "Thursday", "saved note disappeared on restart")
     require(fleet.assignment(second.place)["place"] == assignment["place"], "restart changed the assigned Fleet Place")
-    reopened_child = fleet.operator("status", "--group", second.place)
-    require(child["store_id"] and reopened_child["store_id"] == child["store_id"], "restart changed the child Store")
-    require(fleet.get("/sessions", jwt) == [first.place], "continuation registered another child Place")
+    reopened_session = fleet.operator("status", "--group", second.place)
+    require(serving_session["store_id"] and reopened_session["store_id"] == serving_session["store_id"], "restart changed the session Store")
+    require(fleet.get("/sessions", jwt) == [first.place], "continuation registered another session Place")
     reopened = fleet.history(jwt, second.place)
     require(reopened[:len(history)] == history, "restart changed the prior transcript")
     require(turns(reopened[len(history):]) == [("user", RECALL), ("assistant", "Thursday")],
@@ -448,17 +448,17 @@ def law_midstream_disconnect_cancels_lash_run(fleet):
         require(seen.deltas == ["partial"] and not seen.done, "stream did not expose the blocked model's early draft")
         serving = fleet.operator("status", "--group", seen.place)
         require(serving["health"] == "Serving" and serving["generation"] and serving["store_id"],
-                "missing the child's serving generation and Store before disconnect")
+                "missing the session's serving generation and Store before disconnect")
         disconnected_at = time.monotonic()
     deadline = disconnected_at + TIMEOUT
     while time.monotonic() < deadline:
         status = fleet.get(fleet.session_path(seen.place, "status"), jwt)
         if status["status"] == "cancelled":
             break
-        require(status["status"] != "answered", "the child's in-flight run answered after disconnect")
+        require(status["status"] != "answered", "the session's in-flight run answered after disconnect")
         time.sleep(0.1)
     else:
-        raise AssertionError("child did not commit a cancelled run after the socket closed")
+        raise AssertionError("session did not commit a cancelled run after the socket closed")
     fleet.assignment(seen.place)
     require(turns(fleet.history(jwt, seen.place)) == [("user", "Cancel this stream")],
             "cancelled upstream produced an assistant receipt")
@@ -467,20 +467,20 @@ def law_midstream_disconnect_cancels_lash_run(fleet):
     # after its first delta, so a clean unload within 20 seconds requires cancellation.
     generation = serving["generation"]
     while time.monotonic() < disconnected_at + 20:
-        child = fleet.operator("status", "--group", seen.place)
-        last_exit = child["last_exit"]
+        serving_session = fleet.operator("status", "--group", seen.place)
+        last_exit = serving_session["last_exit"]
         if last_exit is not None and last_exit["generation"] == generation:
-            require(last_exit["status"] == {"code": 0}, "cancelled child exited without a clean stop")
-        require(child["generation"] == generation and child["store_id"] == serving["store_id"],
-                "the cancelled child restarted or changed Stores before becoming Cold")
-        if child["health"] == "Cold":
+            require(last_exit["status"] == {"code": 0}, "cancelled session exited without a clean stop")
+        require(serving_session["generation"] == generation and serving_session["store_id"] == serving["store_id"],
+                "the cancelled session restarted or changed Stores before becoming Cold")
+        if serving_session["health"] == "Cold":
             # Fleet parks the same generation only after code 0 and Runner's
             # stop report. Cold status drops the volatile last_exit.
             require(any(e["kind"] == "Stopped" and e["generation"] == generation
                         for e in fleet.lifecycle(seen.place)), "missing the cancelled generation's Stopped event")
             return
         time.sleep(0.1)
-    raise AssertionError("child did not unload while the scripted model would still be waiting")
+    raise AssertionError("session did not unload while the scripted model would still be waiting")
 
 
 def law_large_request_and_hold_approval(fleet):
@@ -491,9 +491,9 @@ def law_large_request_and_hold_approval(fleet):
     require(held.place == first.place, "large edit did not route to the existing Place")
     require("/approve" in held.content and "note_delete" in "".join(held.reasoning), "missing actionable tool approval hold")
     require(fleet.get(fleet.session_path(first.place, "status"), jwt)["status"] == "waiting",
-            "the child did not record the approval hold")
+            "the session did not record the approval hold")
     approved = fleet.complete(jwt, "approve", [user("/approve")])
-    require(approved.place == first.place and approved.content == "Deleted Thursday", "approval did not settle the held child run")
+    require(approved.place == first.place and approved.content == "Deleted Thursday", "approval did not settle the held run")
     history = turns(fleet.history(jwt, first.place))
     require(("user", prompt) in history, "the session did not persist the complete 300 KiB prompt")
     fleet.assignment(first.place)

@@ -7,7 +7,10 @@ inputs:
 runs:
   using: composite
   steps:
-    - uses: hirsel-lang/.github/.github/actions/setup-hirsel-direct@7d85b066bb2c0748cc04f6eebf549bb0210d7cbd
+    - uses: hirsel-lang/.github/.github/actions/setup-hirsel-direct@dbb15e89a188782f4fec8436f1e80099bfcc4144
+      with:
+        seed: bootstrap-c5906299
+        sha256: 90a9c0e58c7fdd02b69d278b016f952d4bd13132409ec01824cd8aa0abb1d90d
     - if: inputs.proofs == 'true'
       shell: bash
       run: |

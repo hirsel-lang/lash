@@ -1,5 +1,5 @@
 @test
-fn test_class_key_components() {
+fn test_session_key_components() {
     let mut session: Bytes = list.new()
     for _ in 0u64 .. 128u64 {
         list.push(mut session, 255u8)
@@ -7,17 +7,10 @@ fn test_class_key_components() {
     let id = SessionIdentity(tenant: b"a\x00b", session: take session)
     let mut expected = b"\x03a\x00b\x80\x01"
     list.append(mut expected, id.session)
-    assert(class_key(None, id) == expected)
-    let partition = Some(b"\x03hub")
-    let mut delegated = b"\x03hub"
-    list.append(mut delegated, expected)
-    assert(class_key(partition, id) == delegated)
-    assert(tenant_prefix(partition, id.tenant) == b"\x03hub\x03a\x00b")
-    let found = result.unwrap(decode_session_key(partition, delegated))
+    assert(session_key(id) == expected)
+    assert(tenant_prefix(id.tenant) == b"\x03a\x00b")
+    let found = result.unwrap(decode_session_key(expected))
     assert(found.tenant == id.tenant && found.session == id.session)
-    assert(!result.is_ok(decode_session_key(Some(b"\x03sub"), delegated)))
-    assert(!result.is_ok(decode_session_key(None, delegated)))
-    assert(!result.is_ok(decode_session_key(partition, expected)))
     for key in [
         b"",
         b"a\x00\x00b",
@@ -27,21 +20,21 @@ fn test_class_key_components() {
         b"\x01a\x01b\x00",
         b"\xff\xff\xff\xff\xff\xff\xff\xff\xff\x01",
     ] {
-        assert(!result.is_ok(decode_session_key(None, key)))
+        assert(!result.is_ok(decode_session_key(key)))
     }
 }
 
 // A real Store branch gives the child the exact committed parent tables.
 // It does not simulate Fleet placement or the handoff to the Catalog.
-fn branch_opening(child: bool) -> ClassOpening {
+fn branch_opening(child: bool) -> SessionOpening {
     let source = SessionIdentity(tenant: b"a", session: b"root")
-    ClassOpening(
+    SessionOpening(
         identity: if child {
             SessionIdentity(tenant: b"a", session: b"arm")
         } else {
             clone(source)
         },
-        seed: ClassSessionSeed(
+        seed: SessionSeed(
             plan: None,
             model: "scripted",
             narrow: if child {
@@ -52,7 +45,7 @@ fn branch_opening(child: bool) -> ClassOpening {
             reader: store.Caller(issuer: 1u8, subject: b"reader"),
             profile: "law",
         ),
-        context: ClassContext(
+        context: SessionContext(
             system: if child {
                 ""
             } else {
@@ -70,14 +63,14 @@ fn branch_opening(child: bool) -> ClassOpening {
 fn initialize_branch(
     mut tx: store.Tx,
     h: Handles,
-    take opening: ClassOpening,
+    take opening: SessionOpening,
 ) -> Result[(), Refused] {
     let caller = opening_caller(opening.identity, enrollment(opening.seed, opening.context))?
-    initialize_class_session(mut tx, h, caller, take opening)
+    initialize_session(mut tx, h, caller, take opening)
 }
 
 @test
-fn test_class_fork_initialization(clock: Clock, random: Random) -> Result[(), String] waits {
+fn test_session_fork_initialization(clock: Clock, random: Random) -> Result[(), String] waits {
     let mut settings = runner.triggers.law_options().settings
     settings.pack_bytes = None
     let opening = store.writer_opening(Memory, 268435456u64, settings)

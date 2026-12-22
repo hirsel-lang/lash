@@ -366,22 +366,22 @@ newest bytes and moves its offset.
 Dropping the last observer clears the draft. Preview adds no journal writes,
 and the front and workers can be configured without it.
 
-## Publishing releases from a Hub
+## Publishing releases to another Place
 
-The Hub keeps its agent, source rows and proposals in its own store. After
+A Place that publishes to others keeps its agent, source rows and proposals in its own store. After
 selecting a filed proposal, it calls `lash.release.publish_step` with its open
-`Places` grant, the child's key, the birth and activation from `places.inspect`,
-a stable 16-byte request ID, the required Runner entries and the fates for
+`Places` grant, the target's key, the birth and activation from `places.inspect`,
+a saved `places.Intent`, the required Runner entries and the fates for
 held runs. Persist these inputs before the move. Replay an outstanding
-`Moving(InDoubt)` with the original inputs, even if the child has since moved. It must include the workspace lockfile in
-the proposed source. The class's approved grants and package roots govern
+`Moving(InDoubt)` with the original inputs, even if the target has since moved. It must include the workspace lockfile in
+the proposed source. The target's approved grants and package roots govern
 admission.
 
 The step checks the published template's entry kinds and keys, including both
-codec fingerprints, before it moves the child. It records a completed move or
-terminal refusal in the Hub's store and resumes the parked tool call. For an
-outstanding move with `Unsettled`, the Hub can choose fates under a fresh
-request ID or settle the proposal as rejected. Serialize attempts for each child and keep
+codec fingerprints, before it moves the target. It records a completed move or
+terminal refusal in the publisher's store and resumes the parked tool call. For an
+outstanding move with `Unsettled`, the publisher can choose fates under a fresh
+intent or settle the proposal as rejected. Serialize attempts for each target and keep
 the proposed source available until the step settles.
 
 ## Provider wire formats
@@ -464,8 +464,8 @@ A different registration needs a fresh session.
    `Grants` type for tools, with the account service removed by `tools_only`.
 3. Inside a trusted initialization transaction call
    `lash.open_plan_session(mut tx, h, identity, agent.backend, narrow)`.
-   Class sessions instead take `ClassSessionSeed.plan: Some(choice)` with
-   matching model and reader. Use `lash.class_plan(child)` to reconstruct
+   Sessions in their own Places instead take `SessionSeed.plan: Some(choice)` with
+   matching model and reader. Use `lash.session_plan(child)` to reconstruct
    the backend. Omit the display label from enrollment. The session binds
    the account to its owner, Store and branch. Use ordinary submit, preview,
    approval and cancellation after opening.
@@ -506,7 +506,7 @@ with all items finalized can publish an answer or start tools. The private
 history stores bounded replay fields, including encrypted reasoning when
 returned. Exports, reactions and public views exclude encrypted replay.
 A changed prompt prefix or a new branch excludes earlier private replay.
-A class fork requires fresh enrollment for the same owner, account and model.
+A fork into another Place requires fresh enrollment for the same owner, account and model.
 Summaries use that account too. There is no idle call, race, automatic resend
 or alternate payer.
 
@@ -736,44 +736,47 @@ history headers. Denied requests leave a cold place asleep.
 
 M1 runs over `std.sim.fs` with a 64 KiB port room. A first life that neither ends nor goes idle within a second of its fault is stopped, and the cut follows; 92 of the 217 cases need that stop (REPORT F10). M1 takes about 150 seconds.
 
-## Class sessions and local usage
+## Session Places and local usage
 
-A Hub uses `ensure_class_session` with its approved `Places` grant, an
-authenticated tenant key, a session key, and the initial model, tool narrowing,
-profile and reader. The key consists of the grant's delegated birth prefix, if
-present, followed by two TEN-1 components for the tenant and session. Each
-component starts with its shortest unsigned LEB128 byte count. The launcher
-seed records the prefix so the child can check its key without a manager grant.
-`list_class_sessions` narrows the grant to one tenant. Pass each page's last
-PlaceKey as `after` until the result is empty. Decode a listed key with
-`class_session_identity(class, tenant, child.key)` using the authenticated
-tenant. The decoder rejects a different partition, tenant or extra components.
-`remove_class_session` takes the PlaceKey returned by ensure or list. A retry
-succeeds while the key is vacant. If a replacement has taken that key, the
-old request returns `Denied` and leaves the replacement intact. The child reads
-its own launcher-issued grant with `class_session` and passes the result to
-`start_class_session` in its initialization transaction. Repeating startup
-keeps the existing session and reader policy.
+A Place that holds a `Places` grant can give every session its own Place.
+`ensure_session` takes that grant, a session identity (an authenticated tenant
+and a session name), the initial model, tool narrowing, profile and reader,
+the room, an optional template and a `places.Intent`. The key is two TEN-1
+components for the tenant and session. Each component starts with its shortest
+unsigned LEB128 byte count. `list_sessions` narrows the grant to one tenant.
+Pass each page's last key as `after` until the result is empty. Decode a
+listed key with `session_identity(tenant, key)` using the authenticated tenant.
+The decoder rejects another tenant or extra components.
 
-To fork, first call `inspect_class_session(class, parent)`. Save its PlaceKey,
-the version, destination and a 16-byte request ID before resolving the cut.
-Call `resolve_class_cut(class, parent, expected_source, version, request_id)`
-and persist the returned CutId. Then call
-`fork_class_session(class, id, seed, parent, expected_source, cut, request_id)`.
-The two operations have separate ID namespaces. Lash checks the returned
-cut before exposing the child's reach. On `InDoubt`, repeat only the uncertain
-operation with the same arguments. Looking up the parent again may select
-a later birth or fail after retirement. The Hub reports unresolved forks as
-HTTP 504 with code `fork_in_doubt`. Retry the same chat request.
+`remove_session` takes the PlaceKey returned by ensure or list. If a
+replacement has taken that key, the old request leaves the replacement intact.
+Save each intent before its first call and send the same one on every retry.
+A late retry of a finished creation returns the Place it made, or `Gone` once
+that Place is removed. A new intent may use the name again.
 
-Register `local_usage_query` with the child's Runner to expose a snapshot of
+The session's Place reads its launcher-issued seed with `place_session` and
+passes the result to `start_session` in its initialization transaction.
+Repeating startup keeps the existing session and reader policy.
+
+To fork, first call `inspect_session(sessions, generation, parent, None)`.
+Save its PlaceKey, the version, the destination and one intent per step. Call
+`resolve_session_cut(sessions, parent, expected_source, version, intent)` and
+persist the returned CutId. Then call
+`fork_session(sessions, id, seed, parent, expected_source, cut, intent)`.
+Lash checks the returned cut before exposing the new session's reach. On
+`InDoubt`, repeat only the uncertain operation with the same arguments.
+Looking up the source again may select a later birth or fail after it is
+removed. `lash_hub` reports unresolved forks as HTTP 504 with code
+`fork_in_doubt`. Retry the same chat request.
+
+Register `local_usage_query` with the session's Runner to expose a snapshot of
 the session's counters. It checks the bound caller's reader grant and both
 identity fields. The counters include provider-reported tokens, tool calls
 within the round allowance, started turns and the elapsed milliseconds of
 finished turns. A metered tool can commit its own deterministic step count
 with `record_tool_steps` in the same transaction that finishes the effect.
 The session stores one step receipt per effect. A tenant can total its
-authorized sessions by querying those children.
+authorized sessions by querying their Places.
 
 ## Composing tools
 

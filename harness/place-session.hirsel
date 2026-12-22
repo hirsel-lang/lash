@@ -4,9 +4,9 @@ pub type SessionIdentity: codec + key + send {
 }
 
 // `profile` names the application's compiled behavior profile. It is fixed at the
-// child's birth: Places answers a retry with the same seed `Exists` and a different one
-// `Conflict`, and the application binds it once in the child's Store.
-pub type ClassSessionSeed: codec + send {
+// Place's birth: Places answers a retry with the same seed `Exists` and a different one
+// `Conflict`, and the application binds it once in its Store.
+pub type SessionSeed: codec + send {
     model: String,
     narrow: Narrow,
     reader: store.Caller,
@@ -14,24 +14,24 @@ pub type ClassSessionSeed: codec + send {
     plan: Option[provider.Choice]
 }
 
-pub type ClassContext: codec + send {
+pub type SessionContext: codec + send {
     system: String,
     parent: Option[SessionIdentity]
 }
 
-type ClassEnrollment: codec + send {
-    seed: ClassSessionSeed,
+type Enrollment: codec + send {
+    seed: SessionSeed,
     system_hash: Bytes,
     parent: Option[SessionIdentity]
 }
 
-pub opaque type ClassSession: send {
+pub opaque type PlaceSession: send {
     identity: SessionIdentity,
-    enrollment: ClassEnrollment
+    enrollment: Enrollment
 }
 
-// TEN-1. The delegated prefix is already a complete birth component.
-// Bound the decoder to two components and refuse overlong length spellings.
+// A key is the tenant and the session, each a TEN-1 component. The decoder takes exactly
+// two and refuses overlong length spellings.
 fn put_session_component(mut key: Bytes, value: Bytes) {
     let mut n = list.len(value)
     while n >= 128u64 {
@@ -70,142 +70,117 @@ fn session_component(key: Bytes, mut at: u64) -> Option[Bytes] {
     Some(clone(list.slice(key, start, at)))
 }
 
-fn tenant_prefix(partition: Option[Bytes], tenant: Bytes) -> Bytes {
-    let mut key: Bytes = match partition {
-        None => list.new(),
-        Some(prefix) => clone(prefix),
-    }
+fn tenant_prefix(tenant: Bytes) -> Bytes {
+    let mut key: Bytes = list.new()
     put_session_component(mut key, tenant)
     take key
 }
 
-fn class_key(partition: Option[Bytes], id: SessionIdentity) -> Bytes {
-    let mut key = tenant_prefix(partition, id.tenant)
+fn session_key(id: SessionIdentity) -> Bytes {
+    let mut key = tenant_prefix(id.tenant)
     put_session_component(mut key, id.session)
     take key
 }
 
-fn decode_session_key(partition: Option[Bytes], key: Bytes) -> Result[SessionIdentity, Refused] {
+fn decode_session_key(key: Bytes) -> Result[SessionIdentity, Refused] {
     let mut at = 0u64
-    if let Some(prefix) = view partition {
-        if list.len(prefix) > list.len(key) || list.slice(key, 0u64, list.len(prefix)) != prefix {
-            return Error(NotAllowed)
-        }
-        let Some(birth) = session_component(prefix, mut at) else {
-            return Error(Malformed("class session partition"))
-        }
-        if at != list.len(prefix) || list.len(birth) == 0u64 {
-            return Error(Malformed("class session partition"))
-        }
-    }
-    let tenant = session_component(key, mut at) ?=> |_| Malformed("class session tenant")
-    let session = session_component(key, mut at) ?=> |_| Malformed("class session key")
+    let tenant = session_component(key, mut at) ?=> |_| Malformed("session tenant")
+    let session = session_component(key, mut at) ?=> |_| Malformed("session key")
     if at != list.len(key) {
-        return Error(Malformed("class session suffix"))
+        return Error(Malformed("session key suffix"))
     }
     Ok(SessionIdentity(tenant: take tenant, session: take session))
 }
 
-// Only a key in the supplied grant's partition and authenticated tenant is usable.
-pub fn class_session_identity(
-    class: places.Places,
-    tenant: Bytes,
-    key: Bytes,
-) -> Result[SessionIdentity, Refused] {
-    let id = decode_session_key(places.delegated_prefix(class), key)?
+// Only a key of the authenticated tenant is usable.
+pub fn session_identity(tenant: Bytes, key: Bytes) -> Result[SessionIdentity, Refused] {
+    let id = decode_session_key(key)?
     if id.tenant != tenant {
         return Error(NotAllowed)
     }
     Ok(take id)
 }
 
-// The Hub supplies its authenticated tenant and the session's initial reader.
-pub fn ensure_class_session(
-    class: places.Places,
-    id: SessionIdentity,
-    seed: ClassSessionSeed,
-) -> Result[places.Ensured, places.Refused] waits {
-    ensure_class_session_with_context(class, id, seed, ClassContext(system: "", parent: None))
-}
-
-fn enrollment(seed: ClassSessionSeed, context: ClassContext) -> ClassEnrollment {
-    ClassEnrollment(
+fn enrollment(seed: SessionSeed, context: SessionContext) -> Enrollment {
+    Enrollment(
         seed: clone(seed),
         system_hash: digest(string.as_bytes(context.system)),
         parent: clone(context.parent),
     )
 }
 
-pub fn ensure_class_session_with_context(
-    class: places.Places,
+// The caller supplies its authenticated tenant and the session's initial reader. A fork
+// goes through `fork_session`, so a context naming a source is refused here.
+pub fn ensure_session(
+    sessions: places.Places,
     id: SessionIdentity,
-    seed: ClassSessionSeed,
-    context: ClassContext,
+    seed: SessionSeed,
+    context: SessionContext,
+    room: places.Room,
+    template: Option[places.Template],
+    intent: places.Intent,
 ) -> Result[places.Ensured, places.Refused] waits {
     if let Some(_) = context.parent {
         return Error(Denied)
     }
-    let partition = places.delegated_prefix(class)
-    let Some(raw) = encoded((enrollment(seed, context), clone(partition))) else {
+    let Some(raw) = encoded(enrollment(seed, context)) else {
         return Error(Denied)
     }
-    places.ensure(class, class_key(partition, id), raw)
+    places.ensure(sessions, session_key(id), raw, room, template, intent)
 }
 
 // Inspect only when preparing an intent. Reconciliation must keep the original birth.
-pub fn inspect_class_session(
-    class: places.Places,
+pub fn inspect_session(
+    sessions: places.Places,
+    generation: u64,
     id: SessionIdentity,
+    expected: Option[places.PlaceKey],
 ) -> Result[places.Inspection, places.Refused] waits {
-    places.inspect(class, class_key(places.delegated_prefix(class), id))
+    places.inspect(sessions, generation, session_key(id), expected)
 }
 
-pub fn resolve_class_cut(
-    class: places.Places,
+pub fn resolve_session_cut(
+    sessions: places.Places,
     parent: SessionIdentity,
     expected_source: places.PlaceKey,
     version: u64,
-    request_id: Bytes,
+    intent: places.Intent,
 ) -> Result[places.CutId, places.ForkRefused] waits {
-    if list.len(request_id) != 16u64 {
-        return Error(Denied)
-    }
     places.resolve_cut(
-        class,
-        class_key(places.delegated_prefix(class), parent),
+        sessions,
+        session_key(parent),
         expected_source,
         Version(version),
         EvaluateOnly,
-        request_id,
+        intent,
     )
 }
 
 // A retry replays the original operation even if the source has since retired.
-pub fn fork_class_session(
-    class: places.Places,
+pub fn fork_session(
+    sessions: places.Places,
     id: SessionIdentity,
-    seed: ClassSessionSeed,
+    seed: SessionSeed,
     parent: SessionIdentity,
     expected_source: places.PlaceKey,
     cut: places.CutId,
-    request_id: Bytes,
+    intent: places.Intent,
 ) -> Result[places.Forked, places.ForkRefused] waits {
-    if list.len(request_id) != 16u64 || parent.tenant != id.tenant || parent.session == id.session {
+    if parent.tenant != id.tenant || parent.session == id.session {
         return Error(Denied)
     }
-    let context = ClassContext(system: "", parent: Some(clone(parent)))
-    let partition = places.delegated_prefix(class)
-    let Some(raw) = encoded((enrollment(seed, context), clone(partition))) else {
+    let context = SessionContext(system: "", parent: Some(clone(parent)))
+    let Some(raw) = encoded(enrollment(seed, context)) else {
         return Error(Denied)
     }
     let forked = places.ensure_from(
-        class,
-        class_key(partition, id),
+        sessions,
+        session_key(id),
         raw,
-        class_key(partition, parent),
+        session_key(parent),
         expected_source,
         Cut(clone(cut)),
-        request_id,
+        intent,
     )?
     if places.cut_id_bytes(forked.cut) != places.cut_id_bytes(cut) {
         return Error(CutMismatch)
@@ -213,60 +188,53 @@ pub fn fork_class_session(
     Ok(take forked)
 }
 
-pub fn remove_class_session(
-    class: places.Places,
+pub fn remove_session(
+    sessions: places.Places,
     id: SessionIdentity,
     expected: places.PlaceKey,
+    intent: places.Intent,
 ) -> Result[(), places.Refused] waits {
-    places.remove(class, class_key(places.delegated_prefix(class), id), expected)
+    places.remove(sessions, session_key(id), expected, intent)
 }
 
-pub fn list_class_sessions(
-    class: places.Places,
+// One tenant's sessions in key order, after the listed key `after`.
+pub fn list_sessions(
+    sessions: places.Places,
+    generation: u64,
     tenant: Bytes,
-    after: Option[places.PlaceKey],
+    after: Option[Bytes],
     limit: u32,
 ) -> Result[List[places.Child], places.Refused] waits {
-    let scope = places.within(class, tenant_prefix(places.delegated_prefix(class), tenant))
-    let children = places.list(scope, after, limit)?
-    for child in children {
-        let _ = class_session_identity(class, tenant, child.key) ?=> |_| Denied
+    let scope = places.within(sessions, tenant_prefix(tenant))
+    let page = places.list(scope, generation, after, limit)?
+    for row in page {
+        let _ = session_identity(tenant, row.key) ?=> |_| Denied
     }
-    Ok(take children)
+    Ok(take page)
 }
 
-// The child reads its own immutable application key and seed from the launch grant.
-pub fn class_session(seed: places.Seed) -> Result[ClassSession, Refused] {
-    let raw = places.seed_bytes(seed)
-    // A Seed has no manager grant. Bind the issued partition to the seed and
-    // require it to match the launcher-supplied key before opening the session.
-    let c: std.codec.Codec[(ClassEnrollment, Option[Bytes])] = std.codec.of()
-    let (
-        take config,
-        take partition,
-    ) = std.codec.decode(c, raw) ?=> |_| Malformed("class session seed")
-    let id = decode_session_key(partition, places.seed_key(seed))?
+// A session's Place reads its own key and enrollment from its launch grant.
+pub fn place_session(seed: places.Seed) -> Result[PlaceSession, Refused] {
+    let c: std.codec.Codec[Enrollment] = std.codec.of()
+    let config = std.codec.decode(c, places.seed_bytes(seed)) ?=> |_| Malformed("session seed")
+    let id = decode_session_key(places.seed_key(seed))?
     if let Some(source) = view config.parent {
         if source.tenant != id.tenant || source.session == id.session {
-            return Error(Malformed("class session parent"))
+            return Error(Malformed("session source"))
         }
     }
-    Ok(ClassSession(identity: take id, enrollment: take config))
+    Ok(PlaceSession(identity: take id, enrollment: take config))
 }
 
-// Call from the child's initialization transaction. Only genesis grants the initial reader.
-pub fn start_class_session(
-    mut tx: store.Tx,
-    h: Handles,
-    child: ClassSession,
-) -> Result[(), Refused] {
-    start_class_session_with_context(mut tx, h, child, "")
+// Call from the session Place's initialization transaction. Only genesis grants the initial reader.
+pub fn start_session(mut tx: store.Tx, h: Handles, child: PlaceSession) -> Result[(), Refused] {
+    start_session_with_context(mut tx, h, child, "")
 }
 
-fn start_class_session_with_context(
+fn start_session_with_context(
     mut tx: store.Tx,
     h: Handles,
-    child: ClassSession,
+    child: PlaceSession,
     system: String,
 ) -> Result[(), Refused] {
     let seed = view child.enrollment.seed
@@ -343,22 +311,22 @@ fn start_class_session_with_context(
     kept(store.put(mut tx, h.meters.session, 0u64, fresh_meter(child.identity)))
 }
 
-pub type ClassOpening: codec + send {
+pub type SessionOpening: codec + send {
     identity: SessionIdentity,
-    seed: ClassSessionSeed,
-    context: ClassContext
+    seed: SessionSeed,
+    context: SessionContext
 }
 
 // This principal can initialize only the exact enrollment attested by the launcher.
-fn opening_caller(id: SessionIdentity, config: ClassEnrollment) -> Result[store.Caller, Refused] {
+fn opening_caller(id: SessionIdentity, config: Enrollment) -> Result[store.Caller, Refused] {
     let Some(raw) = encoded((clone(id), clone(config))) else {
         return Error(TooLarge)
     }
     Ok(store.Caller(issuer: 4u8, subject: digest(raw)))
 }
 
-pub fn bind_class_session(
-    child: ClassSession,
+pub fn bind_session(
+    child: PlaceSession,
     credential: Bytes,
 ) -> Result[runner.BindAnswer[runner.BoundCaller], runner.BindRefusal] {
     let initialize = list.len(credential) > 12u64
@@ -383,38 +351,38 @@ pub fn bind_class_session(
     Ok(Named(runner.BoundCaller(origin: None, caller: take caller, expires_at_ms: None)))
 }
 
-pub fn initialize_class_session(
+pub fn initialize_session(
     mut tx: store.Tx,
     h: Handles,
     caller: store.Caller,
-    take opening: ClassOpening,
+    take opening: SessionOpening,
 ) -> Result[(), Refused] {
     let config = enrollment(opening.seed, opening.context)
     if opening_caller(opening.identity, config)? != caller {
         return Error(NotAllowed)
     }
-    let child = ClassSession(identity: clone(opening.identity), enrollment: take config)
-    start_class_session_with_context(mut tx, h, child, opening.context.system)
+    let child = PlaceSession(identity: clone(opening.identity), enrollment: take config)
+    start_session_with_context(mut tx, h, child, opening.context.system)
 }
 
-pub fn class_model(child: ClassSession) -> String {
+pub fn session_model(child: PlaceSession) -> String {
     clone(child.enrollment.seed.model)
 }
 
-pub fn class_reader(child: ClassSession) -> store.Caller {
+pub fn session_reader(child: PlaceSession) -> store.Caller {
     clone(child.enrollment.seed.reader)
 }
 
-pub fn class_profile(child: ClassSession) -> String {
+pub fn session_profile(child: PlaceSession) -> String {
     clone(child.enrollment.seed.profile)
 }
 
-pub fn class_identity(child: ClassSession) -> SessionIdentity {
+pub fn launched_identity(child: PlaceSession) -> SessionIdentity {
     clone(child.identity)
 }
 
 // The selected account is a name only. The application still has to resolve
 // its own authority on every granted attempt.
-pub fn class_plan(child: ClassSession) -> Option[provider.Choice] {
+pub fn session_plan(child: PlaceSession) -> Option[provider.Choice] {
     clone(child.enrollment.seed.plan)
 }

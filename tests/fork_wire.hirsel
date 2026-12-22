@@ -1,7 +1,7 @@
-pub fn fork_wire(sessions: places.Places, clock: Clock) -> Result[(), Exit] waits {
+pub fn main(sessions: places.Places, clock: Clock) -> Result[(), Exit] waits {
     let source = lash.SessionIdentity(tenant: b"a", session: b"root")
     let target = lash.SessionIdentity(tenant: b"a", session: b"arm")
-    let seed = lash.ClassSessionSeed(
+    let seed = lash.SessionSeed(
         plan: None,
         model: "scripted",
         narrow: All,
@@ -9,7 +9,10 @@ pub fn fork_wire(sessions: places.Places, clock: Clock) -> Result[(), Exit] wait
         profile: "law",
     )
     let managed = places.within(sessions, b"\x01a")
-    let before = lash.inspect_class_session(managed, source) ?=> |_| Exit(status: 11)
+    let before = lash.inspect_session(managed, places.generation(managed), source, None)
+        ?=> |_| Exit(status: 11)
+    let generation = places.generation(managed)
+    let forking = step_intent(generation, "fork", target)
     let end = deadline(clock, 5000u64)
     let cut = resolve_retrying(
         managed,
@@ -19,24 +22,35 @@ pub fn fork_wire(sessions: places.Places, clock: Clock) -> Result[(), Exit] wait
         source,
         before.place,
         17u64,
-        request_id(target),
+        step_intent(generation, "resolve", target),
     )
         ?=> |_| Exit(status: 12)
     let other = lash.SessionIdentity(tenant: b"b", session: b"arm")
     let Error(
         Denied,
-    ) = lash.fork_class_session(
+    ) = lash.fork_session(
         sessions,
         other,
         seed,
         source,
         before.place,
         cut,
-        request_id(other),
+        step_intent(generation, "fork", other),
     ) else {
         return Error(Exit(status: 13))
     }
-    let first = fork_retrying(managed, clock, end, false, target, seed, source, before.place, cut)
+    let first = fork_retrying(
+        managed,
+        clock,
+        end,
+        false,
+        target,
+        seed,
+        source,
+        before.place,
+        cut,
+        forking,
+    )
         ?=> |_| Exit(status: 14)
     let Created(reach) = view first.ensured else {
         return Error(Exit(status: 15))
@@ -50,12 +64,24 @@ pub fn fork_wire(sessions: places.Places, clock: Clock) -> Result[(), Exit] wait
         (
             clone(target),
             clone(before.place),
-            ForkIntent(parent: 0u64, count: 0u64, cut: Some(clone(cut))),
+            ForkIntent(generation, parent: 0u64, count: 0u64, cut: Some(clone(cut))),
         ),
     ))
     let (take dest, take expected, take saved) = result.unwrap(std.codec.decode(co, raw))
+    let resumed = step_intent(saved.generation, "fork", dest)
     let selected = option.unwrap(take saved.cut)
-    let again = fork_retrying(managed, clock, end, true, dest, seed, source, expected, selected)
+    let again = fork_retrying(
+        managed,
+        clock,
+        end,
+        true,
+        dest,
+        seed,
+        source,
+        expected,
+        selected,
+        resumed,
+    )
         ?=> |_| Exit(status: 16)
     let Exists(repeated) = view again.ensured else {
         return Error(Exit(status: 17))
@@ -65,7 +91,18 @@ pub fn fork_wire(sessions: places.Places, clock: Clock) -> Result[(), Exit] wait
     }
     let Error(
         CutMismatch,
-    ) = fork_retrying(managed, clock, end, true, dest, seed, source, expected, selected) else {
+    ) = fork_retrying(
+        managed,
+        clock,
+        end,
+        true,
+        dest,
+        seed,
+        source,
+        expected,
+        selected,
+        resumed,
+    ) else {
         return Error(Exit(status: 19))
     }
     Ok(())

@@ -53,8 +53,9 @@ trap 'rm -rf -- "$work"' EXIT
 data="$work/data"
 if [[ "$mode" == --responses ]]; then
     umask 077
-    data="$LASH_DATA/session"
     mkdir -p -- "$LASH_DATA"
+    LASH_DATA=$(cd -- "$LASH_DATA" && pwd)
+    data="$LASH_DATA/session"
     # Never reopen the same transcript under another provider project or model.
     binding="$LASH_DATA/.responses"
     if [[ ! -e "$binding" ]]; then
@@ -72,7 +73,9 @@ if [[ "$mode" == --responses ]]; then
 else
     mkdir "$data"
 fi
-"${HIRSEL:-hirsel}" build "$here/serve" --frozen --dir "$data" \
+# hirsel takes a package path only from inside its workspace.
+cd -- "$here/.."
+"${HIRSEL:-hirsel}" build harness/serve --frozen --compile-timeout 30m --dir "$data" \
     --grant Stdin --grant Stdout --grant Clock --grant Random --grant Tasks --grant Telemetry --grant "Net=$net" \
     "${entry[@]}" -o "$work/gateway"
 

@@ -372,6 +372,7 @@ fn startup() -> FrozenBytes {
                 "ensure_from",
                 "inspect",
                 "list",
+                "remove",
                 "resolve",
                 "resolve_cut",
                 "within",

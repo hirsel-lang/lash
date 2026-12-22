@@ -2,7 +2,7 @@
 
 // The Hub's Inside tools write source and file release proposals in its store.
 // An authorized Hub worker selects a proposal and calls publish_step with the
-// approved open class, the child key, the required Runner entries and its fate policy.
+// approved Places grant, the target Place, the required Runner entries and its fate policy.
 // Filed until the host settles it: Published with the host's text naming the release, or
 // Rejected with why (the checker's refusal, a refused grant diff, a moved tree).
 pub type State: codec + send = Filed | Published(String) | Rejected(String)
@@ -402,12 +402,13 @@ pub fn settle[G: send, App: inert + send](
     lash.resume(mut tx, h, a, w, call, take outcome)
 }
 
-pub type Child: send {
-    class: places.Places,
+// The Place to move, as reviewed. A replay sends the same `intent`.
+pub type Target: send {
+    sessions: places.Places,
     key: Bytes,
     expected: places.PlaceKey,
     activation: u64,
-    request_id: Bytes,
+    intent: places.Intent,
     required: List[platform.launcher.RequiredEntry]
 }
 
@@ -456,7 +457,7 @@ fn publish_refusal(take why: places.PublishRefused) -> Progress {
         },
         Full(SourceBytes(n)) => Decided(Rejected("source exceeds the host limit of \(n) bytes")),
         Full(ImageBytes(n)) => Decided(Rejected("image exceeds the host limit of \(n) bytes")),
-        Full(Memory(n)) => Decided(Rejected("child exceeds the host limit of \(n) bytes")),
+        Full(Memory(n)) => Decided(Rejected("the Place exceeds the host limit of \(n) bytes")),
         Full(BuildMemory(n)) => Decided(Rejected("build exceeds the host limit of \(n) bytes")),
         Full(Cpu) => Decided(Rejected("publication exceeds the host CPU limit")),
         Full(Wall) => Decided(Rejected("publication exceeds the host wall time limit")),
@@ -467,49 +468,47 @@ fn publish_refusal(take why: places.PublishRefused) -> Progress {
 fn publish_tree(
     build: Build,
     take files: List[places.TreeFile],
-    child: Child,
+    target: Target,
     fates: places.Fates,
 ) -> Progress waits {
-    if list.len(child.request_id) != 16u64 {
-        return Decided(Rejected("the upgrade request ID must be 16 bytes"))
-    }
     let tree = places.Tree(
         package: string.from(build.package),
         grants: clone(build.grants),
         files: take files,
         assets: None,
     )
-    let publication = match places.publish(child.class, tree, child.request_id, None) {
+    let publication = match places.publish(target.sessions, tree, None, target.intent) {
         Ok(take published) => take published,
         Error(take why) => return publish_refusal(take why),
     }
     let Ok(description) = runner.decode_description(publication.describe) else {
         return Decided(Rejected("the published template has an invalid Runner description"))
     }
-    if !entry_contracts(description, child.required) {
+    if !entry_contracts(description, target.required) {
         return Decided(Rejected("the published template changes a required Runner entry"))
     }
     match places.upgrade(
-        places.on(child.class, publication.template),
-        child.key,
-        child.expected,
-        child.activation,
-        child.request_id,
+        target.sessions,
+        target.key,
+        target.expected,
+        publication.template,
+        target.activation,
         fates,
+        target.intent,
     ) {
-        Ok(_) => Decided(Published("child on image \(description.digest:x)")),
+        Ok(_) => Decided(Published("the Place is on image \(description.digest:x)")),
         Error(Failed(take why)) => Decided(Rejected(take why)),
-        Error(Denied) => Decided(Rejected("the child upgrade was denied")),
-        Error(Gone) => Decided(Rejected("the child is gone")),
+        Error(Denied) => Decided(Rejected("the Place upgrade was denied")),
+        Error(Gone) => Decided(Rejected("the Place is gone")),
         Error(
             Conflict,
-        ) => Decided(Rejected("the child upgrade conflicts with its original intent")),
+        ) => Decided(Rejected("the Place upgrade conflicts with its original intent")),
         Error(take other) => Outstanding(Moving(take other)),
     }
 }
 
 // Drive a selected proposal from the Hub's own store. Serialize attempts for
-// each child. On Unsettled the Hub can supply fates on its next call or reject
+// each Place. On Unsettled the Hub can supply fates on its next call or reject
 // the proposal. Other outstanding calls can repeat the publication and move.
 pub fn publish_step[G: send, App: inert + send](
     mut db: store.Db,
@@ -517,7 +516,7 @@ pub fn publish_step[G: send, App: inert + send](
     a: lash.Agent[G, App],
     w: lash.Wiring,
     id: Bytes,
-    child: Child,
+    target: Target,
     fates: places.Fates,
 ) -> Result[Progress, PublishError] waits {
     let progress = {
@@ -528,7 +527,7 @@ pub fn publish_step[G: send, App: inert + send](
         }
         if let Filed = proposal.state {
             match source(r, snap, h.source, clone(proposal.tree)) ?=> Store {
-                Some(take files) => publish_tree(proposal.build, take files, child, fates),
+                Some(take files) => publish_tree(proposal.build, take files, target, fates),
                 None => Decided(Rejected("the source tree moved after the proposal was filed")),
             }
         } else {

@@ -36,7 +36,7 @@ jobs:
       - run: |
           hirsel fmt --check .
           for member in harness harness/serve harness/ts-client/gateway notes lash_session lash_hub; do
-            hirsel check "$member" --frozen
+            hirsel check "$member" --frozen --compile-timeout 30m
             hirsel audit "$member" --locked
           done
           hirsel pack harness --frozen -o "$RUNNER_TEMP/lash.hpkg"
@@ -96,11 +96,11 @@ jobs:
           # three run apart and stay red until the test command supplies the handle.
           - name: harness-places
             package: harness
-            select: test_(release_proposal_settles|class_session_lifecycle|class_session_pages)$
+            select: test_(release_proposal_settles|place_session_lifecycle|place_session_pages)$
             grants: --grant Clock --grant Random --grant Tasks --grant Fs
           - name: harness
             package: harness
-            omit: test_(release_proposal_settles|class_session_lifecycle|class_session_pages)$
+            omit: test_(release_proposal_settles|place_session_lifecycle|place_session_pages)$
             grants: >-
               --grant Clock --grant Random --grant Telemetry --grant Tasks --grant Fs --grant Env
               --grant 'Net=Listen 127.0.0.0/8 0-65535;Connect 127.0.0.0/8 0-65535'
@@ -129,7 +129,7 @@ jobs:
             jq '.result.tests |= map(select((.definition | test(env.SELECT)) and (.definition | test(env.OMIT) | not)))' > "$laws"
           mapfile -t exact < <(jq -r '[.result.tests[].definition] | unique[] | "--exact", .' "$laws")
           status=0
-          hirsel test "$PACKAGE" --all --frozen --rerun "${grants[@]}" "${exact[@]}" -j 2 --test-timeout 300 --json > "$results" || status=$?
+          hirsel test "$PACKAGE" --all --frozen --rerun "${grants[@]}" "${exact[@]}" -j 2 --compile-timeout 30m --test-timeout 300 --json > "$results" || status=$?
           jq -r '.result.tests[]? | select(.passed != true) | [.definition, .failure.kind, .status] | @tsv' "$results"
           test "$status" -eq 0
           jq -se '
@@ -151,8 +151,16 @@ jobs:
       - name: Replay guarded forks against a scripted Places peer
         run: python3 -B tests/fork_wire.py
       - name: Check protocol witnesses, real traces, read limits and seeded transport
+        if: always()
         run: |
-          for check in protocol plan-protocol budget transport replay plan-transport plan-replay plan-reopen plan-failed plan-tools plan-interrupt reopen deadline capacity; do
+          for check in protocol plan-protocol budget transport plan-transport plan-reopen plan-failed plan-tools plan-interrupt reopen deadline capacity; do
+            python3 -B tests/evidence.py "$check" "$RUNNER_TEMP/evidence"
+          done
+      # Red until the toolchain ships a shell that records and replays.
+      - name: Replay the transport laws from their recordings
+        if: always()
+        run: |
+          for check in replay plan-replay; do
             python3 -B tests/evidence.py "$check" "$RUNNER_TEMP/evidence"
           done
       - uses: actions/upload-artifact@v4
@@ -169,7 +177,6 @@ jobs:
         with:
           persist-credentials: false
       - uses: ./.github/actions/setup-hirsel
-      - run: python3 -B tests/test_session_retention.py
       - name: Run OpenWebUI laws on a local Fleet
         run: python3 -B tests/run_fleet_openwebui.py
 
@@ -191,7 +198,7 @@ jobs:
         run: |
           out="$RUNNER_TEMP/ts-client"
           mkdir -p "$out/data"
-          hirsel build gateway --frozen --no-debug-bundle --dir "$out/data" --grant Stdin --grant Stdout --grant Clock \
+          hirsel build gateway --frozen --compile-timeout 30m --no-debug-bundle --dir "$out/data" --grant Stdin --grant Stdout --grant Clock \
               --grant Random --grant Tasks --grant Telemetry --grant 'Net=Listen 127.0.0.0/8 0-65535;Connect 127.0.0.0/8 0-65535' \
               -o "$out/gateway"
           node test.ts "$out/gateway"

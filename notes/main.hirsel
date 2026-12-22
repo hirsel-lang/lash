@@ -61,7 +61,7 @@ pub type Tables: shareable + send {
 pub type Handles: shareable + send {
     harness: lash.Handles,
     tables: Tables,
-    class_turns: store.Table[Bytes, ClassTurn],
+    session_turns: store.Table[Bytes, SessionTurn],
     profile: store.Table[u64, ProfileBinding],
     // The commit that loaded an evaluation fixture, keyed by the fixture's digest.
     fixtures: store.Table[Bytes, store.Position]
@@ -76,7 +76,10 @@ pub fn schema(mut d: store.Declare) -> Result[Handles, store.Error] {
     let stats_table = store.finish(mut d, take stats)?
     let reads: store.TableDecl[u64, u64] = store.declare_table(mut d, "notes.reads")?
     let reads_table = store.finish(mut d, take reads)?
-    let turns: store.TableDecl[Bytes, ClassTurn] = store.declare_table(mut d, "notes.class_turns")?
+    let turns: store.TableDecl[
+        Bytes,
+        SessionTurn,
+    ] = store.declare_table(mut d, "notes.session_turns")?
     let turns_table = store.finish(mut d, take turns)?
     let profile: store.TableDecl[u64, ProfileBinding] = store.declare_table(mut d, "notes.profile")?
     let profile_table = store.finish(mut d, take profile)?
@@ -87,7 +90,7 @@ pub fn schema(mut d: store.Declare) -> Result[Handles, store.Error] {
     Ok(Handles(
         harness: take handles,
         tables: Tables(notes: take notes_table, stats: take stats_table, reads: take reads_table),
-        class_turns: take turns_table,
+        session_turns: take turns_table,
         profile: take profile_table,
         fixtures: store.finish(mut d, take fixtures)?,
     ))
@@ -251,7 +254,7 @@ pub type PreviewAsk = Sender[Option[lash.preview.Draft]]
 // `context` is the attempt's; a bind's G (RUNNER-SPEC v2.70) has none.
 pub type Grants: send {
     handles: Handles,
-    class_session: Option[lash.ClassSession],
+    place_session: Option[lash.PlaceSession],
     context: Option[runner.TriggerContext],
     helper: Client[HelperAsk],
     clock: Clock,
@@ -315,7 +318,7 @@ pub fn make_grants(
     }
     let stream = copy_stream(s.stream, group)
     Ok(Grants(
-        class_session: None,
+        place_session: None,
         handles: clone(h),
         context: Some(runner.share_trigger_context(ctx)),
         helper: conn.client(s.helper),
@@ -329,7 +332,7 @@ pub fn make_grants(
 // A bind's G: no trigger context, live model or stream.
 pub fn bind_grants(s: Services, h: Handles, _bind: ()) -> Result[Grants, Capacity] {
     Ok(Grants(
-        class_session: None,
+        place_session: None,
         handles: clone(h),
         context: None,
         helper: conn.client(s.helper),
@@ -350,8 +353,8 @@ fn bound_caller(
 
 // ---- Outside tools: they run in a worker, off the write lock ----
 fn clock_tool(g: Grants, take args: Bytes) -> Result[Bytes, lash.Fault] waits {
-    if let Some(child) = view g.class_session {
-        if lash.class_model(child) == "scripted" && args == b"{\"pause\":true}" {
+    if let Some(child) = view g.place_session {
+        if lash.session_model(child) == "scripted" && args == b"{\"pause\":true}" {
             std.clock.sleep_ns(g.clock, 4000000000u64)
         }
     }
@@ -491,7 +494,7 @@ fn trial_script(r: lash.Request, query: String, mut calls: List[lash.Call]) -> S
     }
 }
 
-fn class_script(r: lash.Request, prompt: String, mut calls: List[lash.Call]) -> Option[String] {
+fn session_script(r: lash.Request, prompt: String, mut calls: List[lash.Call]) -> Option[String] {
     if let Some(query) = string.strip_prefix(prompt, "Trial find ") {
         return Some(trial_script(r, query, mut calls))
     }
@@ -564,7 +567,7 @@ fn provider_script(
 
 // Three rounds, chosen by how many tool results the request carries.
 fn scripted_model(g: Grants, take r: lash.Request) -> Result[lash.Answer, lash.ModelFault] waits {
-    let class = option.is_some(g.class_session)
+    let class = option.is_some(g.place_session)
     let test_script = class
         || match g.stream {
             Some(stream) => match stream.step {
@@ -601,12 +604,12 @@ fn scripted_model(g: Grants, take r: lash.Request) -> Result[lash.Answer, lash.M
             return take answer
         }
     }
-    let class_answer = if class {
-        class_script(r, prompt, mut calls)
+    let session_answer = if class {
+        session_script(r, prompt, mut calls)
     } else {
         None
     }
-    if let Some(take answer) = take class_answer {
+    if let Some(take answer) = take session_answer {
         words = take answer
     } else if prompt == "Reply with READY and nothing else." {
         words = "READY"
@@ -980,26 +983,26 @@ pub fn pinned_submit_entry(
     Ok(result)
 }
 
-pub type ClassTurn: codec + send {
+pub type SessionTurn: codec + send {
     run: u64,
     before: u64,
     user_pos: u64
 }
 
-pub type ClassSubmit: codec + send {
+pub type SessionSubmit: codec + send {
     client_key: Bytes,
     text: Bytes,
     no_tools: bool
 }
 
 // Record both cut coordinates with ingress so replay keeps the original Store version.
-pub fn class_submit_entry(
+pub fn session_submit_entry(
     mut tx: store.Tx,
     h: Handles,
     caller: store.Caller,
-    take raw: ClassSubmit,
-) -> Result[ClassTurn, lash.Refused] {
-    let ClassSubmit(client_key: take client_key, text: take text, no_tools: no_tools) = take raw
+    take raw: SessionSubmit,
+) -> Result[SessionTurn, lash.Refused] {
+    let SessionSubmit(client_key: take client_key, text: take text, no_tools: no_tools) = take raw
     let Ok(take client_key) = string.from_utf8(take client_key) else {
         return Error(Malformed("client_key"))
     }
@@ -1016,7 +1019,7 @@ pub fn class_submit_entry(
     let mut key: Bytes = list.new()
     runner.caller_key(caller, mut key) ?=> |_| TooLarge
     std.codec.encode_key(std.codec.key_bytes(), mut key, string.as_bytes(m.message.client_key))
-    let seen = store.fetch(tx, h.class_turns, key) ?=> |_| Storage
+    let seen = store.fetch(tx, h.session_turns, key) ?=> |_| Storage
     let Some(s) = store.fetch(tx, h.harness.session, 0u64) ?=> |_| Storage else {
         return Error(Conflict)
     }
@@ -1035,12 +1038,12 @@ pub fn class_submit_entry(
         }
         return Ok(take prior)
     }
-    let receipt = ClassTurn(run: run, before: before, user_pos: pos)
-    store.put(mut tx, h.class_turns, take key, clone(receipt)) ?=> |_| Storage
+    let receipt = SessionTurn(run: run, before: before, user_pos: pos)
+    store.put(mut tx, h.session_turns, take key, clone(receipt)) ?=> |_| Storage
     Ok(take receipt)
 }
 
-pub fn class_user_slice_entry(
+pub fn session_user_slice_entry(
     mut tx: store.Tx,
     h: Handles,
     caller: store.Caller,
@@ -1083,7 +1086,7 @@ pub fn place(mut r: runner.Registry[Grants, Handles]) -> Result[(), runner.Regis
     register_notes(mut r, BYTES, BYTES)
 }
 
-pub fn class_place(mut r: runner.Registry[Grants, Handles]) -> Result[(), runner.RegisterError] {
+pub fn session_place(mut r: runner.Registry[Grants, Handles]) -> Result[(), runner.RegisterError] {
     register_notes(mut r, 8388608u64, 16777216u64)
 }
 

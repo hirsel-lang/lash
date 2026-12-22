@@ -45,6 +45,11 @@ CLOSED_WITNESSES = {
     "plan-protocol": PLAN_WITNESSES,
 }
 SEEDS = 16
+GRANTS = {
+    "notes": ["Clock", "Random", "Tasks", "Fs"],
+    "harness": ["Clock", "Random", "Telemetry", "Tasks", "Fs", "Env",
+                "Net=Listen 127.0.0.0/8 0-65535;Connect 127.0.0.0/8 0-65535"],
+}
 
 
 def verify(name, rows):
@@ -87,7 +92,8 @@ def run(name, out):
     # These single-test Place builds spend most of their time compiling
     # Runner. Give the compiler two workers without grouping the tests.
     jobs = "2" if strength == "conforms" else "1"
-    command = ["hirsel", "test", package, "--all", "--frozen", "--rerun", "--json", "--exact", definition,
+    command = ["hirsel", "test", package, "--all", "--frozen", "--rerun",
+               "--compile-timeout", "30m", "--json", "--exact", definition,
                "--no-cache-write", "-j", jobs]
     if strength:
         command += ["--laws", "--coverage-runs", "--coverage-out", out / (name + ".coverage")]
@@ -95,8 +101,8 @@ def run(name, out):
         command += ["--sim", "--seeds", str(SEEDS)]
     elif name in ("replay", "plan-replay"):
         command += ["--replay"]
-    if name in ("budget", "protocol", "plan-protocol", "transport", "plan-transport"):
-        command += ["--debug"]
+    for grant in GRANTS[package]:
+        command += ["--grant", grant]
     print("Writing", report, flush=True)
     with report.open("w") as stream:
         status = subprocess.run(command, stdout=stream).returncode
