@@ -56,8 +56,6 @@ jobs:
           cat "$GITHUB_WORKSPACE/tests/plan_consumer.hirsel" >> main.hirsel
           cp "$GITHUB_WORKSPACE/tests/plan_consumer_test.hirsel" tests.hirsel
           hirsel check . --frozen
-          # Vendoring looks in the store for the libraries that Hirsel itself ships.
-          cp -r "$(dirname "$(command -v hirsel)")/core-packages/vendor/." "$HIRSEL_CACHE_DIR/packages/"
           hirsel vendor . --output frames
           hirsel check . --frozen --package-store frames
           hirsel test . --frozen --package-store frames --all --rerun -j 2 --exact local/app@1/tests/test_enrollment

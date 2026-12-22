@@ -25,8 +25,7 @@ def extract(hdata, compiler, source, work, pkg_dir, rule, stem, function):
     ])))
     name = f"{app['name']}@{app['version']}/{resolved_module}"
     subprocess.run([compiler, "lean", "extract", name, "--inputs", inputs,
-                    "--store", work / f"{stem.lower()}-store",
-                    "-o", work / f"{stem}.lean", "--", function], check=True)
+                    "-o", work / f"{stem}.lean", "--", function], cwd=work, check=True)
 
 
 def check(source, work):
