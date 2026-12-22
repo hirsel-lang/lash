@@ -640,24 +640,19 @@ fn check_matrix(
     }
 }
 
-@test
-fn test_crash_matrix(
+fn crash_matrix(
     clock: Clock,
     random: Random,
     tasks: Tasks,
     net: Net,
     telemetry: Telemetry,
     seed_grant: Env,
+    scenario: MatrixScenario,
 ) -> Result[(), ()] waits {
     if let Some(seed) = std.sim.world.test_seed(seed_grant) {
-        // The ordinary law sweeps every site. A campaign seed samples a
-        // scenario, EIO site and crash image, with a reached site required.
+        // The ordinary law sweeps every site. A campaign seed samples an EIO
+        // site and crash image, with a reached site required.
         let mut plan = std.sim.world.plan(seed)
-        let scenario = match std.sim.world.pick(mut plan, 3u64) {
-            0u64 => ToolAndAnswer,
-            1u64 => ApprovalAndPark,
-            _ => DuplicateModel,
-        }
         let site = std.sim.world.pick(mut plan, 256u64)
         let cut_seed = std.sim.world.pick(mut plan, 0xffffffffffffffffu64)
         match matrix_case(clock, random, tasks, net, telemetry, scenario, site, cut_seed) {
@@ -670,10 +665,44 @@ fn test_crash_matrix(
             _ => return Error(()),
         }
     }
-    check_matrix(clock, random, tasks, net, telemetry, ToolAndAnswer)
-    check_matrix(clock, random, tasks, net, telemetry, ApprovalAndPark)
-    check_matrix(clock, random, tasks, net, telemetry, DuplicateModel)
+    check_matrix(clock, random, tasks, net, telemetry, scenario)
     Ok(())
+}
+
+@test
+fn test_tool_crash_matrix(
+    clock: Clock,
+    random: Random,
+    tasks: Tasks,
+    net: Net,
+    telemetry: Telemetry,
+    seed_grant: Env,
+) -> Result[(), ()] waits {
+    crash_matrix(clock, random, tasks, net, telemetry, seed_grant, ToolAndAnswer)
+}
+
+@test
+fn test_approval_crash_matrix(
+    clock: Clock,
+    random: Random,
+    tasks: Tasks,
+    net: Net,
+    telemetry: Telemetry,
+    seed_grant: Env,
+) -> Result[(), ()] waits {
+    crash_matrix(clock, random, tasks, net, telemetry, seed_grant, ApprovalAndPark)
+}
+
+@test
+fn test_paid_call_crash_matrix(
+    clock: Clock,
+    random: Random,
+    tasks: Tasks,
+    net: Net,
+    telemetry: Telemetry,
+    seed_grant: Env,
+) -> Result[(), ()] waits {
+    crash_matrix(clock, random, tasks, net, telemetry, seed_grant, DuplicateModel)
 }
 
 @test
@@ -2311,9 +2340,7 @@ fn gate_limit_session_agent(tx: store.Tx, h: lash.Handles) -> lash.Agent[Grants,
         Ok(Some(s)) => clone(s.model),
         _ => "default",
     }
-    let mut a = gate_limit_case_agent(route)
-    a.backend = lash.custom(string.from(route), code.describe(scripted_model))
-    a
+    gate_limit_case_agent(route)
 }
 
 fn gate_limit_wired() -> Result[lash.Wiring, lash.Refused] {
@@ -2427,8 +2454,7 @@ fn run_gate_limit_case(
     let mut name = string.with_capacity(32u64)
     let dir = result.unwrap(host.mkdtemp(parent, mut name))
     let w = result.unwrap(gate_limit_wired())
-    let mut seed_agent = gate_limit_case_agent(case_route)
-    seed_agent.backend = lash.custom(clone(case_route), code.describe(scripted_model))
+    let seed_agent = gate_limit_case_agent(case_route)
     seed_gate_limit_case(dir, clock, random, tasks, take seed_agent, w, clone(case_route))
     let call = lash.Call(
         id: "search",

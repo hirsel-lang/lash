@@ -17,8 +17,16 @@ pub const OPENROUTER: String = "openrouter.ai"
 pub const LIVE_MODEL: String = "deepseek/deepseek-v4.1-flash-1017"
 
 // The notes place shares its task with a helper. Keep its resident and journal buffers small.
+// Runner lends spare memory to background tools only when the limits are named too. These
+// are Store's defaults, so an existing session reopens unchanged.
 pub fn sizes() -> store.Settings {
     let mut tuned = store.default_settings()
+    let limits = store.StoreLimits(
+        frame: store.FRAME_LIMIT,
+        value: store.VALUE_LIMIT,
+        meta: 16777216u64,
+    )
+    tuned.limits = Some(limits)
     tuned.resident_limit = Some(4194304u64)
     tuned.pack_bytes = Some(1048576u64)
     tuned.group_bytes = Some(1048576u64)

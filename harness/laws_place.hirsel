@@ -142,6 +142,14 @@ fn place_settings(
     wire.n_pool = 4194304u64
     let mut sizes = runner.triggers.law_options().settings
     sizes.checkpoint_bytes = Some(4194304u64)
+    // Runner counts spare memory towards background tools only when the Store
+    // limits are named; unset, it runs them one at a time.
+    let limits = store.StoreLimits(
+        frame: store.FRAME_LIMIT,
+        value: store.VALUE_LIMIT,
+        meta: 16777216u64,
+    )
+    sizes.limits = Some(limits)
     runner.PlaceConfig(
         backing: runner.disk_backing(dir),
         sizes: take sizes,

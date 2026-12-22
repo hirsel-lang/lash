@@ -705,8 +705,9 @@ fn test_background_job_reopen_at_ticket(
 // filesystem operation of a first life fails once with EIO, the image is cut,
 // and a second life finishes the session. Exactly two ends are allowed: the
 // answer, from exactly one create; or doubt with the 4096 reserve unresolved,
-// when the fence committed and the ticket did not. No case sends a second
-// create or a cancel. The sweep must see both ends and a poll resumed by the
+// when the fence committed and the ticket did not. Doubt covers a cut on either
+// side of the send, so it allows no create. No case sends a second create or a
+// cancel. The sweep must see both ends and a poll resumed by the
 // second life of a job the first life created.
 type JobCut: send = JobReached(bool, bool, bool, bool) | JobBeyond | JobStalled(String)
 
@@ -843,7 +844,6 @@ fn job_matrix_case(
     let doubted = stopped_as(e, "model call in doubt")
         && e.next_pos == 2u64
         && spent(e, 0u64, 4096u64)
-        && e.ledger.creates == 1u64
     let ok = second_ended
         && (answered || doubted)
         && e.ledger.creates <= 1u64
@@ -859,7 +859,8 @@ fn job_matrix_case(
         }
     }
     let resumed = answered && first_ledger.creates == 1u64 && e.ledger.gets > first_ledger.gets
-    JobReached(ok, answered, doubted, resumed)
+    // The sweep must see a created job whose ticket was lost, not only an unsent call.
+    JobReached(ok, answered, doubted && e.ledger.creates == 1u64, resumed)
 }
 
 type JobMatrixJob: send {
