@@ -63,7 +63,7 @@ fn plan_limits() -> PlanLimits {
 // absolute deadline. Nothing has been sent on it.
 type PlanLine: send {
     connection: std.http_client.Connection,
-    token: Secret,
+    token: Secret[Bytes],
     deadline: u64,
 }
 
@@ -73,7 +73,7 @@ type PlanLine: send {
 pub fn models(
     net: Net,
     clock: Clock,
-    take token: Secret,
+    take token: Secret[Bytes],
     account: PlanAccount,
     deadline_ms: u64,
 ) -> Result[List[Choice], lash.ModelFault] waits {
@@ -86,7 +86,7 @@ pub fn models(
 pub fn plan_send(
     net: Net,
     clock: Clock,
-    take token: Secret,
+    take token: Secret[Bytes],
     take body: PlanBody,
     deadline_ms: u64,
     ctx: runner.TriggerContext,
@@ -165,7 +165,7 @@ fn check_body(body: PlanBody) -> Result[(), lash.ModelFault] {
     Ok(())
 }
 
-fn plan_token(take token: Secret) -> Result[Secret, lash.ModelFault] {
+fn plan_token(take token: Secret[Bytes]) -> Result[Secret[Bytes], lash.ModelFault] {
     let narrowed = secret.narrow(token, PLAN_POLICY)
     let _ = take token
     match take narrowed {
@@ -178,7 +178,7 @@ fn plan_token(take token: Secret) -> Result[Secret, lash.ModelFault] {
 fn plan_line(
     net: Net,
     clock: Clock,
-    take token: Secret,
+    take token: Secret[Bytes],
     deadline_ms: u64,
 ) -> Result[PlanLine, lash.ModelFault] waits {
     let narrowed = plan_token(take token)?
@@ -212,6 +212,7 @@ fn plan_connect(
             PLAN_HOST,
             PLAN_HOST,
             System,
+            PublicWeb1,
             clock,
             deadline,
         ) {
@@ -229,7 +230,7 @@ fn plan_connect(
 // The whole request head. Host comes from the connection's fixed authority;
 // no organization or project header is ever sent.
 fn plan_request(
-    token: Secret,
+    token: Secret[Bytes],
     method: String,
     target: String,
     accept: String,
@@ -407,7 +408,7 @@ fn plan_post(
 fn catalog(
     net: Net,
     clock: Clock,
-    take token: Secret,
+    take token: Secret[Bytes],
     account: PlanAccount,
     deadline_ms: u64,
     limits: PlanLimits,

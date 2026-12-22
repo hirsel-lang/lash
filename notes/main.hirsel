@@ -217,7 +217,7 @@ pub type Live: cross {
     project: Option[String],
     net: Net,
     address: Addr,
-    key: Secret,
+    key: Secret[Bytes],
     out: Stdout,
     preview: lash.preview.Producer,
     group: String,

@@ -126,7 +126,7 @@ pub type Access: send {
     account: provider.PlanAccount,
     net: Net,
     clock: Clock,
-    token: Secret
+    token: Secret[Bytes]
 }
 
 pub type AccessFault: send = Disconnected | ConsentRequired | Paused | Unavailable

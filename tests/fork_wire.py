@@ -13,25 +13,28 @@ ROOT = Path(__file__).resolve().parents[1]
 
 def build_caller(work):
     # Compile a test entry alongside the actual Hub module. The temporary
-    # package has no hosted Program, secrets, or network grants.
-    for name in ("hirsel.hcfg", "hirsel.lock"):
+    # Program grants only Clock and the class handle: no secrets or network.
+    for name in ("hirsel.hdata", "hirsel.lock"):
         shutil.copyfile(ROOT / name, work / name)
     for name in ("harness", "lash_hub", "lash_session", "notes"):
         for path in (ROOT / name).rglob("*"):
-            if path.suffix in (".hirsel", ".hcfg") and path.is_file():
+            if path.suffix in (".hirsel", ".hdata") and path.is_file():
                 dest = work / path.relative_to(ROOT)
                 dest.parent.mkdir(parents=True, exist_ok=True)
                 shutil.copyfile(path, dest)
     hub = work / "lash_hub"
     shutil.copyfile(ROOT / "tests/fork_wire.hirsel", hub / "fork_wire.hirsel")
-    manifest = hub / "hirsel.hcfg"
+    manifest = hub / "hirsel.hdata"
     source = manifest.read_text()
     library = source[:source.index("    program:")]
-    manifest.write_text(library.replace("sources: [", 'sources: [("fork_wire.hirsel", "main"), ', 1) + ")\n")
+    manifest.write_text(library.replace("sources: [", 'sources: [("fork_wire.hirsel", "main"), ', 1) + """\
+    program: Some(Program(grants: Some([Clock, Places(parameter: "sessions", class: "sessions")]))),
+)
+""")
     binary = work / "caller"
     subprocess.run([
         "hirsel", "build", "lash_hub", "--entry", "local/lash_hub@1/main/fork_wire",
-        "--frozen", "--backend", "cranelift", "--grant", "Clock", "-o", binary,
+        "--frozen", "--backend", "direct", "-o", binary,
     ], cwd=work, check=True)
     return binary
 

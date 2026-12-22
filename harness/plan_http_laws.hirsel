@@ -15,7 +15,7 @@ fn law_bytes(s: String) -> Bytes {
     string.into_bytes(clone(s))
 }
 
-fn law_token(policy: String) -> Secret {
+fn law_token(policy: String) -> Secret[Bytes] {
     result.unwrap(secret.seal(law_bytes(LAW_TOKEN), policy))
 }
 
@@ -171,7 +171,9 @@ fn law_reply(status: String, fields: String, body: String) -> Bytes {
     string.into_bytes(take out)
 }
 
-type LawCall: send = Post(Secret, PlanBody, u64, PlanLimits) | List(Secret, PlanLimits)
+type LawCall: send =
+    Post(Secret[Bytes], PlanBody, u64, PlanLimits)
+    | List(Secret[Bytes], PlanLimits)
 
 type LawOutcome: send =
     Posted(Result[lash.Answer, lash.ModelFault])
@@ -267,7 +269,7 @@ fn law_call(n: Net, clock: Clock, take call: LawCall) -> LawOutcome waits {
     }
 }
 
-fn post(take token: Secret) -> LawCall {
+fn post(take token: Secret[Bytes]) -> LawCall {
     Post(take token, law_body(), 5000u64, plan_limits())
 }
 
@@ -848,7 +850,7 @@ fn test_plan_refusals_preserve_evidence_without_echoes() -> Result[(), u64] {
 fn plan_exchange(
     net: Net,
     clock: Clock,
-    take token: Secret,
+    take token: Secret[Bytes],
     take body: PlanBody,
     deadline_ms: u64,
     limits: PlanLimits,

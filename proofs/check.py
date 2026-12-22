@@ -11,14 +11,14 @@ import tempfile
 ROOT = Path(__file__).resolve().parents[1]
 
 
-def extract(hcfg, compiler, source, work, pkg_dir, rule, stem, function):
-    pkg = hcfg.package(ROOT / pkg_dir, compiler)
+def extract(hdata, compiler, source, work, pkg_dir, rule, stem, function):
+    pkg = hdata.package(ROOT / pkg_dir, compiler)
     resolved_module = pkg["sources"][rule]
     core = dict(name="core", version="1")
     app = dict(name=pkg["name"], version=pkg["version"].split(".")[0])
     inputs = work / f"{stem.lower()}-inputs.json"
     inputs.write_text(json.dumps(dict(core=core, packages=[
-        dict(package=core, dependencies=[], sources=hcfg.library_sources(source / "core/core", True)),
+        dict(package=core, dependencies=[], sources=hdata.library_sources(source / "core/core", True)),
         dict(package=app, dependencies=[core], sources=[
             dict(file=str(ROOT / pkg_dir / rule), modules=resolved_module.split("."), signatures=False)
         ]),
@@ -34,13 +34,13 @@ def check(source, work):
     if subprocess.check_output(["git", "-C", source, "rev-parse", "HEAD"], text=True).strip() != revision:
         raise SystemExit("Hirsel sources must match hirsel.rev")
     subprocess.run(["git", "-C", source, "diff", "--quiet", "HEAD", "--", "tools/lean",
-                    "core/core", "tools/lib/hcfg.py"], check=True)
+                    "core/core", "tools/lib/hdata.py"], check=True)
     sys.path.insert(0, str(source))
-    from tools.lib import hcfg
+    from tools.lib import hdata
 
     compiler = os.environ.get("HIRSEL", "hirsel")
-    extract(hcfg, compiler, source, work, "notes", "read_budget.hirsel", "Budget", "next_read_count")
-    extract(hcfg, compiler, source, work, "harness", "charge.hirsel", "Charge", "add_charge")
+    extract(hdata, compiler, source, work, "notes", "read_budget.hirsel", "Budget", "next_read_count")
+    extract(hdata, compiler, source, work, "harness", "charge.hirsel", "Charge", "add_charge")
 
     for file in ("lean-toolchain", "Hirsel.lean", "Store.lean"):
         shutil.copyfile(source / "tools/lean" / file, work / file)

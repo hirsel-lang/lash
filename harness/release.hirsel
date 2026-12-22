@@ -445,6 +445,7 @@ fn entry_contracts(
 
 fn publish_refusal(take why: places.PublishRefused) -> Progress {
     match take why {
+        Conflict => Decided(Rejected("the publication conflicts with its original intent")),
         Uncompiled(take text) => Decided(Rejected(take text)),
         Denied(take text) => Decided(Rejected(take text)),
         Invalid(take text) => Decided(Rejected(take text)),
@@ -478,7 +479,7 @@ fn publish_tree(
         files: take files,
         assets: None,
     )
-    let publication = match places.publish(child.class, tree) {
+    let publication = match places.publish(child.class, tree, child.request_id, None) {
         Ok(take published) => take published,
         Error(take why) => return publish_refusal(take why),
     }

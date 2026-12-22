@@ -812,7 +812,7 @@ fn test_gateway_host_reservation(
     }
     let input = result.unwrap(lash.gateway.settings(options, 256u64, IDLE_MS, CATALOG_POOL, 1u64))
     let fronts = option.unwrap(input.front_bytes)
-    if input.host.max_places != Some(256u64)
+    if input.host.metadata_bytes != Some(256u64 * fleet_resources.vector.PLACE_METADATA_BYTES)
         || input.place_bytes != Some(CATALOG_POOL)
         || fronts < front
         || fronts >= 16u64 * front

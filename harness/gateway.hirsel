@@ -186,6 +186,11 @@ pub fn settings(
     let Some(front_bytes) = int.checked_mul(front, fronts) else {
         return Error(Full)
     }
+    let Some(
+        metadata_bytes,
+    ) = int.checked_mul(max_sessions, fleet_resources.vector.PLACE_METADATA_BYTES) else {
+        return Error(Full)
+    }
     Ok(platform.local.Settings(
         shards: None,
         backing: Some(DiskBacking),
@@ -194,7 +199,7 @@ pub fn settings(
         units: Some(units),
         sessions: Some(PLACE_SESSIONS),
         journal: Some(Standalone),
-        host: platform.settings(Some(max_sessions), Some(idle_ms)),
+        host: platform.settings_bytes(Some(metadata_bytes), Some(idle_ms)),
     ))
 }
 

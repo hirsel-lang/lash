@@ -122,8 +122,8 @@ Only the second command runs the sweep.
 
 ```sh
 law=hirsel.ai/lash@2/laws/test_background_job_crash_matrix
-hirsel test harness --frozen --backend cranelift -j 2 --link-only --exact "$law"
-hirsel test harness --frozen --backend cranelift -j 1 --rerun \
+hirsel test harness --frozen --all --backend direct -j 2 --link-only --exact "$law"
+hirsel test harness --frozen --all --backend direct -j 1 --rerun \
   --exact "$law"
 ```
 

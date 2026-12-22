@@ -1,5 +1,11 @@
 const PREVIEW_CALL_BYTES: u64 = 131072u64
 
+const BIND_BYTES: u64 = 16384u64
+
+const ATTEMPT_MINT_BYTES: u64 = 1048576u64
+
+const CALL_MINT_BYTES: u64 = 65536u64
+
 // Runner starts a 4 KiB watcher around each granted WIRE call.
 const WIRE_WATCH_BYTES: u64 = 4096u64
 
@@ -163,43 +169,123 @@ fn bind(
     lash.bind_class_session(child, header)
 }
 
-fn config[S: send](
+fn calls() -> runner.triggers.Entries {
+    let mut entries = runner.triggers.empty_entries()
+    let preview = result.unwrap(runner.triggers.granted(code.describe(read_preview)))
+    result.unwrap(runner.triggers.allow(mut entries, preview))
+    take entries
+}
+
+// Slots are the parameter positions of `serve`.
+fn startup() -> FrozenBytes {
+    let mut plan = runner.empty_startup(1048576u64, 8u64, Some(4194304u64))
+    plan
+        .needs = [
+        runner.ProviderNeed(
+            slot: 1u32,
+            kind: "Clock",
+            purpose: "attempt+call+bind",
+            operations: ["mono_ns", "wall_ms"],
+        ),
+        runner.ProviderNeed(slot: 6u32, kind: "Net", purpose: "attempt", operations: ["tls"]),
+        runner.ProviderNeed(slot: 8u32, kind: "Stdout", purpose: "attempt", operations: ["write"]),
+        runner.ProviderNeed(
+            slot: 9u32,
+            kind: "Secret",
+            purpose: "attempt",
+            operations: ["share", "tls_send"],
+        ),
+    ]
+    plan
+        .wire = Some(runner.GroupFact(
+        mode: "DeadlineOnly",
+        identities: [clone(code.identity(code.describe(bind)))],
+        routes: list.new(),
+        entries: runner.triggers.entry_facts(calls()),
+        limits: [("bind_bytes", BIND_BYTES), ("bind_steps", runner.DEFAULT_STEPS)],
+        slots: list.new(),
+    ))
+    plan
+        .triggers = Some(runner.GroupFact(
+        mode: "Triggers",
+        identities: list.new(),
+        routes: list.new(),
+        entries: runner.triggers.entry_facts(lash.entries(result.unwrap(notes.main.wired()))),
+        limits: list.new(),
+        slots: list.new(),
+    ))
+    plan
+        .attempt = Some(runner.MintFact(
+        identity: clone(code.identity(code.describe(mint))),
+        mint_bytes: ATTEMPT_MINT_BYTES,
+        mint_steps: runner.DEFAULT_STEPS,
+        slots: [1u32, 6u32, 8u32, 9u32],
+    ))
+    plan
+        .call = Some(runner.MintFact(
+        identity: clone(code.identity(code.describe(mint_bind))),
+        mint_bytes: CALL_MINT_BYTES,
+        mint_steps: runner.DEFAULT_STEPS,
+        slots: [1u32],
+    ))
+    plan
+        .bind = Some(runner.MintFact(
+        identity: clone(code.identity(code.describe(mint_bind))),
+        mint_bytes: CALL_MINT_BYTES,
+        mint_steps: runner.DEFAULT_STEPS,
+        slots: [1u32],
+    ))
+    runner.freeze_startup(Fixed(take plan))
+}
+
+type Seeds: send {
+    attempt: Seed,
+    call: Seed,
+    bind: Seed,
+}
+
+fn provide(
+    _plan: runner.Closed,
+    take seeds: Seeds,
+) -> Result[runner.StartupLive[notes.main.Grants, notes.main.Handles, Seed, ()], Exit] {
+    let Seeds(attempt: take attempt, call: take call, bind: take binding) = take seeds
+    Ok(runner.StartupLive(
+        wire: Some(runner.wire(code.describe(bind), BIND_BYTES, runner.DEFAULT_STEPS)),
+        http: None,
+        author: Some(store.Caller(issuer: 0u8, subject: list.new())),
+        members: None,
+        attempt: Some(runner.LiveMint(seed: take attempt, mint: code.describe(mint))),
+        bind: Some(runner.LiveMint(seed: take binding, mint: code.describe(mint_bind))),
+        claim: None,
+        call: Some(runner.LiveMint(seed: take call, mint: code.describe(mint_bind))),
+    ))
+}
+
+fn config(
     data: Dir,
     clock: Clock,
     random: Random,
     tasks: Tasks,
     args: Args,
-    take grants: Option[runner.Grants[notes.main.Grants, notes.main.Handles, S]],
-) -> Result[runner.HostedConfig[notes.main.Grants, notes.main.Handles, S, ()], Exit] {
+) -> Result[runner.HostedBase[notes.main.Grants, notes.main.Handles], Exit] {
     let mut wire = notes.main.wire()
     wire
         .n_granted = option
         .unwrap(charge.task(bytes[runner.Outcome], PREVIEW_CALL_BYTES + WIRE_WATCH_BYTES))
     wire.n_pool = 33554432u64
-    Ok(runner.HostedConfig(
+    Ok(runner.HostedBase(
         directory: data,
         sizes: notes.main.sizes(),
         selection: runner.launch_selection(args)?,
         place: code.describe(place),
-        n_place: 1048576u64,
         schema: code.describe(notes.main.schema),
         session: take wire,
-        max_sessions: 8u64,
         proxies: list.new(),
-        publisher_bytes: Some(4194304u64),
         tasks,
         clock,
         random,
         stop: runner.Stop(lag_ms: 0u64, grace_ms: 2000u64),
-        wire: Some(runner.wire(code.describe(bind), 16384u64, runner.DEFAULT_STEPS)),
-        grants: take grants,
-        triggers: Some(runner.TriggerConfig(
-            entries: lash.entries(result.unwrap(notes.main.wired())),
-            author: store.Caller(issuer: 0u8, subject: list.new()),
-        )),
         idle: Some(10000u64),
-        http: None,
-        members: None,
     ))
 }
 
@@ -213,7 +299,7 @@ pub fn main(
     net: Net,
     telemetry: Telemetry,
     out: Stdout,
-    api_key: Secret,
+    api_key: Secret[Bytes],
 ) -> Result[(), Exit] waits {
     let Some(
         _,
@@ -221,12 +307,12 @@ pub fn main(
         clock,
         code.describe(place),
         code.describe(notes.main.schema),
+        code.describe(startup),
         code.describe(serve),
     )? else {
         return Ok(())
     }
-    let none: Option[runner.Grants[notes.main.Grants, notes.main.Handles, ()]] = None
-    runner.store_hosted(config(data, clock, random, tasks, args, take none)?)
+    runner.store_hosted(config(data, clock, random, tasks, args)?, args, code.describe(startup))
 }
 
 fn serve(
@@ -239,7 +325,7 @@ fn serve(
     net: Net,
     telemetry: Telemetry,
     out: Stdout,
-    api_key: Secret,
+    api_key: Secret[Bytes],
     entry: places.ServingEntry,
 ) -> Result[(), Exit] waits {
     let child = lash.class_session(seed) ?=> |_| Exit(status: 1u8)
@@ -331,40 +417,17 @@ fn serve(
         services: notes.main.copy_services(bind_seed.services),
         preview: Some(take preview),
     )
-    let mut calls = runner.triggers.empty_entries()
-    result
-        .unwrap(runner.triggers.allow(
-        mut calls,
-        result.unwrap(runner.triggers.granted(code.describe(read_preview))),
-    ))
-    let grants = runner.Grants(
-        attempt: Some(runner.Mint(
-            seed: Seed(services: take services, child: take child, preview: None),
-            mint: mint,
-            mint_bytes: 1048576u64,
-            mint_steps: runner.DEFAULT_STEPS,
-        )),
-        call: Some(runner.CallMint(
-            mint: runner.Mint(
-                seed: take call_seed,
-                mint: mint_bind,
-                mint_bytes: 65536u64,
-                mint_steps: runner.DEFAULT_STEPS,
-            ),
-            entries: take calls,
-        )),
-        claim: None,
-        bind: Some(runner.Mint(
-            seed: take bind_seed,
-            mint: mint_bind,
-            mint_bytes: 65536u64,
-            mint_steps: runner.DEFAULT_STEPS,
-        )),
-    )
-    let ran = runner.serve_hosted_with_telemetry(
+    let ran = runner.serve_checked(
         entry,
         args,
-        config(data, clock, random, tasks, args, Some(take grants))?,
+        config(data, clock, random, tasks, args)?,
+        code.describe(startup),
+        code.describe(provide),
+        Seeds(
+            attempt: Seed(services: take services, child: take child, preview: None),
+            call: take call_seed,
+            bind: take bind_seed,
+        ),
         Some(telemetry),
     )
     let _ = task.join(take observing)

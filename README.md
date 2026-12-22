@@ -18,9 +18,8 @@ Run the commands below from the workspace root.
 
 Use the Hirsel main commit in [hirsel.rev](hirsel.rev). The workspace requires
 the 0.6.0 package format and Runner protocol `hirsel.17`. The
-[CI setup](.github/actions/setup-hirsel/action.yml) builds the Linux toolchain
-from that commit. To use your own build, put the output directory from
-`buck2 build --show-simple-output //:hirsel-toolchain-linux-dist` on PATH.
+[CI setup](.github/actions/setup-hirsel/action.yml) installs the organization's
+checksum-pinned Direct toolchain. To use your own kit, put its directory on PATH.
 
 Import the [vendored libraries](vendor/README.md) once per cache from the
 workspace root. Lash resolves its pinned dependencies from this package store.
@@ -28,7 +27,8 @@ Keep `HIRSEL_CACHE_DIR` set for checks, audits and installs from Git.
 
 ```sh
 export HIRSEL_CACHE_DIR="$(mktemp -d)"
-hirsel vendor import . --archive vendor/lash.hpkg-set --package-store "$HIRSEL_CACHE_DIR/packages"
+workspace=${PWD#/}
+(cd / && hirsel vendor import "$workspace" --archive "$workspace/vendor/lash.hpkg-set" --package-store "${HIRSEL_CACHE_DIR#/}/packages")
 hirsel fetch . --frozen
 ```
 
@@ -59,9 +59,16 @@ Store with its original binary. There is no in-place history migration.
 
 ```sh
 hirsel check --workspace . --frozen
-hirsel test harness --frozen --rerun
-hirsel test notes --frozen --rerun
+hirsel test notes --all --frozen --rerun --grant Clock --grant Random --grant Tasks --grant Fs
+hirsel test lash_hub --all --frozen --rerun --grant Clock
+hirsel test harness --all --frozen --rerun --grant Clock --grant Random --grant Telemetry \
+  --grant Tasks --grant Fs --grant Env \
+  --grant 'Net=Listen 127.0.0.0/8 0-65535;Connect 127.0.0.0/8 0-65535'
 ```
+
+`hirsel test` refuses a run that includes a law taking `places.Places`. Until it
+supplies that handle, select the other harness laws with `--exact`, as
+[the laws workflow](.github/workflows/laws.yml) does.
 
 See [Verifying Lash](tests/VERIFY.md) for recovery traces, simulated transport,
 coverage, failure replay, the TLA+ crash model and Lean proofs of the read budget and usage arithmetic.
@@ -83,11 +90,11 @@ python3 tests/run_fleet_openwebui.py --backend llvm
 session Places that may fork. Build both recipes into one code store.
 
 ```sh
-hub=$(hirsel build lash_hub --frozen --backend cranelift --emit recipe --code-store OUT/code)
-session=$(hirsel build lash_session --frozen --backend cranelift --emit recipe --code-store OUT/code)
+hub=$(hirsel build lash_hub --frozen --backend direct --emit recipe --code-store OUT/code)
+session=$(hirsel build lash_session --frozen --backend direct --emit recipe --code-store OUT/code)
 ```
 
-Each package declares its grants and build root limit in `hirsel.hcfg`.
+Each package declares its grants and build root limit in `hirsel.hdata`.
 The App’s class declaration gives the Hub its `sessions` handle. Declaring
 the same handle as a delegated `Places` grant makes deployment fail.
 Deploy checks the Hub’s grants against its recipe and uses the session

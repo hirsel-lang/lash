@@ -1067,21 +1067,31 @@ pub fn law_subagent_once(
     let Ok(keys) = runner.fixture.entry_keys(code.describe(place)) else {
         return 16u64
     }
-    let Ok(
-        take lingering,
-    ) = runner.fixture.client_dial(
-        tasks,
-        runner.client.worker_cost(SocketWorkers),
-        dialer,
-        clock,
-        random,
-        keys,
-        clone(wire().socket),
-        Some(lash.gateway.bearer_token(lash.gateway.local_credential(random))),
-        None,
-    ) else {
-        return 17u64
+    // The place has one seat and frees it only after the submit client's close arrives.
+    let seated_by = std.clock.deadline_after_ms(host.mono_ns(clock), WITHIN_MS)
+    let mut seated: Option[runner.fixture.Client] = None
+    while option.is_none(seated) {
+        match runner.fixture.client_dial(
+            tasks,
+            runner.client.worker_cost(SocketWorkers),
+            dialer,
+            clock,
+            random,
+            keys,
+            clone(wire().socket),
+            Some(lash.gateway.bearer_token(lash.gateway.local_credential(random))),
+            None,
+        ) {
+            Ok(take c) => {
+                seated = Some(take c)
+            },
+            Error(
+                Closed,
+            ) if host.mono_ns(clock) < seated_by => std.clock.sleep_ns(clock, 1000000u64),
+            Error(_) => return 17u64
+        }
     }
+    let lingering = option.unwrap(take seated)
     let _ = take lease
     let (
         unloaded,

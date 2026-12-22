@@ -5,7 +5,7 @@ pkg_v1.Package(
     charge: ChargeV1,
     sources: [("main.hirsel", "main")],
     dependencies: [
-        ("notes", Path(package: "local/notes", major: 1, path: "../notes", authority: [Dir, Net, Clock, Random, Telemetry, Tasks, Stdout, Secret, Cred, Stderr, Args])),
+        ("notes", Path(package: "local/notes", major: 1, path: "../notes", authority: [Dir, Net, Clock, Random, Telemetry, Tasks, Stdout, Secret, Cred, Stderr, Args, Places])),
         ("lash", Path(package: "hirsel.ai/lash", major: 2, path: "../harness", authority: [Dir, Net, Clock, Random, Telemetry, Tasks, Stdout, Secret, Cred, Places, Seed])),
         ("std", Toolchain(package: "std", major: 1, authority: [])),
         ("store", Toolchain(package: "store", major: 1, authority: [])),

@@ -888,7 +888,7 @@ pub type Endpoint {
 pub type Provider {
     model: Model,
     endpoint: Endpoint,
-    key: Secret,
+    key: Secret[Bytes],
     bounds: Bounds,
     deadline_ms: u64
 }
@@ -1053,6 +1053,7 @@ fn connect_provider(
             p.endpoint.authority,
             name,
             trust,
+            PublicWeb1,
             clock,
             deadline,
         ),

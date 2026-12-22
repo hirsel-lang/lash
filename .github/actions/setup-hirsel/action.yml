@@ -1,72 +1,32 @@
-name: Build the pinned Hirsel main toolchain
-description: Build the Linux toolchain from its exact source revision and verify the locked library closure.
+name: Set up Hirsel and the locked packages
+description: Install the checksum-pinned Direct toolchain and import the vendored library closure.
 inputs:
   proofs:
-    description: Keep the matching Hirsel sources for Lean extraction
-    default: 'false'
-  fleet:
-    description: Include the Fleet host and deployment helpers
+    description: Fetch the Hirsel sources in hirsel.rev for Lean extraction
     default: 'false'
 runs:
   using: composite
   steps:
-    - shell: bash
+    - uses: hirsel-lang/.github/.github/actions/setup-hirsel-direct@7d85b066bb2c0748cc04f6eebf549bb0210d7cbd
+    - if: inputs.proofs == 'true'
+      shell: bash
       run: |
         set -euo pipefail
         rev=$(cat hirsel.rev)
         [[ $rev =~ ^[0-9a-f]{40}$ ]]
-        echo "HIRSEL_REV=$rev" >> "$GITHUB_ENV"
-        target=hirsel-toolchain-linux-dist-package-images
-        if [[ "$FLEET" == true ]]; then target=hirsel-toolchain-linux-dist; fi
-        echo "HIRSEL_TARGET=$target" >> "$GITHUB_ENV"
-      env:
-        FLEET: ${{ inputs.fleet }}
-    - name: Restore the source build
-      id: kit
-      uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
-      with:
-        path: ${{ runner.temp }}/hirsel-kit
-        key: ${{ env.HIRSEL_TARGET }}-x64-${{ env.HIRSEL_REV }}-${{ hashFiles('.github/actions/setup-hirsel/action.yml') }}
-    - if: steps.kit.outputs.cache-hit != 'true' || inputs.proofs == 'true'
-      shell: bash
-      run: |
-        set -euo pipefail
-        cd "$RUNNER_TEMP"
-        git init -q hirsel-source
-        cd hirsel-source
-        git fetch --depth=1 https://github.com/hirsel-lang/hirsel.git "$HIRSEL_REV"
-        git checkout --detach FETCH_HEAD
-        test "$(git rev-parse HEAD)" = "$HIRSEL_REV"
-    - if: steps.kit.outputs.cache-hit != 'true'
-      shell: bash
-      run: |
-        set -euo pipefail
-        sudo apt-get update
-        sudo apt-get install -y bubblewrap lld python3-venv zstd
+        git init -q "$RUNNER_TEMP/hirsel-source"
         cd "$RUNNER_TEMP/hirsel-source"
-        rustup toolchain install --no-self-update
-        cargo fetch --locked
-        python3 tools/buck2/prepare.py --local
-        kit=$(.buck2/bin/buck2 build --show-simple-output "//:$HIRSEL_TARGET")
-        test -x "$kit/hirsel"
-        root="$RUNNER_TEMP/hirsel-kit"
-        cp -a "$(realpath "$kit")" "$root"
-        if [[ "$HIRSEL_TARGET" == hirsel-toolchain-linux-dist-package-images ]]; then
-          places=$(.buck2/bin/buck2 build --show-simple-output '//:hirsel-toolchain-linux-dist-helpers[places_harness]')
-          pack=$(.buck2/bin/buck2 build --show-simple-output //:hirsel-cli-bin-hirsel-pack-host)
-          chmod u+w "$root" "$root/libexec" "$root/libexec/hirsel"
-          install -m755 "$places/places_harness" "$root/libexec/hirsel/places_harness"
-          install -m755 "$pack" "$root/libexec/hirsel/pack_host"
-        fi
-    - name: Verify the workspace against the locked packages
+        git fetch --depth=1 https://github.com/hirsel-lang/hirsel.git "$rev"
+        git checkout --detach FETCH_HEAD
+        test "$(git rev-parse HEAD)" = "$rev"
+    - name: Import the locked packages
       shell: bash
       run: |
         set -euo pipefail
-        root="$RUNNER_TEMP/hirsel-kit"
         export HIRSEL_CACHE_DIR="$RUNNER_TEMP/lash-cache"
-        "$root/hirsel" --version
-        "$root/hirsel" vendor import . --archive vendor/lash.hpkg-set --package-store "$HIRSEL_CACHE_DIR/packages"
-        "$root/hirsel" fetch . --frozen
-        echo "$root" >> "$GITHUB_PATH"
-        echo "HIRSEL_HOME=$root" >> "$GITHUB_ENV"
+        hirsel --version
+        # Vendor paths must stay beneath the working directory.
+        workspace=${PWD#/}
+        (cd / && hirsel vendor import "$workspace" --archive "$workspace/vendor/lash.hpkg-set" --package-store "${HIRSEL_CACHE_DIR#/}/packages")
+        hirsel fetch . --frozen
         echo "HIRSEL_CACHE_DIR=$HIRSEL_CACHE_DIR" >> "$GITHUB_ENV"

@@ -5,8 +5,8 @@ pkg_v1.Package(
     charge: ChargeV1,
     sources: [("main.hirsel", "main"), ("router.hirsel", "main"), ("chat.hirsel", "main"), ("fork.hirsel", "main"), ("native.hirsel", "main"), ("trial.hirsel", "main")],
     dependencies: [
-        ("session", Path(package: "local/lash_session", major: 1, path: "../lash_session", authority: [Dir, Net, Clock, Random, Telemetry, Tasks, Stdout, Secret, Cred, Stderr, Args, Seed])),
-        ("notes", Path(package: "local/notes", major: 1, path: "../notes", authority: [Dir, Net, Clock, Random, Telemetry, Tasks, Stdout, Secret, Cred, Stderr, Args])),
+        ("session", Path(package: "local/lash_session", major: 1, path: "../lash_session", authority: [Dir, Net, Clock, Random, Telemetry, Tasks, Stdout, Secret, Cred, Stderr, Args, Seed, Places])),
+        ("notes", Path(package: "local/notes", major: 1, path: "../notes", authority: [Dir, Net, Clock, Random, Telemetry, Tasks, Stdout, Secret, Cred, Stderr, Args, Places])),
         ("lash", Path(package: "hirsel.ai/lash", major: 2, path: "../harness", authority: [Dir, Net, Clock, Random, Telemetry, Tasks, Stdout, Secret, Cred, Places, Seed])),
         ("std", Toolchain(package: "std", major: 1, authority: [])),
         ("store", Toolchain(package: "store", major: 1, authority: [])),
@@ -22,6 +22,7 @@ pkg_v1.Package(
         Net(Connect(cidr: "127.0.0.0/8", first_port: 1, last_port: 65535)),
         Secret(parameter: "gateway_token", source: Sealed("lash_gateway_token"), policy: "mac"),
         Secret(parameter: "jwt_secret", source: Sealed("lash_jwt"), policy: "verify"),
+        Places(parameter: "sessions", class: "sessions"),
     ]))),
     tests: Some(Tests(
         sources: [("fork_laws.hirsel", "main")],

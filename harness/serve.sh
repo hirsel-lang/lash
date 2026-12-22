@@ -16,7 +16,7 @@ fi
 net='Listen 127.0.0.0/8 0-65535;Connect 127.0.0.0/8 0-65535'
 if [[ "$mode" == --scripted ]]; then
     # The demo removes this directory on exit. Build persistent maps with hirsel debug bundle.
-    entry=(--entry local/lash_dev_serve@1/main/scripted --backend cranelift --no-debug-bundle)
+    entry=(--entry local/lash_dev_serve@1/main/scripted --backend direct --no-debug-bundle)
 elif [[ "$mode" == --responses ]]; then
     : "${OPENAI_API_KEY:?Set OPENAI_API_KEY for the Responses project}"
     : "${OPENAI_PROJECT:?Set OPENAI_PROJECT to a project id}"

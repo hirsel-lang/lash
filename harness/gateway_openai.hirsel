@@ -1,7 +1,7 @@
 pub fn verified_openai(
     clock: Clock,
-    token_key: Secret,
-    jwt_key: Secret,
+    token_key: Secret[Bytes],
+    jwt_key: Secret[Bytes],
     auth: Bytes,
     signed_user: Option[Bytes],
 ) -> Result[(store.Caller, Bytes), u16] waits {

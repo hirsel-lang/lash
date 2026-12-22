@@ -189,7 +189,7 @@ fn listen(
 fn boot(
     h: Host,
     model: String,
-    upstream: Option[(Addr, Secret, Option[String])],
+    upstream: Option[(Addr, Secret[Bytes], Option[String])],
 ) -> Result[(), Exit] waits {
     let hub = lash.preview.start(h.tasks, 1048576u64, 4096u64)
     let live = match upstream {
@@ -255,7 +255,7 @@ pub fn main(
     network: Net,
     telemetry: Telemetry,
     settings: Env,
-    api_key: Secret,
+    api_key: Secret[Bytes],
 ) -> Result[(), Exit] waits {
     let model = match env.get(settings, "OPENROUTER_MODEL") {
         Ok(Some(name)) => string.from(name),
@@ -288,7 +288,7 @@ pub fn responses(
     network: Net,
     telemetry: Telemetry,
     settings: Env,
-    api_key: Secret,
+    api_key: Secret[Bytes],
 ) -> Result[(), Exit] waits {
     let Ok(Some(scope)) = env.get(settings, "LASH_RESPONSES") else {
         return notes.main.quit(out, "Missing project and model.")
@@ -322,7 +322,7 @@ fn connect_provider(
     h: Host,
     model: String,
     project: Option[String],
-    api_key: Secret,
+    api_key: Secret[Bytes],
 ) -> Result[(), Exit] waits {
     let authority = if project == None {
         notes.main.OPENROUTER

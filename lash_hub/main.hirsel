@@ -1,7 +1,7 @@
 type App: send {
     sessions: places.Places,
-    token: Secret,
-    jwt: Secret,
+    token: Secret[Bytes],
+    jwt: Secret[Bytes],
     router: Sender[RouterRequest],
     inbox: Option[Receiver[StoreRequest]],
     delivery: Option[Receiver[Delivery]],
@@ -74,7 +74,14 @@ fn models(
 fn wire(app: App, reach: places.Reach, token: Bytes) -> Result[runner.client.Client, u16] waits {
     let source = runner.credential.fixed(clone(token))
     let keys = runner.client.entry_keys(code.describe(session.main.place)) ?=> |_| 503u16
-    let route = runner.wire_client.place_route(app.sessions, app.net, reach, System, places.wire)
+    let route = runner.wire_client.place_route(
+        app.sessions,
+        app.net,
+        reach,
+        System,
+        PublicWeb1,
+        places.wire,
+    )
     Ok(
         runner.client.open(
             app.tasks,
@@ -138,62 +145,33 @@ fn place(mut reg: runner.Registry[Bytes, Tables]) -> Result[(), runner.RegisterE
     )
 }
 
-fn http(
-    take seed: App,
-    errors: Stderr,
-    take policy: runner.ServicePolicy,
-) -> runner.PlaceHttp[Bytes, Tables, App] {
-    let mut raw: std.router.Builder[
-        runner.HttpConnection[Bytes, Tables, App],
-    ] = std.router.builder()
-    result.unwrap(std.router.add(mut raw, "GET", "/health", std.router.raw(health)))
-    result.unwrap(std.router.add(mut raw, "GET", "/v1/models", std.router.raw(models)))
-    result.unwrap(std.router.add(mut raw, "GET", "/sessions", std.router.raw(native_route)))
-    result
-        .unwrap(std.router.add(
-        mut raw,
-        "GET",
+const HTTP_SERVER_BYTES: u64 = 268435456u64
+
+const HTTP_STATE_BYTES: u64 = 2097152u64
+
+const HTTP_REQUEST_BYTES: u64 = 8388608u64
+
+const HTTP_FRAME_BYTES: u64 = 65536u64
+
+const HTTP_STREAM_QUEUE: u64 = 4u64
+
+const BIND_BYTES: u64 = 65536u64
+
+const MINT_BYTES: u64 = 4096u64
+
+fn native_paths() -> List[String] {
+    [
+        "/sessions",
         "/sessions/{session}/status",
-        std.router.raw(native_route),
-    ))
-    result
-        .unwrap(std.router.add(
-        mut raw,
-        "GET",
         "/sessions/{session}/history",
-        std.router.raw(native_route),
-    ))
-    result
-        .unwrap(std.router.add(
-        mut raw,
-        "GET",
         "/sessions/{session}/entries/{at}",
-        std.router.raw(native_route),
-    ))
-    result
-        .unwrap(std.router.add(
-        mut raw,
-        "GET",
         "/sessions/{session}/tree",
-        std.router.raw(native_route),
-    ))
-    result
-        .unwrap(std.router.add(
-        mut raw,
-        "GET",
         "/sessions/{session}/waits",
-        std.router.raw(native_route),
-    ))
-    result.unwrap(std.router.add(mut raw, "POST", "/v1/trials", std.router.raw(trial_post)))
-    result.unwrap(std.router.add(mut raw, "GET", "/v1/trials/{trial}", std.router.raw(trial_get)))
-    result
-        .unwrap(std.router.add(
-        mut raw,
-        "POST",
-        "/v1/chat/completions",
-        runner.http_stream_route(chat_route, Some(4194304u64), 4194304u64),
-    ))
-    let limits = std.http.Config(
+    ]
+}
+
+fn http_limits() -> std.http.Config {
+    std.http.Config(
         sockets_max: 4u64,
         http_max: 4u64,
         upgrades_max: 0u64,
@@ -224,6 +202,109 @@ fn http(
         heartbeat_ms: 1000u64,
         lease: std.stream.DEFAULT_LEASE,
     )
+}
+
+fn http_relay() -> runner.RelayConfig {
+    runner.RelayConfig(http_max: 4u64, sends_max: 4u64, positions_max: 4u64, arg_max: 131072u64)
+}
+
+// The route order is the registration order in `http`.
+fn http_fact() -> runner.GroupFact {
+    let l = http_limits()
+    let r = http_relay()
+    let mut routes: List[
+        (String, String, Bytes),
+    ] = [
+        ("GET", "/health", clone(code.identity(code.describe(health)))),
+        ("GET", "/v1/models", clone(code.identity(code.describe(models)))),
+    ]
+    for path in native_paths() {
+        let id = clone(code.identity(code.describe(native_route)))
+        list.push(mut routes, ("GET", string.from(path), take id))
+    }
+    list.push(mut routes, ("POST", "/v1/trials", clone(code.identity(code.describe(trial_post)))))
+    list.push(
+        mut routes,
+        ("GET", "/v1/trials/{trial}", clone(code.identity(code.describe(trial_get)))),
+    )
+    list.push(
+        mut routes,
+        ("POST", "/v1/chat/completions", clone(code.identity(code.describe(chat_route)))),
+    )
+    runner.GroupFact(
+        mode: "HTTP",
+        identities: [
+            clone(code.identity(code.describe(connect))),
+            clone(code.identity(code.describe(drive_stream))),
+            clone(code.identity(code.describe(serve_store))),
+        ],
+        routes: take routes,
+        entries: list.new(),
+        limits: [
+            ("sockets_max", l.sockets_max),
+            ("http_max", l.http_max),
+            ("upgrades_max", l.upgrades_max),
+            ("conns_max", l.conns_max),
+            ("ip_sockets_max", l.ip_sockets_max),
+            ("refuse_max", l.refuse_max),
+            ("refuse_ms", l.refuse_ms),
+            ("inbox_cap", l.inbox_cap),
+            ("head_max", l.head_max),
+            ("fields_max", l.fields_max),
+            ("pipeline_max", l.pipeline_max),
+            ("body_inline", l.body_inline),
+            ("body_max", l.body_max),
+            ("out_cap", l.out_cap),
+            ("handler_bytes", l.handler_bytes),
+            ("first_head_ms", l.first_head_ms),
+            ("idle_ms", l.idle_ms),
+            ("head_ms", l.head_ms),
+            ("body_ms", l.body_ms),
+            ("handler_ms", l.handler_ms),
+            ("write_ms", l.write_ms),
+            ("drain_ms", l.drain_ms),
+            ("linger_ms", l.linger_ms),
+            ("drain_max", l.drain_max),
+            ("streams_max", l.streams_max),
+            ("state_max", l.state_max),
+            ("reads_max", l.reads_max),
+            ("heartbeat_ms", l.heartbeat_ms),
+            ("relay.http_max", r.http_max),
+            ("relay.sends_max", r.sends_max),
+            ("relay.positions_max", r.positions_max),
+            ("relay.arg_max", r.arg_max),
+            ("server_bytes", HTTP_SERVER_BYTES),
+            ("state_bytes", HTTP_STATE_BYTES),
+            ("request_bytes", HTTP_REQUEST_BYTES),
+            ("frame_bytes", HTTP_FRAME_BYTES),
+            ("stream_queue", HTTP_STREAM_QUEUE),
+        ],
+        slots: [1u32, 2u32, 3u32, 5u32, 6u32, 7u32, 8u32, 9u32],
+    )
+}
+
+fn http(
+    take seed: App,
+    errors: Stderr,
+    take policy: runner.ServicePolicy,
+) -> runner.PlaceHttp[Bytes, Tables, App] {
+    let mut raw: std.router.Builder[
+        runner.HttpConnection[Bytes, Tables, App],
+    ] = std.router.builder()
+    result.unwrap(std.router.add(mut raw, "GET", "/health", std.router.raw(health)))
+    result.unwrap(std.router.add(mut raw, "GET", "/v1/models", std.router.raw(models)))
+    for path in native_paths() {
+        result.unwrap(std.router.add(mut raw, "GET", path, std.router.raw(native_route)))
+    }
+    result.unwrap(std.router.add(mut raw, "POST", "/v1/trials", std.router.raw(trial_post)))
+    result.unwrap(std.router.add(mut raw, "GET", "/v1/trials/{trial}", std.router.raw(trial_get)))
+    result
+        .unwrap(std.router.add(
+        mut raw,
+        "POST",
+        "/v1/chat/completions",
+        runner.http_stream_route(chat_route, Some(4194304u64), 4194304u64),
+    ))
     let mut serving: runner.PlaceHttp[
         Bytes,
         Tables,
@@ -233,20 +314,15 @@ fn http(
         app: runner.HttpApp(seed: take seed, connect: connect, drive: Some(drive_stream)),
         managed: list.new(),
         fallback: None,
-        http: take limits,
+        http: http_limits(),
         err: errors,
-        relay: runner.RelayConfig(
-            http_max: 4u64,
-            sends_max: 4u64,
-            positions_max: 4u64,
-            arg_max: 131072u64,
-        ),
-        server_bytes: Some(268435456u64),
-        state_bytes: Some(2097152u64),
-        request_bytes: Some(8388608u64),
+        relay: http_relay(),
+        server_bytes: Some(HTTP_SERVER_BYTES),
+        state_bytes: Some(HTTP_STATE_BYTES),
+        request_bytes: Some(HTTP_REQUEST_BYTES),
         subscription_read_bytes: None,
-        frame_bytes: Some(65536u64),
-        stream_queue: Some(4u64),
+        frame_bytes: Some(HTTP_FRAME_BYTES),
+        stream_queue: Some(HTTP_STREAM_QUEUE),
         services: runner.no_services(),
     )
     runner.installed_worker(mut serving, take policy, serve_store, 4194304u64)
@@ -260,36 +336,112 @@ fn session_config() -> runner.WireConfig {
     take session
 }
 
-fn place_setup[S: send](
+// Slots are the parameter positions of `serve`.
+fn startup() -> FrozenBytes {
+    let mut plan = runner.empty_startup(1048576u64, 4u64, Some(8388608u64))
+    plan
+        .needs = [
+        runner.ProviderNeed(
+            slot: 1u32,
+            kind: "Clock",
+            purpose: "http",
+            operations: ["mono_ns", "wall_ms"],
+        ),
+        runner.ProviderNeed(slot: 2u32, kind: "Random", purpose: "http", operations: ["fill"]),
+        runner.ProviderNeed(slot: 3u32, kind: "Tasks", purpose: "http", operations: ["spawn"]),
+        runner.ProviderNeed(slot: 5u32, kind: "Stderr", purpose: "http", operations: ["write"]),
+        runner.ProviderNeed(slot: 6u32, kind: "Net", purpose: "http", operations: ["connect"]),
+        runner.ProviderNeed(
+            slot: 7u32,
+            kind: "Secret",
+            purpose: "http",
+            operations: ["hmac_sha256", "share"],
+        ),
+        runner.ProviderNeed(
+            slot: 8u32,
+            kind: "Secret",
+            purpose: "http",
+            operations: ["hmac_sha256", "share"],
+        ),
+        runner.ProviderNeed(
+            slot: 9u32,
+            kind: "Places",
+            purpose: "http",
+            operations: [
+                "ensure",
+                "ensure_from",
+                "inspect",
+                "list",
+                "resolve",
+                "resolve_cut",
+                "within",
+            ],
+        ),
+    ]
+    plan
+        .wire = Some(runner.GroupFact(
+        mode: "DeadlineOnly",
+        identities: [clone(code.identity(code.describe(bind_store)))],
+        routes: list.new(),
+        entries: list.new(),
+        limits: [("bind_bytes", BIND_BYTES), ("bind_steps", runner.DEFAULT_STEPS)],
+        slots: list.new(),
+    ))
+    plan.http = Some(http_fact())
+    plan
+        .bind = Some(runner.MintFact(
+        identity: clone(code.identity(code.describe(mint_store))),
+        mint_bytes: MINT_BYTES,
+        mint_steps: runner.DEFAULT_STEPS,
+        slots: list.new(),
+    ))
+    runner.freeze_startup(Fixed(take plan))
+}
+
+type ServeInputs: send {
+    app: App,
+    errors: Stderr,
+    policy: runner.ServicePolicy,
+    token: Bytes,
+}
+
+fn provide(
+    _plan: runner.Closed,
+    take inputs: ServeInputs,
+) -> Result[runner.StartupLive[Bytes, Tables, Bytes, App], Exit] {
+    let ServeInputs(app: take app, errors, policy: take policy, token: take token) = take inputs
+    Ok(runner.StartupLive(
+        wire: Some(runner.wire(code.describe(bind_store), BIND_BYTES, runner.DEFAULT_STEPS)),
+        http: Some(http(take app, errors, take policy)),
+        author: None,
+        members: None,
+        attempt: None,
+        bind: Some(runner.LiveMint(seed: take token, mint: code.describe(mint_store))),
+        claim: None,
+        call: None,
+    ))
+}
+
+fn place_setup(
     dir: Dir,
     clock: Clock,
     random: Random,
     tasks: Tasks,
     args: Args,
-    take grants: Option[runner.Grants[Bytes, Tables, S]],
-    take http: Option[runner.PlaceHttp[Bytes, Tables, App]],
-) -> Result[runner.HostedConfig[Bytes, Tables, S, App], Exit] {
-    Ok(runner.HostedConfig(
+) -> Result[runner.HostedBase[Bytes, Tables], Exit] {
+    Ok(runner.HostedBase(
         directory: dir,
         sizes: store.default_settings(),
         selection: runner.launch_selection(args)?,
         place: code.describe(place),
-        n_place: 1048576u64,
         schema: code.describe(declare_chats),
         session: session_config(),
-        max_sessions: 4u64,
         proxies: list.new(),
-        publisher_bytes: Some(8388608u64),
         tasks,
         clock,
         random,
         stop: runner.Stop(lag_ms: 0u64, grace_ms: 2000u64),
-        wire: Some(runner.wire(code.describe(bind_store), 65536u64, runner.DEFAULT_STEPS)),
-        grants: take grants,
-        triggers: None,
         idle: None,
-        http: take http,
-        members: None,
     ))
 }
 
@@ -301,8 +453,8 @@ pub fn main(
     args: Args,
     errors: Stderr,
     net: Net,
-    gateway_token: Secret,
-    jwt_secret: Secret,
+    gateway_token: Secret[Bytes],
+    jwt_secret: Secret[Bytes],
     sessions: places.Places,
 ) -> Result[(), Exit] waits {
     let Some(
@@ -311,12 +463,16 @@ pub fn main(
         clock,
         code.describe(place),
         code.describe(declare_chats),
+        code.describe(startup),
         code.describe(serve),
     )? else {
         return Ok(())
     }
-    let none: Option[runner.Grants[Bytes, Tables, ()]] = None
-    runner.store_hosted(place_setup(data, clock, random, tasks, args, take none, None)?)
+    runner.store_hosted(
+        place_setup(data, clock, random, tasks, args)?,
+        args,
+        code.describe(startup),
+    )
 }
 
 fn serve(
@@ -327,8 +483,8 @@ fn serve(
     args: Args,
     errors: Stderr,
     net: Net,
-    gateway_token: Secret,
-    jwt_secret: Secret,
+    gateway_token: Secret[Bytes],
+    jwt_secret: Secret[Bytes],
     sessions: places.Places,
     entry: places.ServingEntry,
 ) -> Result[(), Exit] waits {
@@ -370,33 +526,14 @@ fn serve(
         token: secret.share(gateway_token),
         jwt: secret.share(jwt_secret),
     )
-    let grants: runner.Grants[
-        Bytes,
-        Tables,
-        Bytes,
-    ] = runner.Grants(
-        attempt: None,
-        call: None,
-        claim: None,
-        bind: Some(runner.Mint(
-            seed: take service_token,
-            mint: mint_store,
-            mint_bytes: 4096u64,
-            mint_steps: runner.DEFAULT_STEPS,
-        )),
-    )
-    let serving = runner.serve_hosted(
+    let serving = runner.serve_checked(
         entry,
         args,
-        place_setup(
-            data,
-            clock,
-            random,
-            tasks,
-            args,
-            Some(take grants),
-            Some(http(take app, errors, take policy)),
-        )?,
+        place_setup(data, clock, random, tasks, args)?,
+        code.describe(startup),
+        code.describe(provide),
+        ServeInputs(app: take app, errors, policy: take policy, token: take service_token),
+        None,
     )
     let _ = task.cancel_join(take source_task)
     stop_router(take router)

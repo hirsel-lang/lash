@@ -2,7 +2,7 @@
 
 `lash.hpkg-set` is the output of `hirsel vendor . --archive vendor/lash.hpkg-set`.
 It contains the published library frames referenced by [hirsel.lock](../hirsel.lock).
-The [harness manifest](../harness/hirsel.hcfg) uses `Store` locators because
+The [harness manifest](../harness/hirsel.hdata) uses `Store` locators because
 the preview registry lacks some of these encoding 7 roots. Follow the
 [import instructions](../README.md#the-hirsel-toolchain) before using a new
 cache. Import checks the exact lock and every library before admitting it.
@@ -14,8 +14,8 @@ Never edit the binary or lock manually.
 
 The source of the toolchain libraries is the Hirsel revision in
 [hirsel.rev](../hirsel.rev). The additional encoding 7 inputs come from
-hirsel-lang/unicode at 0f516a3, regex at 5402d00, jsonschema at b052898,
-mcp at 1ab7fcc and search at bf9f41d. Their dependency roots were updated
+hirsel-lang/unicode at 15a2dd4, regex at b35542b, jsonschema at 7764f06,
+mcp at a5bbd0b and search at 719388f. Their dependency roots were updated
 for the new encoding. The exact json_value frame and all transitive roots
 are identified in the lock.
 
