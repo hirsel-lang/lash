@@ -340,7 +340,7 @@ fn advance(
     take wake: runner.park.ParkId,
 ) -> Result[(), lash.Refused] {
     let w = wired()?
-    lash.advance_park(mut tx, h, gated_agent(), w, take wake)
+    lash.advance_park(mut tx, h, gated_agent(), w, wake)
 }
 
 fn effect(
@@ -355,7 +355,7 @@ fn effect(
     let Some(ctx) = view g.context else {
         fail("only an attempt's G reaches an effect; a bind's G has no trigger context")
     }
-    lash.effect(ctx, g.handles, g, take key, gated_agent(), code.describe(settle), take target)
+    lash.effect(ctx, g.handles, g, take key, gated_agent(), code.describe(settle), target)
 }
 
 fn settle(

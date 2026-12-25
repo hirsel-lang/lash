@@ -447,7 +447,7 @@ fn store_entry(mut tx: store.Tx, h: Handles, at: u64, e: Entry) -> Result[(), Re
                 AssistantCalls(clone(a.calls))
             }
             kept(store.put(mut tx, h.views, at + 1u64, shown))?
-            return kept(store.put(mut tx, h.entry_details, at, take detail))
+            return kept(store.put(mut tx, h.entry_details, at, detail))
         },
         ToolResult(_, o, p) => {
             let ToolEvent(_, _, text, _) = view shown else {
@@ -485,7 +485,7 @@ fn store_entry(mut tx: store.Tx, h: Handles, at: u64, e: Entry) -> Result[(), Re
                 return Ok(())
             }
             let detail = pack_result_detail(take raw, take rendered)
-            return kept(store.put(mut tx, h.entry_details, at, take detail))
+            return kept(store.put(mut tx, h.entry_details, at, detail))
         },
         _ => return Error(Malformed("entry view")),
     }
@@ -1416,7 +1416,7 @@ fn try_put_compact_sealed(
             int.truncate(pos),
             int.truncate(key.ordinal),
         ))
-        store.put(mut tx, h.effect_slots, sk, take raw)?
+        store.put(mut tx, h.effect_slots, sk, raw)?
         return Ok(true)
     }
     if option.is_some(e.call) {
@@ -1453,7 +1453,7 @@ fn try_put_compact_sealed(
         int.truncate(e.reserve),
         flags,
     ))
-    store.put(mut tx, h.effect_slots, sk, take raw)?
+    store.put(mut tx, h.effect_slots, sk, raw)?
     Ok(true)
 }
 
@@ -1529,7 +1529,7 @@ fn put_effect_progress(
                             int.truncate(at),
                             int.truncate(dispatches),
                         ))
-                        return store.put(mut tx, h.effect_slots, slot_k, take encoded_slot)
+                        return store.put(mut tx, h.effect_slots, slot_k, encoded_slot)
                     },
                     (
                         SealedTool(tpl, tail, _, tver, tidx, asst_pos, ord),
@@ -1546,7 +1546,7 @@ fn put_effect_progress(
                             asst_pos,
                             ord,
                         ))
-                        return store.put(mut tx, h.effect_slots, slot_k, take encoded_slot)
+                        return store.put(mut tx, h.effect_slots, slot_k, encoded_slot)
                     },
                     _ => (),
                 }

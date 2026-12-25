@@ -282,7 +282,7 @@ pub fn discover(
     ) {
         Ok(take pages) => take pages,
         Error(InvalidMessage) => return Error(Refused("invalid MCP tool list")),
-        Error(take issue) => return Error(wire_fault(take issue)),
+        Error(take issue) => return Error(wire_fault(issue)),
     }
     match listing(server, pages) {
         Ok(take rows) => Ok(take rows),
@@ -382,7 +382,7 @@ pub fn call(
             },
         ),
         fn(take issue) -> lash.Fault {
-            wire_fault(take issue)
+            wire_fault(issue)
         },
     )?
     result_text(reply.body)

@@ -65,7 +65,7 @@ fn mcp_blob_advance(
     caller: store.Caller,
     take wake: runner.park.ParkId,
 ) -> Result[(), lash.Refused] {
-    lash.advance_park(mut tx, h, mcp_blob_agent(), mcp_blob_wiring()?, take wake)
+    lash.advance_park(mut tx, h, mcp_blob_agent(), mcp_blob_wiring()?, wake)
 }
 
 fn mcp_blob_effect(
@@ -902,7 +902,7 @@ fn reconcile_advance(
     caller: store.Caller,
     take wake: runner.park.ParkId,
 ) -> Result[(), lash.Refused] {
-    lash.advance_park(mut tx, h, reconcile_agent(), reconcile_wired()?, take wake)
+    lash.advance_park(mut tx, h, reconcile_agent(), reconcile_wired()?, wake)
 }
 
 fn reconcile_effect(

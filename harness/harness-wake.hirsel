@@ -151,7 +151,7 @@ fn ensure_run_deadline(
         if a.id == run_id {
             let mut next = take a
             next.deadline = Some(dl)
-            kept(put_active_row(mut tx, h, take next))?
+            kept(put_active_row(mut tx, h, next))?
             if let Some(_) = kept(store.fetch(tx, h.run_deadlines, run_id))? {
                 let _ = kept(store.delete(mut tx, h.run_deadlines, run_id))?
             }
@@ -172,7 +172,7 @@ fn clear_run_deadline_row(
             found = a.deadline
             let mut next = take a
             next.deadline = None
-            kept(put_active_row(mut tx, h, take next))?
+            kept(put_active_row(mut tx, h, next))?
         }
     }
     if let Some(d) = kept(store.fetch(tx, h.run_deadlines, run_id))? {

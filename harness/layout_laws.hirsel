@@ -144,7 +144,7 @@ fn test_ordered_answers_roundtrip(clock: Clock, random: Random) -> Result[(), St
     let mut settings = runner.triggers.law_options().settings
     settings.pack_bytes = None
     let opening = store.writer_opening(Memory, 268435456u64, settings)
-    let mut db = result.unwrap(store.memory(clock, random, take opening))
+    let mut db = result.unwrap(store.memory(clock, random, opening))
     let h = result.unwrap(store.bind_declaration(mut db, Migrate, declare_tables))
     for overflow in [0u64, 1u64] {
         let wrote = result
@@ -229,7 +229,7 @@ fn test_ordered_answer_privacy(clock: Clock, random: Random) -> Result[(), Strin
     let mut settings = runner.triggers.law_options().settings
     settings.pack_bytes = None
     let opening = store.writer_opening(Memory, 268435456u64, settings)
-    let mut db = result.unwrap(store.memory(clock, random, take opening))
+    let mut db = result.unwrap(store.memory(clock, random, opening))
     let h = result.unwrap(store.bind_declaration(mut db, Migrate, declare_tables))
     let wrote = result
         .unwrap(store.run(

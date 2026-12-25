@@ -846,7 +846,7 @@ fn run_trial(
                 }
             }
             let who = clone(arms[i].identity)
-            let read = match readout(job, mut arms[i].client, who, take turn) {
+            let read = match readout(job, mut arms[i].client, who, turn) {
                 Ok(take r) => take r,
                 Error(take why) => {
                     close_arms(take arms)
@@ -922,7 +922,7 @@ fn create_trial(
     if let Some(take held) = store.fetch(tx, h.trials, clone(key)) ?=> |_| 503u16 {
         return Ok(take held)
     }
-    store.put(mut tx, h.trials, take key, clone(record)) ?=> |_| 503u16
+    store.put(mut tx, h.trials, key, clone(record)) ?=> |_| 503u16
     Ok(take record)
 }
 
@@ -936,7 +936,7 @@ fn save_trial(
         return Error(403u16)
     }
     let (take key, take record) = take pair
-    store.put(mut tx, h.trials, take key, take record) ?=> |_| 503u16
+    store.put(mut tx, h.trials, key, record) ?=> |_| 503u16
     Ok(())
 }
 

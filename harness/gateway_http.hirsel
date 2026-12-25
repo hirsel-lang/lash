@@ -467,8 +467,7 @@ pub fn event_of[V: codec](s: V, name: Option[String]) -> Option[Bytes] {
         return None
     }
     let mut text = string.new()
-    let mut scratch: Bytes = list.new()
-    let Ok(()) = std.json.push_typed(mut text, format, s, mut scratch) else {
+    let Ok(()) = std.json.push_typed(mut text, format, s) else {
         return None
     }
     let mut buffer = std.sse.buffer(string.byte_len(text) + 40u64)

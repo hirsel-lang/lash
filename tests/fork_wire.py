@@ -37,7 +37,9 @@ def build_caller(work):
 """)
     binary = work / "caller"
     subprocess.run([
-        "hirsel", "build", "lash_hub", "--frozen", "--compile-timeout", "30m", "-o", binary,
+        "hirsel", "build", "lash_hub", "--frozen", "--compile-timeout", "30m",
+        "--approve", "sha256:52b1886fc5d4df1fd6787d23e673b39377ac2c44be17aebc39a99dc6eeaa05e4",
+        "-o", binary,
     ], cwd=work, check=True)
     return binary
 

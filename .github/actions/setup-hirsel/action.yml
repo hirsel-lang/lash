@@ -1,5 +1,5 @@
 name: Set up Hirsel and the locked packages
-description: Install the checksum-pinned Hirsel toolchain and import the vendored library closure.
+description: Install the checksum-pinned Hirsel toolchain and fetch the locked library closure.
 inputs:
   proofs:
     description: Fetch the Hirsel sources in hirsel.rev for Lean extraction
@@ -7,10 +7,10 @@ inputs:
 runs:
   using: composite
   steps:
-    - uses: hirsel-lang/.github/.github/actions/setup-hirsel-direct@dbb15e89a188782f4fec8436f1e80099bfcc4144
+    - uses: hirsel-lang/.github/.github/actions/setup-hirsel-direct@0abed190fea63bee3984ef1be3fa6f0f78a05060
       with:
-        seed: bootstrap-ccd1dfb6
-        sha256: abe861cc137cd7ad2eec7a57b116a369d14a0bf628766b9a5f2a165c847eb50d
+        seed: bootstrap-58019dfa
+        sha256: 57c1cc629cdcaf8cb7afcf2c9d92f0f6905f33e3d1feff682e928c16ae15750b
     - if: inputs.proofs == 'true'
       shell: bash
       run: |
@@ -22,14 +22,11 @@ runs:
         git fetch --depth=1 https://github.com/hirsel-lang/hirsel.git "$rev"
         git checkout --detach FETCH_HEAD
         test "$(git rev-parse HEAD)" = "$rev"
-    - name: Import the locked packages
+    - name: Fetch the locked packages
       shell: bash
       run: |
         set -euo pipefail
         export HIRSEL_CACHE_DIR="$RUNNER_TEMP/lash-cache"
         hirsel --version
-        # Vendor paths must stay beneath the working directory.
-        workspace=${PWD#/}
-        (cd / && hirsel vendor import "$workspace" --archive "$workspace/vendor/lash.hpkg-set" --package-store "${HIRSEL_CACHE_DIR#/}/packages")
-        hirsel fetch . --frozen
+        hirsel fetch . --locked
         echo "HIRSEL_CACHE_DIR=$HIRSEL_CACHE_DIR" >> "$GITHUB_ENV"

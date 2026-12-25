@@ -23,7 +23,7 @@ fn law_ensure(
         id,
         seed,
         lash.SessionContext(system: "", parent: None),
-        Process,
+        Packed,
         None,
         law_intent(sessions, step),
     )
@@ -48,7 +48,7 @@ fn test_place_session_lifecycle(sessions: places.Places) -> Result[(), String] w
         return Error("session birth identity")
     }
     let observed = lash.inspect_session(sessions, generation, a, None) ?=> |_| "inspect"
-    if observed.place != first.place || observed.activation != 1u64 {
+    if observed.place != first.place || observed.activation != 0u64 {
         return Error("inspect returned the wrong birth or activation")
     }
     let narrow = places.within(sessions, b"\x01a")
@@ -273,7 +273,7 @@ fn test_place_session_pages(sessions: places.Places) -> Result[(), String] waits
             id,
             seed,
             lash.SessionContext(system: "", parent: None),
-            Process,
+            Packed,
             None,
             intent,
         )

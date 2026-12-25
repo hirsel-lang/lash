@@ -57,9 +57,9 @@ type Host {
 fn helper_directory(data: Dir) -> Result[Dir, u16] waits {
     match std.dir.narrow(data, "helper") {
         Ok(d) => Ok(d),
-        Error(NotFound) => {
-            let _ = std.dir.create_dir(data, "helper")
-            Ok(std.dir.narrow(data, "helper") ?=> |_| 503u16)
+        Error(NotFound) => match std.dir.create_dir(data, "helper") {
+            Ok(()) | Error(Exists) => Ok(std.dir.narrow(data, "helper") ?=> |_| 503u16),
+            Error(_) => Error(503u16),
         },
         Error(_) => Error(503u16),
     }
@@ -301,11 +301,15 @@ pub fn responses(
     if !lash.provider.valid_project(project) || string.byte_len(model) == 0u64 {
         return notes.main.quit(out, "Invalid project or model.")
     }
+    let session = match responses_session(data, scope) {
+        Ok(d) => d,
+        Error(why) => return notes.main.quit(out, why),
+    }
     connect_provider(
         Host(
             out: out,
             input: input,
-            data: data,
+            data: session,
             clock: clock,
             random: random,
             tasks: tasks,
@@ -316,6 +320,39 @@ pub fn responses(
         Some(string.from(project)),
         api_key,
     )
+}
+
+const RESPONSES_BINDING: String = ".responses"
+
+// A Responses directory serves one project and model for its whole life, so a
+// transcript is never reopened under another provider binding.
+pub fn responses_session(data: Dir, scope: String) -> Result[Dir, String] waits {
+    let mut bound = string.new()
+    match std.file.read_string(data, mut bound, RESPONSES_BINDING) {
+        Ok(()) => {
+            if bound != scope {
+                return Error("This directory belongs to another Responses project or model.")
+            }
+        },
+        Error(Io(NotFound)) => {
+            let mut present: List[std.dir.Entry] = list.new()
+            if let Error(_) = std.dir.list(data, mut present, None) {
+                return Error("Could not list the Responses directory.")
+            }
+            if !list.is_empty(present) {
+                return Error("Use an empty directory or an existing Responses directory.")
+            }
+            if let Error(_) = std.file.write(data, RESPONSES_BINDING, string.as_bytes(scope)) {
+                return Error("Could not bind the Responses directory.")
+            }
+        },
+        Error(_) => return Error("Could not read the Responses binding."),
+    }
+    match std.dir.create_dir(data, "session") {
+        Ok(()) | Error(Exists) => {},
+        Error(_) => return Error("Could not create the session directory."),
+    }
+    Ok(std.dir.narrow(data, "session") ?=> |_| "Could not open the session directory.")
 }
 
 fn connect_provider(
@@ -397,9 +434,8 @@ fn controls(h: Host, d: lash.gateway.Door, f: lash.gateway_http.Front) -> () wai
                         lash.CacheDiff,
                     ] = result.unwrap(std.json.interop(IgnoreUnknown))
                     let mut encoded = string.new()
-                    let mut scratch: Bytes = list.new()
-                    result.unwrap(std.json.push_typed(mut encoded, diff_format, diff, mut scratch))
-                    notes.main.emit(h.out, "diff ", take encoded)
+                    result.unwrap(std.json.push_typed(mut encoded, diff_format, diff))
+                    notes.main.emit(h.out, "diff ", encoded)
                 },
                 Error(why) => notes.main.emit(h.out, "control-error ", why),
             }
@@ -547,9 +583,7 @@ fn project_notes(
         List[(u64, String)],
     ] = result.unwrap(std.json.interop(IgnoreUnknown))
     let mut encoded = string.new()
-    let mut scratch: Bytes = list.new()
-    std.json.push_typed(mut encoded, format, notes, mut scratch)
-        ?=> |_| "Could not encode the saved notes."
+    std.json.push_typed(mut encoded, format, notes) ?=> |_| "Could not encode the saved notes."
     Ok(string.into_bytes(take encoded))
 }
 

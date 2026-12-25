@@ -21,15 +21,12 @@ the 0.6.0 package format and Runner protocol `hirsel.17`. The
 [CI setup](.github/actions/setup-hirsel/action.yml) installs the organization's
 checksum-pinned toolchain. To use your own kit, put its directory on PATH.
 
-Import the [vendored libraries](vendor/README.md) once per cache from the
-workspace root. Lash resolves its pinned dependencies from this package store.
-Keep `HIRSEL_CACHE_DIR` set for checks, audits and installs from Git.
+Fetch the locked dependencies once per cache from the workspace root.
+Keep `HIRSEL_CACHE_DIR` set for frozen checks, audits, and builds.
 
 ```sh
 export HIRSEL_CACHE_DIR="$(mktemp -d)"
-workspace=${PWD#/}
-(cd / && hirsel vendor import "$workspace" --archive "$workspace/vendor/lash.hpkg-set" --package-store "${HIRSEL_CACHE_DIR#/}/packages")
-hirsel fetch . --frozen
+hirsel fetch . --locked
 ```
 
 To share Lash with an offline consumer, run
@@ -52,23 +49,20 @@ hirsel check . --frozen
 ```
 
 For a v1 app, update workspace bindings and test selectors to `hirsel.ai/lash@2`,
-regenerate the lock and vendored frames, and use a new Store. Keep the v1
+regenerate the lock, and use a new Store. Keep the v1
 Store with its original binary. There is no in-place history migration.
 
 ## Check and test
 
 ```sh
 hirsel check --workspace . --frozen
+hirsel test harness/serve --all --frozen --rerun --grant Fs
 hirsel test notes --all --frozen --rerun --grant Clock --grant Random --grant Tasks --grant Fs
 hirsel test lash_hub --all --frozen --rerun --grant Clock
 hirsel test harness --all --frozen --rerun --grant Clock --grant Random --grant Telemetry \
   --grant Tasks --grant Fs --grant Env \
   --grant 'Net=Listen 127.0.0.0/8 0-65535;Connect 127.0.0.0/8 0-65535'
 ```
-
-`hirsel test` refuses a run that includes a law taking `places.Places`. Until it
-supplies that handle, select the other harness laws with `--exact`, as
-[the laws workflow](.github/workflows/laws.yml) does.
 
 See [Verifying Lash](tests/VERIFY.md) for recovery traces, simulated transport,
 coverage, failure replay, the TLA+ crash model and Lean proofs of the read budget and usage arithmetic.

@@ -469,5 +469,5 @@ fn start_summary[G: send, App: inert + send](
         AfterCommit,
         None,
     )?
-    kept(put_active_run_with_deadline(mut tx, h, s, id, take run, dl))
+    kept(put_active_run_with_deadline(mut tx, h, s, id, run, dl))
 }

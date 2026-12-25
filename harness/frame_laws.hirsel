@@ -1269,7 +1269,7 @@ fn test_result_detail_zstd_round_trip(
             }
             let mut s = take s0
             s.next_pos = 7u64
-            store.put(mut tx, env.0.session, 0u64, take s) ?=> |_| Storage
+            store.put(mut tx, env.0.session, 0u64, s) ?=> |_| Storage
             Ok(())
         },
     )

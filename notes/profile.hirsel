@@ -246,7 +246,7 @@ fn admitted_agent(
             if !b.used {
                 let mut sealed = take b
                 sealed.used = true
-                store.put(mut tx, h.profile, 0u64, take sealed) ?=> |_| Storage
+                store.put(mut tx, h.profile, 0u64, sealed) ?=> |_| Storage
             }
             p
         },

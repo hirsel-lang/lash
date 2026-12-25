@@ -82,8 +82,7 @@ fn posting(credential: Bytes, s: store.StreamId, p: u64) -> List[std.http_client
 fn json[V: codec](v: V) -> Bytes {
     let format: std.json.Format[V] = result.unwrap(std.json.interop(IgnoreUnknown))
     let mut text = string.new()
-    let mut scratch: Bytes = list.new()
-    result.unwrap(std.json.push_typed(mut text, format, v, mut scratch))
+    result.unwrap(std.json.push_typed(mut text, format, v))
     string.into_bytes(take text)
 }
 

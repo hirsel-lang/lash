@@ -864,7 +864,7 @@ fn live_send(
         deadline_ms: 45000u64,
     )
     emit(live.out, "OpenRouter request attempted", "")
-    let response = lash.provider.send(live.net, g.clock, take p, take body, mut draft)
+    let response = lash.provider.send(live.net, g.clock, p, take body, mut draft)
     match take response {
         Ok(take a) => {
             let hit = a.usage.cache_read
@@ -895,7 +895,7 @@ fn advance(
 ) -> Result[(), lash.Refused] {
     let w = wired()?
     let agent = bound_agent(mut tx, h)?
-    lash.advance_park(mut tx, h.harness, agent, w, take wake)
+    lash.advance_park(mut tx, h.harness, agent, w, wake)
 }
 
 fn effect(
@@ -920,7 +920,7 @@ fn effect(
         take key,
         attempt_agent(notes_agent(g.handles.tables, effect_profile(g)), g),
         code.describe(settle),
-        take target,
+        target,
     )
 }
 
@@ -1039,7 +1039,7 @@ pub fn session_submit_entry(
         return Ok(take prior)
     }
     let receipt = SessionTurn(run: run, before: before, user_pos: pos)
-    store.put(mut tx, h.session_turns, take key, clone(receipt)) ?=> |_| Storage
+    store.put(mut tx, h.session_turns, key, clone(receipt)) ?=> |_| Storage
     Ok(take receipt)
 }
 
@@ -1240,7 +1240,7 @@ fn helper_advance(
     take wake: runner.park.ParkId,
 ) -> Result[(), lash.Refused] {
     let w = helper_wired()?
-    lash.advance_park(mut tx, h, helper_agent(), w, take wake)
+    lash.advance_park(mut tx, h, helper_agent(), w, wake)
 }
 
 fn helper_effect(

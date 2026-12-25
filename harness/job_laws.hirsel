@@ -224,7 +224,7 @@ fn bg_advance(
     take wake: runner.park.ParkId,
 ) -> Result[(), lash.Refused] {
     let w = bg_wired()?
-    lash.advance_park(mut tx, h, bg_agent(), w, take wake)
+    lash.advance_park(mut tx, h, bg_agent(), w, wake)
 }
 
 fn bg_effect(
@@ -276,7 +276,7 @@ fn late_advance(
     take wake: runner.park.ParkId,
 ) -> Result[(), lash.Refused] {
     let w = late_wired()?
-    lash.advance_park(mut tx, h, late_agent(), w, take wake)
+    lash.advance_park(mut tx, h, late_agent(), w, wake)
 }
 
 fn late_effect(
@@ -1140,7 +1140,7 @@ fn job_race(
     } else {
         bg_agent()
     }
-    seed_with(dir, clock, random, tasks, take agent, result.unwrap(bg_wired()))
+    seed_with(dir, clock, random, tasks, agent, result.unwrap(bg_wired()))
     let mut db = result.unwrap(store.open(tasks, dir, clock, random, runner.triggers.law_options()))
     let h = result.unwrap(store.bind_declaration(mut db, Open, lash.declare_tables))
     let who = store.Caller(issuer: 1u8, subject: list.new())

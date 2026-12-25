@@ -196,7 +196,7 @@ fn mark_advance(
     caller: store.Caller,
     take wake: runner.park.ParkId,
 ) -> Result[(), lash.Refused] {
-    lash.advance_park(mut tx, h, mark_agent(), mark_wiring()?, take wake)
+    lash.advance_park(mut tx, h, mark_agent(), mark_wiring()?, wake)
 }
 
 fn mark_effect(

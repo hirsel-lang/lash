@@ -230,7 +230,7 @@ fn law_release_proposal_settles(
     let generation = places.generation(sessions)
     let created = places.Intent(generation, operation: [1u8; 16])
     let reached = match result
-        .unwrap(places.ensure(sessions, b"app", b"seed", Process, None, created)) {
+        .unwrap(places.ensure(sessions, b"app", b"seed", Packed, None, created)) {
         Created(take reach) | Exists(take reach) => take reach,
     }
     let observed = result
@@ -247,7 +247,7 @@ fn law_release_proposal_settles(
     let reason = if changed {
         "the source tree moved after the proposal was filed"
     } else {
-        "the class pins its code"
+        "the Places configuration pins its code"
     }
     let first = match release.publish_step(mut db2, h, a, w, id, target, fates) {
         Ok(Decided(Rejected(why))) => why == reason,
@@ -378,8 +378,8 @@ pub fn law_project_cache_diff(
     list.push(mut s3, "s3")
     diff_is(lash.cache_diff(now_live, same), None, list.new(), false)
         && diff_is(lash.cache_diff(now_live, swapped), None, list.new(), true)
-        && diff_is(lash.cache_diff(now_live, edited), Some("s2"), take s2, false)
-        && diff_is(lash.cache_diff(now_live, inserted), Some("s3"), take s3, false)
+        && diff_is(lash.cache_diff(now_live, edited), Some("s2"), s2, false)
+        && diff_is(lash.cache_diff(now_live, inserted), Some("s3"), s3, false)
 }
 
 @test
@@ -503,7 +503,7 @@ pub fn law_fork_cache_diff(parent: Dir, clock: Clock, random: Random, tasks: Tas
     result.unwrap(std.dir.remove_all(parent, name))
     let mut s1: List[String] = list.new()
     list.push(mut s1, "s1")
-    fork_diff_is(unchanged, None, list.new()) && fork_diff_is(edited, Some("s1"), take s1)
+    fork_diff_is(unchanged, None, list.new()) && fork_diff_is(edited, Some("s1"), s1)
 }
 
 @test

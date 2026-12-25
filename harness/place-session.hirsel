@@ -205,7 +205,7 @@ pub fn find_session(
     id: SessionIdentity,
 ) -> Result[Option[places.Child], places.Refused] waits {
     let key = session_key(id)
-    for take row in take places.list(places.within(sessions, key), generation, None, 1u32)? {
+    for take row in places.list(places.within(sessions, key), generation, None, 1u32)? {
         if row.key == key {
             return Ok(Some(take row))
         }

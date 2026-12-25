@@ -1021,7 +1021,7 @@ fn seal_due(
                 if a.id == key.run {
                     let mut next = take a
                     next.deadline = Some(d)
-                    return kept(put_active_row(mut tx, h, take next))
+                    return kept(put_active_row(mut tx, h, next))
                 }
             }
             kept(store.put(mut tx, h.run_deadlines, key.run, d))?
@@ -1391,7 +1391,7 @@ fn prepare_request_with[G: send, App: inert + send](
     let dl = seal_due_inline(mut tx, h, w, key, take e, wake_due, due, None)?
     run.spend.reserved += a.limits.model_reserve
     run.phase = AwaitingModel(run.round)
-    kept(put_active_run_with_deadline(mut tx, h, s, id, take run, dl))
+    kept(put_active_run_with_deadline(mut tx, h, s, id, run, dl))
 }
 
 // After recording the answer: one member row per returned call, in model
@@ -2293,7 +2293,7 @@ fn resend_reserve(mut tx: store.Tx, h: Handles, id: u64, reserve: u64) -> Result
             let mut spend = expand_spend(next.spend)
             spend.unresolved += reserve
             next.spend = compact_spend(spend)
-            return put_active_row(mut tx, h, take next)
+            return put_active_row(mut tx, h, next)
         }
     }
     let Some(take found) = store.fetch(tx, h.runs, id)? else {

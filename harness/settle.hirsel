@@ -275,7 +275,7 @@ fn settle_in[G: send, App: inert + send](
                 }
             }
             run.phase = AnswerReady(key.round, answered_ms)
-            kept(put_active_run(mut tx, h, s, key.run, take run))?
+            kept(put_active_run(mut tx, h, s, key.run, run))?
             let _ = arm_kick(mut tx, h, w)?
         },
         Some(ModelFailed(take fault)) => {

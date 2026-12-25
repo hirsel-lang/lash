@@ -193,12 +193,11 @@ pub fn settings(
     }
     Ok(platform.local.Settings(
         shards: None,
-        backing: Some(DiskBacking),
+        storage: Some(Disk),
         place_bytes: Some(place_bytes),
         front_bytes: Some(front_bytes),
         units: Some(units),
         sessions: Some(PLACE_SESSIONS),
-        journal: Some(Standalone),
         host: platform.settings_bytes(Some(metadata_bytes), Some(idle_ms)),
     ))
 }
@@ -394,7 +393,10 @@ pub fn delete(d: Door, id: u64) -> Result[(), Refused] waits {
 }
 
 pub fn listing(d: Door) -> List[u64] waits {
-    platform.local.listing(d.host)
+    match platform.local.listing(d.host) {
+        Ok(take ids) => take ids,
+        Error(_) => list.new(),
+    }
 }
 
 // Routes to a session, waking its place if it is unloaded. The lease's status holds the
@@ -459,13 +461,19 @@ pub fn nudge(d: Door, id: u64) -> () waits {
 }
 
 pub fn marks(d: Door, id: u64) -> platform.local.Marks waits {
-    platform.local.marks(d.host, id)
+    match platform.local.marks(d.host, id) {
+        Ok(take m) => take m,
+        Error(_) => platform.local.Marks(ups: 0u64, downs: 0u64, nudges: 0u64),
+    }
 }
 
 // The caller registers before sampling marks. A queued notification is enough
 // because marks contain the cumulative counts.
 pub fn watch_marks(d: Door, id: u64, notify: Sender[()]) -> Option[u64] waits {
-    platform.local.watch_marks(d.host, id, notify)
+    match platform.local.watch_marks(d.host, id, notify) {
+        Ok(token) => Some(token),
+        Error(_) => None,
+    }
 }
 
 pub fn unwatch_marks(d: Door, id: u64, token: u64) -> () waits {
@@ -480,7 +488,10 @@ pub fn await_down(d: Door, id: u64, after: u64) -> Result[u64, Refused] waits {
 // Stops every live session through its graceful stop and answers how each ended.
 pub fn stop(take g: Gateway) -> List[platform.local.Unloaded] waits {
     let Gateway(host: take host, schema: schema) = take g
-    platform.local.stop(take host)
+    match platform.local.stop(take host) {
+        Ok(take ended) => take ended,
+        Error(_) => list.new(),
+    }
 }
 
 // ---- the loopback credential ----

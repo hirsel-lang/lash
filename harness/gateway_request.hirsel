@@ -232,8 +232,7 @@ fn json_text[V: codec](v: V) -> Option[String] {
         return None
     }
     let mut text = string.new()
-    let mut scratch: Bytes = list.new()
-    match std.json.push_typed(mut text, format, v, mut scratch) {
+    match std.json.push_typed(mut text, format, v) {
         Ok(()) => Some(take text),
         Error(_) => None,
     }

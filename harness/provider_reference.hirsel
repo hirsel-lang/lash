@@ -511,7 +511,7 @@ fn ref_openai_body(
             if list.len(req.system) > 0u64 {
                 let mut prompt = string.new()
                 string.join(mut prompt, req.system, "\n\n")
-                ref_role_message(mw, mut messages_out, mut msgs, "system", take prompt)
+                ref_role_message(mw, mut messages_out, mut msgs, "system", prompt)
             }
             for e in req.messages {
                 match e {

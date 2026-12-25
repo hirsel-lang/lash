@@ -209,7 +209,7 @@ fn http_relay() -> runner.RelayConfig {
 }
 
 // The route order is the registration order in `http`.
-fn http_fact() -> runner.GroupFact {
+fn http_fact() -> runner.HttpFact {
     let l = http_limits()
     let r = http_relay()
     let mut routes: List[
@@ -231,55 +231,54 @@ fn http_fact() -> runner.GroupFact {
         mut routes,
         ("POST", "/v1/chat/completions", clone(code.identity(code.describe(chat_route)))),
     )
-    runner.GroupFact(
-        mode: "HTTP",
+    runner.HttpFact(
         identities: [
             clone(code.identity(code.describe(connect))),
             clone(code.identity(code.describe(drive_stream))),
             clone(code.identity(code.describe(serve_store))),
         ],
         routes: take routes,
-        entries: list.new(),
-        limits: [
-            ("sockets_max", l.sockets_max),
-            ("http_max", l.http_max),
-            ("upgrades_max", l.upgrades_max),
-            ("conns_max", l.conns_max),
-            ("ip_sockets_max", l.ip_sockets_max),
-            ("refuse_max", l.refuse_max),
-            ("refuse_ms", l.refuse_ms),
-            ("inbox_cap", l.inbox_cap),
-            ("head_max", l.head_max),
-            ("fields_max", l.fields_max),
-            ("pipeline_max", l.pipeline_max),
-            ("body_inline", l.body_inline),
-            ("body_max", l.body_max),
-            ("out_cap", l.out_cap),
-            ("handler_bytes", l.handler_bytes),
-            ("first_head_ms", l.first_head_ms),
-            ("idle_ms", l.idle_ms),
-            ("head_ms", l.head_ms),
-            ("body_ms", l.body_ms),
-            ("handler_ms", l.handler_ms),
-            ("write_ms", l.write_ms),
-            ("drain_ms", l.drain_ms),
-            ("linger_ms", l.linger_ms),
-            ("drain_max", l.drain_max),
-            ("streams_max", l.streams_max),
-            ("state_max", l.state_max),
-            ("reads_max", l.reads_max),
-            ("heartbeat_ms", l.heartbeat_ms),
-            ("relay.http_max", r.http_max),
-            ("relay.sends_max", r.sends_max),
-            ("relay.positions_max", r.positions_max),
-            ("relay.arg_max", r.arg_max),
-            ("server_bytes", HTTP_SERVER_BYTES),
-            ("state_bytes", HTTP_STATE_BYTES),
-            ("request_bytes", HTTP_REQUEST_BYTES),
-            ("frame_bytes", HTTP_FRAME_BYTES),
-            ("stream_queue", HTTP_STREAM_QUEUE),
-        ],
         slots: [1u32, 2u32, 3u32, 5u32, 6u32, 7u32, 8u32, 9u32],
+        limits: runner.HttpStartupLimits(
+            sockets_max: l.sockets_max,
+            http_max: l.http_max,
+            upgrades_max: l.upgrades_max,
+            conns_max: l.conns_max,
+            ip_sockets_max: l.ip_sockets_max,
+            refuse_max: l.refuse_max,
+            refuse_ms: l.refuse_ms,
+            inbox_cap: l.inbox_cap,
+            head_max: l.head_max,
+            fields_max: l.fields_max,
+            pipeline_max: l.pipeline_max,
+            body_inline: l.body_inline,
+            body_max: l.body_max,
+            out_cap: l.out_cap,
+            handler_bytes: l.handler_bytes,
+            first_head_ms: l.first_head_ms,
+            idle_ms: l.idle_ms,
+            head_ms: l.head_ms,
+            body_ms: l.body_ms,
+            handler_ms: l.handler_ms,
+            write_ms: l.write_ms,
+            drain_ms: l.drain_ms,
+            linger_ms: l.linger_ms,
+            drain_max: l.drain_max,
+            streams_max: l.streams_max,
+            state_max: l.state_max,
+            reads_max: l.reads_max,
+            heartbeat_ms: l.heartbeat_ms,
+            relay_http_max: r.http_max,
+            relay_sends_max: r.sends_max,
+            relay_positions_max: r.positions_max,
+            relay_arg_max: r.arg_max,
+            server_bytes: Some(HTTP_SERVER_BYTES),
+            state_bytes: Some(HTTP_STATE_BYTES),
+            request_bytes: Some(HTTP_REQUEST_BYTES),
+            subscription_read_bytes: None,
+            frame_bytes: Some(HTTP_FRAME_BYTES),
+            stream_queue: Some(HTTP_STREAM_QUEUE),
+        ),
     )
 }
 
@@ -310,20 +309,22 @@ fn http(
         Tables,
         App,
     ] = runner.PlaceHttp(
-        raw: take raw,
-        app: runner.HttpApp(seed: take seed, connect: connect, drive: Some(drive_stream)),
-        managed: list.new(),
-        fallback: None,
-        http: http_limits(),
+        settings: runner.DriverHttp(
+            raw: take raw,
+            app: runner.HttpApp(seed: take seed, connect: connect, drive: Some(drive_stream)),
+            managed: list.new(),
+            fallback: None,
+            http: http_limits(),
+            relay: http_relay(),
+            server_bytes: Some(HTTP_SERVER_BYTES),
+            state_bytes: Some(HTTP_STATE_BYTES),
+            request_bytes: Some(HTTP_REQUEST_BYTES),
+            subscription_read_bytes: None,
+            frame_bytes: Some(HTTP_FRAME_BYTES),
+            stream_queue: Some(HTTP_STREAM_QUEUE),
+            services: runner.no_services(),
+        ),
         err: errors,
-        relay: http_relay(),
-        server_bytes: Some(HTTP_SERVER_BYTES),
-        state_bytes: Some(HTTP_STATE_BYTES),
-        request_bytes: Some(HTTP_REQUEST_BYTES),
-        subscription_read_bytes: None,
-        frame_bytes: Some(HTTP_FRAME_BYTES),
-        stream_queue: Some(HTTP_STREAM_QUEUE),
-        services: runner.no_services(),
     )
     runner.installed_worker(mut serving, take policy, serve_store, 4194304u64)
     take serving
@@ -380,22 +381,21 @@ fn startup() -> FrozenBytes {
         ),
     ]
     plan
-        .wire = Some(runner.GroupFact(
-        mode: "DeadlineOnly",
-        identities: [clone(code.identity(code.describe(bind_store)))],
-        routes: list.new(),
-        entries: list.new(),
-        limits: [("bind_bytes", BIND_BYTES), ("bind_steps", runner.DEFAULT_STEPS)],
-        slots: list.new(),
+        .wire = Some(runner.WirePlan(
+        mode: DeadlineWire(
+            clone(code.identity(code.describe(bind_store))),
+            BIND_BYTES,
+            runner.DEFAULT_STEPS,
+            runner.MintFact(
+                identity: clone(code.identity(code.describe(mint_store))),
+                mint_bytes: MINT_BYTES,
+                mint_steps: runner.DEFAULT_STEPS,
+                slots: list.new(),
+            ),
+        ),
+        group: runner.GroupFact(entries: list.new(), slots: list.new()),
     ))
     plan.http = Some(http_fact())
-    plan
-        .bind = Some(runner.MintFact(
-        identity: clone(code.identity(code.describe(mint_store))),
-        mint_bytes: MINT_BYTES,
-        mint_steps: runner.DEFAULT_STEPS,
-        slots: list.new(),
-    ))
     runner.freeze_startup(Fixed(take plan))
 }
 
@@ -412,12 +412,13 @@ fn provide(
 ) -> Result[runner.StartupLive[Bytes, Tables, Bytes, App], Exit] {
     let ServeInputs(app: take app, errors, policy: take policy, token: take token) = take inputs
     Ok(runner.StartupLive(
-        wire: Some(runner.wire(code.describe(bind_store), BIND_BYTES, runner.DEFAULT_STEPS)),
+        wire: Some(LiveBound(
+            runner.wire(code.describe(bind_store), BIND_BYTES, runner.DEFAULT_STEPS),
+            runner.LiveMint(seed: take token, mint: code.describe(mint_store)),
+        )),
         http: Some(http(take app, errors, take policy)),
-        author: None,
+        triggers: None,
         members: None,
-        attempt: None,
-        bind: Some(runner.LiveMint(seed: take token, mint: code.describe(mint_store))),
         claim: None,
         call: None,
     ))
@@ -469,11 +470,7 @@ pub fn main(
     )? else {
         return Ok(())
     }
-    runner.store_hosted(
-        place_setup(data, clock, random, tasks, args)?,
-        args,
-        code.describe(startup),
-    )
+    runner.store_hosted(place_setup(data, clock, random, tasks, args)?, args)
 }
 
 fn serve(
@@ -531,7 +528,6 @@ fn serve(
         entry,
         args,
         place_setup(data, clock, random, tasks, args)?,
-        code.describe(startup),
         code.describe(provide),
         ServeInputs(app: take app, errors, policy: take policy, token: take service_token),
         None,

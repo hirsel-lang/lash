@@ -244,7 +244,7 @@ fn advance(
     take wake: runner.park.ParkId,
 ) -> Result[(), lash.Refused] {
     let w = wired()?
-    lash.advance_park(mut tx, h, crash_agent(), w, take wake)
+    lash.advance_park(mut tx, h, crash_agent(), w, wake)
 }
 
 fn effect(
@@ -2107,7 +2107,7 @@ fn matrix_advance(
     take wake: runner.park.ParkId,
 ) -> Result[(), lash.Refused] {
     let previously = store.fetch(tx, h.waits, wait_zero()) ?=> |_| Storage
-    lash.advance_park(mut tx, h, matrix_agent(), matrix_wired()?, take wake)?
+    lash.advance_park(mut tx, h, matrix_agent(), matrix_wired()?, wake)?
     if let None = previously {
         if let Some(Open(_, _, _)) = store.fetch(tx, h.waits, wait_zero()) ?=> |_| Storage {
             matrix_queue(mut tx, h, Approve)?

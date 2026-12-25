@@ -47,32 +47,57 @@ pkg_v1.Package(
         ("release.hirsel", "release"),
     ],
     dependencies: [
-        ("jsonschema", Published(
-            package: "hirsel.ai/jsonschema",
-            major: 1,
-            root: "sha256:8b827332c45f0055de360bb978b05bfbfb8b8b48c639215a97350d3c795674a4",
-            locator: Store,
-            authority: [],
-        )),
+        (
+            "jsonschema",
+            Published(
+                package: "hirsel.ai/jsonschema",
+                major: 1,
+                root: "sha256:b597eb4896b65944d40dd07f2fcab60d65615ab2d43c807d1e49ffffa126a960",
+                locator: Git(
+                    url: "https://github.com/hirsel-lang/jsonschema",
+                    rev: "82e3ab1c864ce0385d82c9b40dd850e4ac4396fe",
+                ),
+                authority: [],
+            ),
+        ),
         ("std", Toolchain(package: "std", major: 1, authority: [])),
-        ("mcp", Published(
-            package: "hirsel.ai/mcp",
-            major: 1,
-            root: "sha256:171b63f00587a419b36578bb079621d4963723c0daf30f3cf119c2041c1a9665",
-            locator: Store,
-            authority: [Dir, Net, Tasks, Clock, Random, Stdout, Stdin, Stderr, Args, Secret],
-        )),
-        ("search", Published(
-            package: "hirsel.ai/search",
-            major: 1,
-            root: "sha256:891ec5228c85b96cffe21c6f9977dfab27daaaadb33b0ed1f5d77a679e5f35ad",
-            locator: Store,
-            authority: [Dir, Clock, Random, Tasks],
-        )),
-        ("s3", Published(package: "hirsel.ai/s3", major: 1,
-            root: "sha256:76999cd25f5887185b76f6d44899bb22549a6ffae3c2d271093e12da171df4d5",
-            locator: Store,
-            authority: [Net, Clock, Random, Tasks, Secret, Cred])),
+        (
+            "mcp",
+            Published(
+                package: "hirsel.ai/mcp",
+                major: 2,
+                root: "sha256:3361f7556f283e73014ff03fec8293d8cfdb9f06074651338524050731a98bc4",
+                locator: Git(
+                    url: "https://github.com/hirsel-lang/mcp",
+                    rev: "5e849e76e25cb2cd3077f5c65aa9f0a6e494fe22",
+                ),
+                authority: [Dir, Net, Clock, Random, Stdout, Stderr, Stdin, Tasks, Args, Secret],
+            ),
+        ),
+        (
+            "search",
+            Published(
+                package: "hirsel.ai/search",
+                major: 1,
+                root: "sha256:1f852586c7d2cbc1f0fed2030e17c79b5ad96b1b2a50c4d7ae8aef32027579bf",
+                locator: Git(
+                    url: "https://github.com/hirsel-lang/search",
+                    rev: "a57ac586f638c00218c4618e0108f3447ca99d27",
+                    dir: Some("search"),
+                ),
+                authority: [Dir, Clock, Random, Tasks],
+            ),
+        ),
+        (
+            "s3",
+            Published(
+                package: "hirsel.ai/s3",
+                major: 2,
+                root: "sha256:96e98f3efe04596996f86bdf5e290aff9f61e25cff21a322e4a1bf1eda38346f",
+                locator: Store,
+                authority: [Net, Clock, Random, Tasks, Secret, Cred],
+            ),
+        ),
         ("store", Toolchain(package: "store", major: 1, authority: [])),
         ("runner", Toolchain(package: "runner", major: 1, authority: [])),
         ("platform", Toolchain(package: "platform", major: 1, authority: [])),

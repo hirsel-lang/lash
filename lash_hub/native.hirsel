@@ -43,7 +43,7 @@ fn native_route(
     if let Some(_) = std.http.capture(req, "session") {
         return error(404u16)
     }
-    json(200u16, take ids)
+    json(200u16, ids)
 }
 
 fn native_child(
@@ -67,7 +67,7 @@ fn native_child(
             return error(503u16)
         }
         return match channel.receive(from) {
-            Ok(Ok(take tree)) => json(200u16, take tree),
+            Ok(Ok(take tree)) => json(200u16, tree),
             Ok(Error(status)) => error(status),
             Error(_) => error(503u16),
         }
@@ -108,7 +108,7 @@ fn native_read(
             return error(404u16)
         }
         return match lash.gateway_http.tool_entry(mut c, WITHIN_MS, at) {
-            Ok(take entry) => json(200u16, take entry),
+            Ok(take entry) => json(200u16, entry),
             Error(status) => error(status),
         }
     }
@@ -117,7 +117,7 @@ fn native_read(
     }
     if path == "waits" {
         return match pending_waits(app, mut c) {
-            Ok(take waits) => json(200u16, take waits),
+            Ok(take waits) => json(200u16, waits),
             Error(status) => error(status),
         }
     }

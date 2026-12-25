@@ -583,8 +583,8 @@ fn exchange_job(
         None => {
             let _ = take listener
             match take job {
-                Ask(take req) => provider.ask(n, clock, take p, take req),
-                Ready(take body, _, _) => provider.send(n, clock, take p, take body, mut sink),
+                Ask(take req) => provider.ask(n, clock, p, take req),
+                Ready(take body, _, _) => provider.send(n, clock, p, take body, mut sink),
             }
         },
         Some(take bytes_out) => {
@@ -609,8 +609,8 @@ fn exchange_job(
                 scripted,
             )
             let answered = match take job {
-                Ask(take req) => provider.ask_with_preview(n, clock, take p, take req, mut sink),
-                Ready(take body, _, _) => provider.send(n, clock, take p, take body, mut sink),
+                Ask(take req) => provider.ask_with_preview(n, clock, p, take req, mut sink),
+                Ready(take body, _, _) => provider.send(n, clock, p, take body, mut sink),
             }
             if let Ok(take b) = channel.receive(hears) {
                 if let Ok(take s) = string.from_utf8(take b) {
@@ -1140,7 +1140,7 @@ fn law_typed_retry(tasks: Tasks, random: Random, seed: u64) -> bool waits {
     // A memory Store has no packs.
     settings.pack_bytes = None
     let opening = store.writer_opening(Memory, 2147483648u64, settings)
-    let mut db = result.unwrap(store.memory(time, random, take opening))
+    let mut db = result.unwrap(store.memory(time, random, opening))
     let h = result.unwrap(store.bind_declaration(mut db, Migrate, lash.declare_tables))
     let w = result.unwrap(lash.wiring(code.describe(retry_advance), code.describe(retry_entry)))
     let mut a = lash.agent("retry", lash.custom("m", code.describe(retry_model)), ())
@@ -1459,7 +1459,7 @@ fn law_warm_bounds(tasks: Tasks, random: Random, seed: Option[u64]) -> Result[()
     // A memory Store has no packs.
     settings.pack_bytes = None
     let opening = store.writer_opening(Memory, 2147483648u64, settings)
-    let mut db = result.unwrap(store.memory(time, random, take opening))
+    let mut db = result.unwrap(store.memory(time, random, opening))
     let h = result.unwrap(store.bind_declaration(mut db, Migrate, lash.declare_tables))
     let w = result.unwrap(lash.wiring(code.describe(retry_advance), code.describe(retry_entry)))
     let opened = store.run(

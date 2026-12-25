@@ -401,8 +401,8 @@ fn write_chat(
     let place = std
         .http
         .copy_bytes(string.as_bytes(places.key_text(chat.branches[chat.active].reach.place)))
-    store.put(mut tx, h.trees, take place, clone(key)) ?=> |_| 503u16
-    store.put(mut tx, h.chats, take key, take chat) ?=> |_| 503u16
+    store.put(mut tx, h.trees, place, clone(key)) ?=> |_| 503u16
+    store.put(mut tx, h.chats, key, chat) ?=> |_| 503u16
     Ok(())
 }
 

@@ -215,7 +215,7 @@ fn hash_file(mut hash: std.sha256.Sha256, path: String, text: String) {
 }
 
 fn tree_hash(take hash: std.sha256.Sha256) -> Bytes {
-    let d = std.sha256.finish(take hash)
+    let d = std.sha256.finish(hash)
     let mut out: Bytes = list.with_capacity(32u64)
     for i in 0u64 .. 32u64 {
         list.push(mut out, d[i])
@@ -545,7 +545,7 @@ pub fn publish_step[G: send, App: inert + send](
         match store.run(
             mut db,
             Some(runner.DEFAULT_STEPS),
-            take env,
+            env,
             fn(mut tx, e) -> Result[lash.Filed, lash.Refused] {
                 settle(mut tx, e.0, e.0.source, e.1, e.2, clone(e.3), clone(e.4))
             },
@@ -553,7 +553,7 @@ pub fn publish_step[G: send, App: inert + send](
             ?=> Store {
             Committed(
                 store.Done(ticket: take ticket, ..),
-            ) => store.durable(mut db, take ticket) ?=> Store,
+            ) => store.durable(mut db, ticket) ?=> Store,
             Aborted(store.Undone(value: take why, ..)) => return Error(Settlement(take why)),
             _ => return Error(NotCommitted),
         }

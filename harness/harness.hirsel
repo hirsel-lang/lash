@@ -1473,7 +1473,7 @@ fn put_active_run_with_deadline(
     deadline: Option[RunDeadline],
 ) -> Result[(), store.Error] {
     if let Some(take active) = active_from_run(id, s.next_pos, s.next_seq, r, deadline) {
-        return put_active_row(mut tx, h, take active)
+        return put_active_row(mut tx, h, active)
     }
     if let Some(d) = deadline {
         store.put(mut tx, h.run_deadlines, id, d)?
@@ -1578,7 +1578,7 @@ fn session_of(tx: store.Tx, h: Handles) -> Result[Session, Refused] {
             let mut synced = take s
             let prompt = kept(store.fetch(tx, h.prompt_state, 0u64))?
             let active = kept(fetch_active_run(tx, h))?
-            sync_session(mut synced, take prompt, take active)
+            sync_session(mut synced, take prompt, active)
             synced.next_pos = kept(effective_next_pos(tx, h, synced))?
             Ok(take synced)
         },
@@ -1597,7 +1597,7 @@ fn session_at(
     let mut synced = take s
     let prompt = store.get(read_handle, snap, h.prompt_state, 0u64)?
     let active = get_active_run(read_handle, snap, h)?
-    sync_session(mut synced, take prompt, take active)
+    sync_session(mut synced, take prompt, active)
     synced.next_pos = effective_next_pos_at(read_handle, snap, h, synced)?
     Ok(Some(take synced))
 }
@@ -1632,7 +1632,7 @@ pub fn open_session(
         warm: None,
     )
     kept(store.put(mut tx, h.meta, META_OVERFLOW_ENTRIES, 0u64))?
-    kept(put_session(mut tx, h, take s, false))
+    kept(put_session(mut tx, h, s, false))
 }
 
 // Supplies the initial instructions before a gateway's first submission.
@@ -1640,7 +1640,7 @@ pub fn seed_context(mut tx: store.Tx, h: Handles, take text: String) -> Result[(
     let mut s = session_of(tx, h)?
     if s.next_pos == 0u64 && string.byte_len(text) != 0u64 {
         let _ = put_entry(mut tx, h, mut s, Inform(take text))?
-        kept(put_session(mut tx, h, take s, false))?
+        kept(put_session(mut tx, h, s, false))?
     }
     Ok(())
 }
@@ -1838,7 +1838,7 @@ pub fn adopt(mut tx: store.Tx, h: Handles, take p: Prefix) -> Result[(), Refused
         let cut = s.next_pos + 1u64
         kept(store.put(mut tx, h.fork_cuts, cut, cut))?
     }
-    kept(put_session(mut tx, h, take s, false))
+    kept(put_session(mut tx, h, s, false))
 }
 
 pub fn test_fetch_effect(
@@ -1868,7 +1868,7 @@ pub fn test_put_run(mut tx: store.Tx, h: Handles, id: u64, r: Run) -> Result[(),
             if let Some(
                 take next,
             ) = active_from_run(id, a.next_pos, a.next_seq, clone(r), a.deadline) {
-                return put_active_row(mut tx, h, take next)
+                return put_active_row(mut tx, h, next)
             }
         }
     }
@@ -1882,7 +1882,7 @@ pub fn test_fetch_session(tx: store.Tx, h: Handles) -> Result[Option[Session], s
     let mut synced = take s
     let prompt = store.fetch(tx, h.prompt_state, 0u64)?
     let active = fetch_active_run(tx, h)?
-    sync_session(mut synced, take prompt, take active)
+    sync_session(mut synced, take prompt, active)
     synced.next_pos = effective_next_pos(tx, h, synced)?
     Ok(Some(take synced))
 }
@@ -1909,7 +1909,7 @@ pub fn test_put_session(mut tx: store.Tx, h: Handles, s: Session) -> Result[(), 
         let mut next = take a
         next.next_pos = s.next_pos
         next.next_seq = s.next_seq
-        put_active_row(mut tx, h, take next)?
+        put_active_row(mut tx, h, next)?
     }
     put_session(mut tx, h, s, true)
 }

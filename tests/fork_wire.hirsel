@@ -69,7 +69,7 @@ pub fn main(sessions: places.Places, clock: Clock) -> Result[(), Exit] waits {
     ))
     let (take dest, take expected, take saved) = result.unwrap(std.codec.decode(co, raw))
     let resumed = step_intent(saved.generation, "fork", dest)
-    let selected = option.unwrap(take saved.cut)
+    let selected = option.unwrap(saved.cut)
     let again = fork_retrying(
         managed,
         clock,

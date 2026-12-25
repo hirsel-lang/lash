@@ -25,7 +25,6 @@ jobs:
           persist-credentials: false
       - run: python3 -B tests/test_profile_eval.py
       - run: python3 -B tests/test_evidence.py
-      - run: bash tests/responses_gateway.sh
       - name: Check crash and approval interleavings with TLC
         run: |
           jar="$RUNNER_TEMP/tla2tools.jar"
@@ -95,18 +94,14 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          # hirsel test refuses a whole run that selects a places.Places law, so these
-          # three run apart and stay red until the test command supplies the handle.
-          - name: harness-places
-            package: harness
-            select: test_(release_proposal_settles|place_session_lifecycle|place_session_pages)$
-            grants: --grant Clock --grant Random --grant Tasks --grant Fs
           - name: harness
             package: harness
-            omit: test_(release_proposal_settles|place_session_lifecycle|place_session_pages)$
             grants: >-
               --grant Clock --grant Random --grant Telemetry --grant Tasks --grant Fs --grant Env
               --grant 'Net=Listen 127.0.0.0/8 0-65535;Connect 127.0.0.0/8 0-65535'
+          - name: harness-serve
+            package: harness/serve
+            grants: --grant Fs
           - name: notes
             package: notes
             grants: --grant Clock --grant Random --grant Tasks --grant Fs
@@ -195,7 +190,15 @@ jobs:
         with:
           node-version: '24'
       - name: Run the scripted Lash demo
-        run: harness/serve.sh --scripted
+        run: |
+          out="$RUNNER_TEMP/serve-scripted"
+          mkdir -p "$out/data"
+          hirsel build harness/serve --frozen --compile-timeout 30m --no-debug-bundle \
+            --entry local/lash_dev_serve@1/main/scripted --dir "$out/data" \
+            --grant Stdin --grant Stdout --grant Clock --grant Random --grant Tasks --grant Telemetry \
+            --grant 'Net=Listen 127.0.0.0/8 0-65535;Connect 127.0.0.0/8 0-65535' \
+            -o "$out/gateway"
+          node harness/ts-client/demo.ts "$out/gateway" --scripted
       - name: Run the TypeScript client against the scripted gateway
         working-directory: harness/ts-client
         run: |

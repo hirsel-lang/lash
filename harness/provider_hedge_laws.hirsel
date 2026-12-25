@@ -191,7 +191,7 @@ fn hedge_advance(
     caller: store.Caller,
     take wake: runner.park.ParkId,
 ) -> Result[(), lash.Refused] {
-    lash.advance_park(mut tx, h, hedge_agent(true), hedge_wire(), take wake)
+    lash.advance_park(mut tx, h, hedge_agent(true), hedge_wire(), wake)
 }
 
 fn hedge_effect(

@@ -753,7 +753,7 @@ fn race_advance(
     take wake: runner.park.ParkId,
 ) -> Result[(), lash.Refused] {
     let w = race_wired()?
-    lash.advance_park(mut tx, h, race_agent(), w, take wake)
+    lash.advance_park(mut tx, h, race_agent(), w, wake)
 }
 
 fn race_effect(
@@ -2059,7 +2059,7 @@ fn tight_parallel_advance(
     take wake: runner.park.ParkId,
 ) -> Result[(), lash.Refused] {
     let w = tight_parallel_wired()?
-    lash.advance_park(mut tx, h, tight_parallel_agent(), w, take wake)
+    lash.advance_park(mut tx, h, tight_parallel_agent(), w, wake)
 }
 
 fn tight_parallel_effect(
@@ -2355,7 +2355,7 @@ fn gate_limit_advance(
 ) -> Result[(), lash.Refused] {
     let w = gate_limit_wired()?
     let a = gate_limit_session_agent(tx, h)
-    lash.advance_park(mut tx, h, take a, w, take wake)
+    lash.advance_park(mut tx, h, a, w, wake)
 }
 
 fn gate_limit_effect(
@@ -2387,7 +2387,7 @@ fn gate_limit_settle(
         return Error(Missing("harness: wiring"))
     }
     let agent = gate_limit_session_agent(tx, h)
-    lash.settle(mut tx, h, take agent, w, a, take m)
+    lash.settle(mut tx, h, agent, w, a, take m)
 }
 
 fn gate_limit_place(
@@ -2455,7 +2455,7 @@ fn run_gate_limit_case(
     let dir = result.unwrap(host.mkdtemp(parent, mut name))
     let w = result.unwrap(gate_limit_wired())
     let seed_agent = gate_limit_case_agent(case_route)
-    seed_gate_limit_case(dir, clock, random, tasks, take seed_agent, w, clone(case_route))
+    seed_gate_limit_case(dir, clock, random, tasks, seed_agent, w, clone(case_route))
     let call = lash.Call(
         id: "search",
         name: "assets_find",
@@ -2691,7 +2691,7 @@ fn test_refused_effect_is_visible_and_finishes_at_its_deadline(
             let key = lash.EffectKey(run: 0u64, round: 0u64, kind: lash.MODEL, ordinal: 0u64)
             let mut effect = option.unwrap(lash.test_fetch_effect(tx, h, key) ?=> |_| Storage)
             effect.deadline = 0u64
-            lash.test_put_effect(mut tx, h, key, take effect) ?=> |_| Storage
+            lash.test_put_effect(mut tx, h, key, effect) ?=> |_| Storage
             lash.advance(mut tx, h, crash_agent(), result.unwrap(wired()), EffectDue(key))?
             let run = option.unwrap(store.fetch(tx, h.runs, 0u64) ?=> |_| Storage)
             Ok((option.unwrap(clone(status.value)), clone(run.phase), run.spend.unresolved))

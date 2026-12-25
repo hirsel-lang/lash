@@ -200,43 +200,42 @@ fn startup() -> FrozenBytes {
         ),
     ]
     plan
-        .wire = Some(runner.GroupFact(
-        mode: "DeadlineOnly",
-        identities: [clone(code.identity(code.describe(bind)))],
-        routes: list.new(),
-        entries: runner.triggers.entry_facts(calls()),
-        limits: [("bind_bytes", BIND_BYTES), ("bind_steps", runner.DEFAULT_STEPS)],
-        slots: list.new(),
+        .wire = Some(runner.WirePlan(
+        mode: DeadlineWire(
+            clone(code.identity(code.describe(bind))),
+            BIND_BYTES,
+            runner.DEFAULT_STEPS,
+            runner.MintFact(
+                identity: clone(code.identity(code.describe(mint_bind))),
+                mint_bytes: CALL_MINT_BYTES,
+                mint_steps: runner.DEFAULT_STEPS,
+                slots: [1u32],
+            ),
+        ),
+        group: runner.GroupFact(entries: runner.triggers.entry_facts(calls()), slots: list.new()),
     ))
     plan
-        .triggers = Some(runner.GroupFact(
-        mode: "Triggers",
-        identities: list.new(),
-        routes: list.new(),
-        entries: runner.triggers.entry_facts(lash.entries(result.unwrap(notes.main.wired()))),
-        limits: list.new(),
-        slots: list.new(),
+        .triggers = Some(runner.TriggerPlan(
+        group: runner.GroupFact(
+            entries: runner.triggers.entry_facts(lash.entries(result.unwrap(notes.main.wired()))),
+            slots: list.new(),
+        ),
+        attempt: Some(runner.MintFact(
+            identity: clone(code.identity(code.describe(mint))),
+            mint_bytes: ATTEMPT_MINT_BYTES,
+            mint_steps: runner.DEFAULT_STEPS,
+            slots: [1u32, 6u32, 8u32, 9u32],
+        )),
     ))
     plan
-        .attempt = Some(runner.MintFact(
-        identity: clone(code.identity(code.describe(mint))),
-        mint_bytes: ATTEMPT_MINT_BYTES,
-        mint_steps: runner.DEFAULT_STEPS,
-        slots: [1u32, 6u32, 8u32, 9u32],
-    ))
-    plan
-        .call = Some(runner.MintFact(
-        identity: clone(code.identity(code.describe(mint_bind))),
-        mint_bytes: CALL_MINT_BYTES,
-        mint_steps: runner.DEFAULT_STEPS,
-        slots: [1u32],
-    ))
-    plan
-        .bind = Some(runner.MintFact(
-        identity: clone(code.identity(code.describe(mint_bind))),
-        mint_bytes: CALL_MINT_BYTES,
-        mint_steps: runner.DEFAULT_STEPS,
-        slots: [1u32],
+        .calls = Some(runner.CallMintPlan(
+        mint: runner.MintFact(
+            identity: clone(code.identity(code.describe(mint_bind))),
+            mint_bytes: CALL_MINT_BYTES,
+            mint_steps: runner.DEFAULT_STEPS,
+            slots: [1u32],
+        ),
+        hub: None,
     ))
     runner.freeze_startup(Fixed(take plan))
 }
@@ -253,12 +252,16 @@ fn provide(
 ) -> Result[runner.StartupLive[notes.main.Grants, notes.main.Handles, Seed, ()], Exit] {
     let Seeds(attempt: take attempt, call: take call, bind: take binding) = take seeds
     Ok(runner.StartupLive(
-        wire: Some(runner.wire(code.describe(bind), BIND_BYTES, runner.DEFAULT_STEPS)),
+        wire: Some(LiveBound(
+            runner.wire(code.describe(bind), BIND_BYTES, runner.DEFAULT_STEPS),
+            runner.LiveMint(seed: take binding, mint: code.describe(mint_bind)),
+        )),
         http: None,
-        author: Some(store.Caller(issuer: 0u8, subject: list.new())),
+        triggers: Some(runner.LiveTriggers(
+            author: store.Caller(issuer: 0u8, subject: list.new()),
+            attempt: Some(runner.LiveMint(seed: take attempt, mint: code.describe(mint))),
+        )),
         members: None,
-        attempt: Some(runner.LiveMint(seed: take attempt, mint: code.describe(mint))),
-        bind: Some(runner.LiveMint(seed: take binding, mint: code.describe(mint_bind))),
         claim: None,
         call: Some(runner.LiveMint(seed: take call, mint: code.describe(mint_bind))),
     ))
@@ -315,7 +318,7 @@ pub fn main(
     )? else {
         return Ok(())
     }
-    runner.store_hosted(config(data, clock, random, tasks, args)?, args, code.describe(startup))
+    runner.store_hosted(config(data, clock, random, tasks, args)?, args)
 }
 
 fn serve(
@@ -424,7 +427,6 @@ fn serve(
         entry,
         args,
         config(data, clock, random, tasks, args)?,
-        code.describe(startup),
         code.describe(provide),
         Seeds(
             attempt: Seed(services: take services, child: take child, preview: None),

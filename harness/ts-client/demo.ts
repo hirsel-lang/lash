@@ -40,9 +40,9 @@ function startGateway(path: string) {
   gateway = child;
   child.stderr.pipe(process.stderr);
   closed = new Promise((ok) => child.once("close", ok));
-  child.on("error", () => { failed = "Start the gateway with serve.sh, then retry."; });
+  child.on("error", () => { failed = "Build the gateway as in harness/README.md, then retry."; });
   child.on("exit", (status) => {
-    if (status !== 0) failed ??= "Start the gateway with serve.sh, then retry.";
+    if (status !== 0) failed ??= "Build the gateway as in harness/README.md, then retry.";
     for (const client of clients) client.stop();
   });
   createInterface({ input: child.stdout }).on("line", (line) => {
@@ -75,7 +75,7 @@ async function createSession(base: string): Promise<number> {
       signal: AbortSignal.timeout(5000),
     });
   } catch {
-    throw new Error("Start the gateway with serve.sh --gateway and use http://127.0.0.1:<port>.");
+    throw new Error("Start the gateway as in harness/README.md and use http://127.0.0.1:<port>.");
   }
   if (response.status !== 201) throw new Error(`Could not create the session (HTTP ${response.status}). Check the gateway address and capacity.`);
   return response.json();
@@ -194,7 +194,7 @@ try {
   if (executable === "--connect") await run(mode, true);
   else {
     startGateway(executable);
-    const listening = await until(() => port, "Start the gateway with serve.sh, then retry.", 15000);
+    const listening = await until(() => port, "Build the gateway as in harness/README.md, then retry.", 15000);
     const base = `http://127.0.0.1:${listening}`;
     if (!scripted) console.log(`OpenRouter model ${process.env.OPENROUTER_MODEL}`);
     await run(base, false);

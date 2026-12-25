@@ -111,7 +111,7 @@ fn plan_advance(
     caller: store.Caller,
     take wake: runner.park.ParkId,
 ) -> Result[(), lash.Refused] {
-    lash.advance_park(mut tx, h, plan_agent(), plan_wiring()?, take wake)
+    lash.advance_park(mut tx, h, plan_agent(), plan_wiring()?, wake)
 }
 
 fn plan_effect(

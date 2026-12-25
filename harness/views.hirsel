@@ -289,7 +289,7 @@ fn session_status(tx: store.Tx, h: Handles) -> Result[String, store.Error] {
     }
     let mut s = take raw_s
     let active = fetch_active_run(tx, h)?
-    sync_session(mut s, None, take active)
+    sync_session(mut s, None, active)
     let Some(id) = s.active_run else {
         if s.next_run == 0u64 {
             return Ok("idle")
@@ -380,9 +380,9 @@ pub fn set_reader(
         return Error(Malformed("reader identity"))
     }
     if allowed {
-        kept(store.put(mut tx, h.readers, take key, true))
+        kept(store.put(mut tx, h.readers, key, true))
     } else {
-        let _ = kept(store.delete(mut tx, h.readers, take key))?
+        let _ = kept(store.delete(mut tx, h.readers, key))?
         Ok(())
     }
 }
@@ -449,7 +449,7 @@ pub fn window(
 pub fn reader_allowed(tx: store.Tx, h: Handles, caller: store.Caller) -> Result[bool, Capacity] {
     let key = reader_key(caller)?
     Ok(
-        match store.fetch(tx, h.readers, take key) {
+        match store.fetch(tx, h.readers, key) {
             Ok(Some(true)) => true,
             _ => false,
         },

@@ -88,7 +88,7 @@ fn test_plan_branch_owner_and_charge(clock: Clock, random: Random) -> Result[(),
     let mut settings = runner.triggers.law_options().settings
     settings.pack_bytes = None
     let opening = store.writer_opening(Memory, 268435456u64, settings)
-    let mut db = result.unwrap(store.memory(clock, random, take opening))
+    let mut db = result.unwrap(store.memory(clock, random, opening))
     let h = result.unwrap(store.bind_declaration(mut db, Migrate, declare_tables))
     let wrote = result
         .unwrap(store.run(
@@ -190,7 +190,7 @@ fn test_plan_replay_respects_private_prefix(
     let mut settings = runner.triggers.law_options().settings
     settings.pack_bytes = None
     let opening = store.writer_opening(Memory, 268435456u64, settings)
-    let mut db = result.unwrap(store.memory(clock, random, take opening))
+    let mut db = result.unwrap(store.memory(clock, random, opening))
     let h = result.unwrap(store.bind_declaration(mut db, Migrate, declare_tables))
     let Committed(
         _,

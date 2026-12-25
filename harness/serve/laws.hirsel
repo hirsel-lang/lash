@@ -1,0 +1,25 @@
+@test
+fn responses_directory_keeps_one_binding(scratch: Dir) waits {
+    result.unwrap(std.dir.create_dir(scratch, "responses"))
+    let data = result.unwrap(std.dir.narrow(scratch, "responses"))
+    let first = "proj_demo/model"
+    assert(result.is_ok(responses_session(data, first)))
+    assert(result.is_ok(responses_session(data, first)))
+    let mut bound = string.new()
+    result.unwrap(std.file.read_string(data, mut bound, ".responses"))
+    assert(bound == first)
+    for other in ["proj_other/model", "proj_demo/unknown"] {
+        let Error(why) = responses_session(data, other) else {
+            fail("rebound to \(other)")
+        }
+        assert(string.contains(why, "another Responses project or model"))
+    }
+    result.unwrap(std.dir.create_dir(scratch, "used"))
+    let used = result.unwrap(std.dir.narrow(scratch, "used"))
+    result.unwrap(std.file.write(used, "notes", b"kept"))
+    let Error(why) = responses_session(used, first) else {
+        fail("adopted a used directory")
+    }
+    assert(string.contains(why, "empty directory"))
+    assert(result.is_err(std.dir.stat(used, ".responses")))
+}

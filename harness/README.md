@@ -12,21 +12,28 @@ reads other agents by name.
 ## Quickstart
 
 You need Node.js 24 or later and an installed Hirsel toolchain (see
-[the repository README](../README.md#the-hirsel-toolchain)). `serve.sh` runs
-`hirsel` from `PATH`, or the executable named by `HIRSEL`. Run the commands
-below from the repository root.
-
-Run the offline check first. The script builds a temporary gateway with
-a 2 GiB build root limit and starts it on loopback. The TypeScript client sends
-a chat, forks it, pins the fork before submit, projects a cache diff, and settles
-a release proposal.
+[the repository README](../README.md#the-hirsel-toolchain)). Run the commands
+below from the repository root. Every mode builds the
+[development gateway](serve/main.hirsel) with loopback networking and a data
+directory you choose:
 
 ```sh
-harness/serve.sh --scripted
+out=$(mktemp -d) && mkdir "$out/data"
+grants=(--dir "$out/data" --grant Stdin --grant Stdout --grant Clock --grant Random
+    --grant Tasks --grant Telemetry)
+loopback='Listen 127.0.0.0/8 0-65535;Connect 127.0.0.0/8 0-65535'
 ```
 
-The scripted run skips the temporary source bundle. For a persistent map,
-follow the [debug bundle instructions](../tests/VERIFY.md#diagnosing-a-failure).
+Run the offline check first. It builds the scripted gateway with a 2 GiB build
+root limit, and the TypeScript client starts it on loopback, sends a chat,
+forks it, pins the fork before submit, projects a cache diff, and settles a
+release proposal.
+
+```sh
+hirsel build harness/serve --frozen --entry local/lash_dev_serve@1/main/scripted \
+    "${grants[@]}" --grant "Net=$loopback" -o "$out/gateway"
+node harness/ts-client/demo.ts "$out/gateway" --scripted
+```
 
 Expect a passing Store check for the saved note, `Chat SAVED`, `Fork 1 FORKED`,
 a cache diff whose first changed section is `release-preview`, and
@@ -35,12 +42,17 @@ the current notes agent with the example candidate on the same pinned
 pre-submit snapshot. The development gateway has no launcher. Selecting Publish
 settles the proposal and returns `approved, not deployed` to the tool.
 
-Set `OPENROUTER_API_KEY` in `~/.config/hirsel/openrouter-dev.env`. The script
-sources that file and passes the key to the gateway's Secret grant. Then run
-the live chat and fork against OpenRouter.
+For the live chat and fork against OpenRouter, export `OPENROUTER_API_KEY`
+(for example by sourcing `~/.config/hirsel/openrouter-dev.env`) and build the
+live gateway. The key reaches only the gateway's Secret grant, scoped to
+`openrouter.ai`.
 
 ```sh
-harness/serve.sh --live
+openrouter="$loopback;Resolve openrouter.ai;Connect 0.0.0.0/0 443-443;Tls openrouter.ai 443-443 System"
+hirsel build harness/serve --frozen --entry local/lash_dev_serve@1/main/main \
+    "${grants[@]}" --grant "Net=$openrouter" --grant 'Env=OPENROUTER_MODEL' \
+    --grant 'Secret:api_key=env:OPENROUTER_API_KEY to openrouter.ai' -o "$out/gateway"
+node harness/ts-client/demo.ts "$out/gateway" --live
 ```
 
 The chat asks the model to save one note and reply with `SAVED`. The demo reads
@@ -54,11 +66,10 @@ choose a model listed by OpenRouter.
 
 If the model ID is refused, check it at `https://openrouter.ai/models`.
 For provider HTTP errors, the client prints the status and the provider's
-message when available. If the gateway is unreachable, start it with
-`serve.sh --gateway` and use its loopback port.
+message when available.
 
-For a gateway you can call from your own Node.js client, run
-`harness/serve.sh --gateway` and use
+For a gateway you can call from your own Node.js client, start the live
+gateway with `hirsel launcher run "$out/gateway"` and use
 `http://127.0.0.1:<port>` from its `port` line. Closing stdin stops it.
 Create a session with a bearer credential and use the same credential to
 send a message, fork or decide a release.
@@ -564,13 +575,16 @@ sessions with these codecs.
 
 ## Recovering an accepted model request
 
-`harness/serve.sh --responses` starts the local notes gateway with the
+Build `harness/serve` with `--entry local/lash_dev_serve@1/main/responses` to
+start the local notes gateway with the
 [Responses background API](https://developers.openai.com/api/docs/guides/background/).
-It requires a project-scoped `OPENAI_API_KEY`, `OPENAI_PROJECT` (a `proj_` ID),
-`OPENAI_MODEL` and a private persistent directory named by `LASH_DATA`.
+It requires a project-scoped `OPENAI_API_KEY` (bound via
+`--grant 'Secret:api_key=env:OPENAI_API_KEY to api.openai.com'`),
+`LASH_RESPONSES="$OPENAI_PROJECT/$OPENAI_MODEL"` (via `--grant 'Env=LASH_RESPONSES'`),
+and a private persistent `--dir` directory.
 Use a model that supports nonstreaming background generation and stateless
-tool history. Each submitted turn can incur charges. The launcher binds the
-directory to that project and model, scopes the Secret to `api.openai.com`
+tool history. Each submitted turn can incur charges. `responses_session` binds the
+directory to that project and model in `.responses`, scopes the Secret to `api.openai.com`
 and sends the project header on every operation. Start it again with the same
 settings and directory to resume work. Keep the directory out of version control.
 
