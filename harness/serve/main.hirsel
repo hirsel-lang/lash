@@ -293,16 +293,8 @@ pub fn responses(
     let Ok(Some(scope)) = env.get(settings, "LASH_RESPONSES") else {
         return notes.main.quit(out, "Missing project and model.")
     }
-    let Some(at) = string.find(scope, 0u64, "/") else {
-        return notes.main.quit(out, "Expected a project and model.")
-    }
-    let project = string.slice(scope, 0u64, at)
-    let model = string.slice(scope, at + 1u64, string.byte_len(scope))
-    if !lash.provider.valid_project(project) || string.byte_len(model) == 0u64 {
-        return notes.main.quit(out, "Invalid project or model.")
-    }
-    let session = match responses_session(data, scope) {
-        Ok(d) => d,
+    let (session, project, model) = match responses_session(data, scope) {
+        Ok(take binding) => take binding,
         Error(why) => return notes.main.quit(out, why),
     }
     connect_provider(
@@ -317,16 +309,47 @@ pub fn responses(
             telemetry: telemetry,
         ),
         model,
-        Some(string.from(project)),
+        Some(take project),
         api_key,
     )
 }
 
 const RESPONSES_BINDING: String = ".responses"
 
+fn claim_responses(data: Dir, scope: String) -> Result[(), String] waits {
+    let mut marker = std.file.open(data, RESPONSES_BINDING, CreateNew)
+        ?=> |_| "Could not claim the Responses directory."
+    std.file.write_all(mut marker, string.as_bytes(scope))
+        ?=> |_| "Could not write the Responses binding."
+    host.sync(mut marker) ?=> |_| "Could not sync the Responses binding."
+    std.file.close(take marker) ?=> |_| "Could not close the Responses binding."
+    host.sync_dir(data) ?=> |_| "Could not sync the Responses directory."
+    Ok(())
+}
+
 // A Responses directory serves one project and model for its whole life, so a
 // transcript is never reopened under another provider binding.
-pub fn responses_session(data: Dir, scope: String) -> Result[Dir, String] waits {
+fn responses_session(data: Dir, scope: String) -> Result[(Dir, String, String), String] waits {
+    let Some(at) = string.find(scope, 0u64, "/") else {
+        return Error("Expected a project and model.")
+    }
+    let project = string.slice(scope, 0u64, at)
+    let model = string.slice(scope, at + 1u64, string.byte_len(scope))
+    if !lash.provider.valid_project(project) || string.byte_len(model) == 0u64 {
+        return Error("Invalid project or model.")
+    }
+    for b in string.as_bytes(model) {
+        if !(
+            int.is_ascii_alpha(b)
+                || int.is_ascii_digit(b)
+                || b == b'.'
+                || b == b'_'
+                || b == b':'
+                || b == b'-'
+        ) {
+            return Error("Invalid Responses model name.")
+        }
+    }
     let mut bound = string.new()
     match std.file.read_string(data, mut bound, RESPONSES_BINDING) {
         Ok(()) => {
@@ -342,9 +365,7 @@ pub fn responses_session(data: Dir, scope: String) -> Result[Dir, String] waits 
             if !list.is_empty(present) {
                 return Error("Use an empty directory or an existing Responses directory.")
             }
-            if let Error(_) = std.file.write(data, RESPONSES_BINDING, string.as_bytes(scope)) {
-                return Error("Could not bind the Responses directory.")
-            }
+            claim_responses(data, scope)?
         },
         Error(_) => return Error("Could not read the Responses binding."),
     }
@@ -352,7 +373,8 @@ pub fn responses_session(data: Dir, scope: String) -> Result[Dir, String] waits 
         Ok(()) | Error(Exists) => {},
         Error(_) => return Error("Could not create the session directory."),
     }
-    Ok(std.dir.narrow(data, "session") ?=> |_| "Could not open the session directory.")
+    let session = std.dir.narrow(data, "session") ?=> |_| "Could not open the session directory."
+    Ok((session, string.from(project), string.from(model)))
 }
 
 fn connect_provider(

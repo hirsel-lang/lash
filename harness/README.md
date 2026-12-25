@@ -11,14 +11,17 @@ reads other agents by name.
 
 ## Quickstart
 
-You need Node.js 24 or later and an installed Hirsel toolchain (see
-[the repository README](../README.md#the-hirsel-toolchain)). Run the commands
-below from the repository root. Every mode builds the
-[development gateway](serve/main.hirsel) with loopback networking and a data
-directory you choose:
+Use Bash, Node.js 24 or later and the Hirsel launcher with the
+[workspace toolchain and dependencies](../README.md#the-hirsel-toolchain).
+Set `lash` to the absolute path of your checkout. The launcher uses `-C` for
+the build so you can run these examples from any directory. With a compiler
+binary that lacks `-C`, use `(cd "$lash" && hirsel build …)` for that step.
+The [development gateway](serve/main.hirsel) runs locally. The repository's
+[app.hirsel](../app.hirsel) describes the separate Fleet Hub and session Places.
 
 ```sh
-out=$(mktemp -d) && mkdir "$out/data"
+lash=/absolute/path/to/lash
+out=$(mktemp -d) && out=$(cd "$out" && pwd -P) && mkdir "$out/data"
 grants=(--dir "$out/data" --grant Stdin --grant Stdout --grant Clock --grant Random
     --grant Tasks --grant Telemetry)
 loopback='Listen 127.0.0.0/8 0-65535;Connect 127.0.0.0/8 0-65535'
@@ -30,9 +33,9 @@ forks it, pins the fork before submit, projects a cache diff, and settles a
 release proposal.
 
 ```sh
-hirsel build harness/serve --frozen --entry local/lash_dev_serve@1/main/scripted \
+hirsel -C "$lash" build harness/serve --frozen --entry local/lash_dev_serve@1/main/scripted \
     "${grants[@]}" --grant "Net=$loopback" -o "$out/gateway"
-node harness/ts-client/demo.ts "$out/gateway" --scripted
+node "$lash/harness/ts-client/demo.ts" "$out/gateway" --scripted
 ```
 
 Expect a passing Store check for the saved note, `Chat SAVED`, `Fork 1 FORKED`,
@@ -49,10 +52,11 @@ live gateway. The key reaches only the gateway's Secret grant, scoped to
 
 ```sh
 openrouter="$loopback;Resolve openrouter.ai;Connect 0.0.0.0/0 443-443;Tls openrouter.ai 443-443 System"
-hirsel build harness/serve --frozen --entry local/lash_dev_serve@1/main/main \
+env -u OPENROUTER_API_KEY hirsel -C "$lash" build harness/serve --frozen \
+    --entry local/lash_dev_serve@1/main/main \
     "${grants[@]}" --grant "Net=$openrouter" --grant 'Env=OPENROUTER_MODEL' \
     --grant 'Secret:api_key=env:OPENROUTER_API_KEY to openrouter.ai' -o "$out/gateway"
-node harness/ts-client/demo.ts "$out/gateway" --live
+node "$lash/harness/ts-client/demo.ts" "$out/gateway" --live
 ```
 
 The chat asks the model to save one note and reply with `SAVED`. The demo reads
@@ -575,18 +579,40 @@ sessions with these codecs.
 
 ## Recovering an accepted model request
 
-Build `harness/serve` with `--entry local/lash_dev_serve@1/main/responses` to
-start the local notes gateway with the
-[Responses background API](https://developers.openai.com/api/docs/guides/background/).
-It requires a project-scoped `OPENAI_API_KEY` (bound via
-`--grant 'Secret:api_key=env:OPENAI_API_KEY to api.openai.com'`),
-`LASH_RESPONSES="$OPENAI_PROJECT/$OPENAI_MODEL"` (via `--grant 'Env=LASH_RESPONSES'`),
-and a private persistent `--dir` directory.
-Use a model that supports nonstreaming background generation and stateless
-tool history. Each submitted turn can incur charges. `responses_session` binds the
-directory to that project and model in `.responses`, scopes the Secret to `api.openai.com`
-and sends the project header on every operation. Start it again with the same
-settings and directory to resume work. Keep the directory out of version control.
+For the [Responses background API](https://developers.openai.com/api/docs/guides/background/),
+set `lash`, `out` and `loopback` as in the [quickstart](#quickstart). Set
+`OPENAI_PROJECT`, its project-scoped `OPENAI_API_KEY`, and `OPENAI_MODEL` in Bash.
+Choose a model supporting nonstreaming background generation and stateless
+tool history. Each submitted turn can incur charges.
+
+Set `LASH_DATA` to an absolute path outside the checkout for this project and
+model. Give the gateway the directory containing `.responses` and `session/`.
+On first use the directory must be empty. Keep it separate from temporary
+builds and the other gateway modes.
+
+```sh
+(
+    set +x
+    set -eu
+    umask 077
+    : "${OPENAI_API_KEY:?}" "${OPENAI_PROJECT:?}" "${OPENAI_MODEL:?}" "${LASH_DATA:?}"
+    export -n OPENAI_API_KEY
+    unset HIRSEL_RECORD
+    mkdir -p -- "$LASH_DATA"
+    LASH_DATA=$(cd -- "$LASH_DATA" && pwd -P)
+    net="$loopback;Resolve api.openai.com;Connect 0.0.0.0/0 443-443;Tls api.openai.com 443-443 System"
+    hirsel -C "$lash" build harness/serve --frozen --entry local/lash_dev_serve@1/main/responses \
+        --dir "$LASH_DATA" --grant Stdin --grant Stdout --grant Clock --grant Random \
+        --grant Tasks --grant Telemetry --grant "Net=$net" --grant 'Env=LASH_RESPONSES' \
+        --grant 'Secret:api_key=env:OPENAI_API_KEY to api.openai.com' -o "$out/responses"
+    LASH_RESPONSES="$OPENAI_PROJECT/$OPENAI_MODEL" OPENAI_API_KEY="$OPENAI_API_KEY" \
+        hirsel launcher run "$out/responses"
+)
+```
+
+The gateway checks the project and model against `.responses` before opening
+`session/` or connecting. The provider sends the project header on each operation.
+To resume, use the same directory, project and model. Keep stdin open while serving.
 
 **Data retention matters.** The provider receives the prompt, tool definitions
 and visible history with `background: true` and `store: true`. Use this only
