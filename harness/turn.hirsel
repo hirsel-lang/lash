@@ -199,17 +199,36 @@ fn effect_started(
 
 const EFFECT_INTERRUPTED: String = "effect interrupted before settlement"
 
-// A live phase normally owns a pending Runner trigger. Runner may discard
-// the obligation receipt when the launch or body fails. Lash's phase and
-// the trigger disappear together only when settlement commits.
-fn effect_interrupted(tx: store.Tx, h: Handles, e: Effect) -> Result[bool, store.Error] {
+type EffectInterruption = WorkerLost | LaunchRefused(u64, u64)
+
+fn interruption_text(issue: EffectInterruption) -> String {
+    match issue {
+        WorkerLost => string.from(EFFECT_INTERRUPTED),
+        LaunchRefused(
+            requested,
+            available,
+        ) => "launch refused: byte budget exceeded (\(requested) requested, \(available) available)",
+    }
+}
+
+fn effect_interruption(
+    tx: store.Tx,
+    h: Handles,
+    e: Effect,
+) -> Result[Option[EffectInterruption], store.Error] {
     if !effect_deadline_open(e.phase) {
-        return Ok(false)
+        return Ok(None)
     }
     let Some(id) = e.trigger else {
-        return Ok(false)
+        return Ok(None)
     }
-    Ok(option.is_none(runner.triggers.fetch_pending(tx, h.triggers, id)?))
+    if let Some(_) = runner.triggers.fetch_pending(tx, h.triggers, id)? {
+        return Ok(None)
+    }
+    match runner.triggers.fetch_outcome(tx, h.triggers, id)? {
+        Some(OutOfBytes(requested, available)) => Ok(Some(LaunchRefused(requested, available))),
+        _ => Ok(Some(WorkerLost)),
+    }
 }
 
 fn cancel_effect(
@@ -332,13 +351,13 @@ fn expire_job(
             cancel_trigger(mut tx, h, e.trigger)?
             e.phase = Settled(ModelFailed(Rejected("model deadline")))
             kept(put_effect_full(mut tx, h, key, e))?
-            model_closed(mut tx, h, w, key, reserve, false, false)
+            model_closed(mut tx, h, w, key, reserve, false, None)
         },
         Dispatched(_) => job_doubt(mut tx, h, w, key, take e),
         Retrieving(job) => {
             cancel_trigger(mut tx, h, e.trigger)?
             let held = clone(job)
-            job_abandon(mut tx, h, w, key, take e, take held)
+            job_abandon(mut tx, h, w, key, take e, take held, None)
         },
         _ => Ok(()),
     }
@@ -907,19 +926,10 @@ fn narrowed(s: Session, name: String) -> bool {
 
 const OUT_OF_BYTES_RETRY_MS: u64 = 15u64
 
-fn trigger_out_of_bytes(
-    tx: store.Tx,
-    h: Handles,
-    trigger: Option[runner.triggers.Id],
-) -> Result[bool, Refused] {
-    let Some(id) = trigger else {
-        return Ok(false)
-    }
-    match kept(runner.triggers.fetch_outcome(tx, h.triggers, id))? {
-        Some(OutOfBytes(_, _)) => Ok(true),
-        Some(_) => Ok(false),
-        None => Ok(option.is_none(kept(runner.triggers.fetch_pending(tx, h.triggers, id))?)),
-    }
+const LAUNCH_CHECK_MS: u64 = 250u64
+
+fn launch_check(at: u64, deadline: u64) -> u64 {
+    order.min(int.saturating_add(at, LAUNCH_CHECK_MS), deadline)
 }
 
 fn settle_due(mut tx: store.Tx, from_settle: bool) -> runner.triggers.Due {
@@ -980,7 +990,12 @@ fn seal_due_inline(
             Some(at) => at,
             None => sealed.deadline,
         }
-        Some(arm_run_deadline_value(mut tx, h, w, key.run, key, deadline_due)?)
+        let launch_at = match due {
+            At(at) => at,
+            AfterCommit => now(mut tx),
+        }
+        let check = launch_check(launch_at, deadline_due)
+        Some(arm_run_deadline_value(mut tx, h, w, key.run, key, check)?)
     }
     sealed.trigger = Some(id)
     sealed.phase = Sealed
@@ -1084,11 +1099,7 @@ fn handle_effect_due[G: send, App: inert + send](
     }
     for k in due_keys {
         if !same_effect_key(k, key) {
-            if let Some(e) = kept(fetch_effect(tx, h, k))? {
-                if effect_deadline_open(e.phase) && t >= e.deadline {
-                    inspect(mut tx, h, a, w, k)?
-                }
-            }
+            inspect(mut tx, h, a, w, k)?
         }
     }
     let after = session_of(tx, h)?
@@ -1102,13 +1113,21 @@ fn handle_effect_due[G: send, App: inert + send](
     for k in due_keys {
         if let Some(e) = kept(fetch_effect(tx, h, k))? {
             if effect_deadline_open(e.phase) {
+                let mut due = e.deadline
+                if let Some(tid) = e.trigger {
+                    if let Some(p) = kept(runner.triggers.fetch_pending(tx, h.triggers, tid))? {
+                        if runner.triggers.attempts(p) == 0u64 {
+                            due = launch_check(order.max(t, runner.triggers.due_time(p)), due)
+                        }
+                    }
+                }
                 earliest = match earliest {
-                    Some((ek, ed)) => if e.deadline < ed {
-                        Some((k, e.deadline))
+                    Some((ek, ed)) => if due < ed {
+                        Some((k, due))
                     } else {
                         Some((ek, ed))
                     },
-                    None => Some((k, e.deadline)),
+                    None => Some((k, due)),
                 }
             }
         }
@@ -1133,38 +1152,6 @@ pub fn advance[G: send, App: inert + send](
     take wake: Wake,
 ) -> Result[(), Refused] {
     advance_with(mut tx, h, a, w, take wake, false)
-}
-
-fn retry_sealed_effect[G: send, App: inert + send](
-    mut tx: store.Tx,
-    h: Handles,
-    a: Agent[G, App],
-    w: Wiring,
-    key: EffectKey,
-    from_settle: bool,
-) -> Result[(), Refused] {
-    let Some(take e) = kept(fetch_effect(tx, h, key))? else {
-        return Ok(())
-    }
-    if let Sealed = e.phase {
-        if now(mut tx) < e.deadline && trigger_out_of_bytes(tx, h, e.trigger)? {
-            let due = settle_due(mut tx, from_settle)
-            return seal_due(mut tx, h, w, key, take e, None, due, None)
-        }
-    }
-    // A background worker that died after the fence never sends another
-    // create: a lost create reply is a doubt, a lost poll spends a poll.
-    if option.is_some(e.job)
-        && now(mut tx) < e.deadline
-        && trigger_out_of_bytes(tx, h, e.trigger)? {
-        let phase = clone(e.phase)
-        return match take phase {
-            Dispatched(_) => job_doubt(mut tx, h, w, key, take e),
-            Retrieving(take job) => job_repoll(mut tx, h, a, w, key, take e, take job, Some(0u64)),
-            _ => Ok(()),
-        }
-    }
-    Ok(())
 }
 
 fn advance_with[G: send, App: inert + send](
@@ -1215,21 +1202,13 @@ fn advance_with[G: send, App: inert + send](
         Preparing => prepare(mut tx, h, a, w, mut s, id, take run),
         AwaitingModel(
             round,
-        ) => retry_sealed_effect(
-            mut tx,
-            h,
-            a,
-            w,
-            EffectKey(run: id, round: round, kind: MODEL, ordinal: 0u64),
-            from_settle,
-        ),
-        Summarizing => retry_sealed_effect(
+        ) => inspect(mut tx, h, a, w, EffectKey(run: id, round: round, kind: MODEL, ordinal: 0u64)),
+        Summarizing => inspect(
             mut tx,
             h,
             a,
             w,
             EffectKey(run: id, round: run.round, kind: SUMMARY, ordinal: 0u64),
-            from_settle,
         ),
         AnswerReady(round, at) => derive(mut tx, h, a, w, mut s, id, take run, round, at, false),
         AwaitingRound(
@@ -1737,12 +1716,16 @@ fn step_round_with[G: send, App: inert + send](
                 continue
             }
         }
-        if let Sealed = e.phase {
-            open = true
-            working = true
-            if now(mut tx) < e.deadline && trigger_out_of_bytes(tx, h, e.trigger)? {
-                seal_due(mut tx, h, w, key, take e, None, seal_when, None)?
-            }
+        if let Some(LaunchRefused(req, avail)) = kept(effect_interruption(tx, h, e))? {
+            refuse_launch(
+                mut tx,
+                h,
+                a,
+                w,
+                key,
+                take e,
+                interruption_text(LaunchRefused(req, avail)),
+            )?
             continue
         }
         let pending = match e.phase {
@@ -2008,9 +1991,44 @@ fn present_single[G: send, App: inert + send](
     prepare_with(mut tx, h, a, w, mut s, id, take run, false, false)
 }
 
-// A deadline fired for one effect. A settled effect is left alone. Otherwise
-// the effect's run is asked to cancel and the effect is recorded as in doubt
-// if it was dispatched: a deadline is not a clean timeout.
+fn refuse_launch[G: send, App: inert + send](
+    mut tx: store.Tx,
+    h: Handles,
+    a: Agent[G, App],
+    w: Wiring,
+    key: EffectKey,
+    take saved: Effect,
+    take reason: String,
+) -> Result[(), Refused] {
+    let mut e = take saved
+    if let Retrieving(job) = view e.phase {
+        let held = clone(job)
+        return job_abandon(mut tx, h, w, key, take e, take held, Some(take reason))
+    }
+    disarm_deadline(mut tx, h, key, e.phase)?
+    let dispatched = match e.phase {
+        Dispatched(_) => true,
+        _ => false,
+    }
+    if charged_model(key.kind) {
+        e.phase = if dispatched {
+            Doubted
+        } else {
+            Settled(ModelFailed(Rejected(clone(reason))))
+        }
+        kept(put_effect_full(mut tx, h, key, e))?
+        return model_closed(mut tx, h, w, key, e.reserve, dispatched, Some(take reason))
+    }
+    e.phase = if dispatched {
+        Settled(Tool(InDoubt))
+    } else {
+        Settled(Tool(Failed(take reason)))
+    }
+    close_children(mut tx, h, key)?
+    let _ = child_receipt(mut tx, h, a, w, key, e)?
+    kept(put_effect_full(mut tx, h, key, e))
+}
+
 fn inspect[G: send, App: inert + send](
     mut tx: store.Tx,
     h: Handles,
@@ -2022,13 +2040,35 @@ fn inspect[G: send, App: inert + send](
         return Ok(())
     }
     let mut e = take found
+    let issue = kept(effect_interruption(tx, h, e))?
+    if let Some(LaunchRefused(req, avail)) = issue {
+        return refuse_launch(
+            mut tx,
+            h,
+            a,
+            w,
+            key,
+            take e,
+            interruption_text(LaunchRefused(req, avail)),
+        )
+    }
     if now(mut tx) < e.deadline {
+        if option.is_some(e.job) && option.is_some(issue) {
+            let phase = clone(e.phase)
+            return match take phase {
+                Dispatched(_) => job_doubt(mut tx, h, w, key, take e),
+                Retrieving(
+                    take job,
+                ) => job_repoll(mut tx, h, a, w, key, take e, take job, Some(0u64)),
+                _ => Ok(()),
+            }
+        }
         return Ok(())
     }
     if option.is_some(e.job) {
         return expire_job(mut tx, h, w, key, take e)
     }
-    let interrupted = kept(effect_interrupted(tx, h, e))?
+    let interrupted = option.is_some(issue)
     let dispatched = match e.phase {
         Dispatched(_) => true,
         Sealed => interrupted || effect_started(tx, h, e.trigger)?,
@@ -2062,7 +2102,12 @@ fn inspect[G: send, App: inert + send](
     let reserve = e.reserve
     kept(put_effect_full(mut tx, h, key, e))?
     if charged_model(key.kind) {
-        model_closed(mut tx, h, w, key, reserve, dispatched, interrupted)?
+        let reason = if interrupted {
+            Some(string.from(EFFECT_INTERRUPTED))
+        } else {
+            None
+        }
+        model_closed(mut tx, h, w, key, reserve, dispatched, take reason)?
     }
     Ok(())
 }
@@ -2075,7 +2120,7 @@ fn model_closed(
     key: EffectKey,
     reserve: u64,
     doubted: bool,
-    interrupted: bool,
+    take reason: Option[String],
 ) -> Result[(), Refused] {
     let Some(take found) = kept(fetch_run(tx, h, key.run))? else {
         return Ok(())
@@ -2088,12 +2133,10 @@ fn model_closed(
     }
     account_for(mut tx, h, mut run.spend, reserve, charge)?
     let mut s = session_of(tx, h)?
-    let why = if interrupted {
-        string.from(EFFECT_INTERRUPTED)
-    } else if doubted {
-        "model call in doubt"
-    } else {
-        "model failed"
+    let why = match take reason {
+        Some(take why) => take why,
+        None if doubted => "model call in doubt",
+        None => "model failed",
     }
     finish(mut tx, h, w, mut s, key.run, take run, Stopped(why), None)
 }

@@ -330,8 +330,8 @@ fn session_status(tx: store.Tx, h: Handles) -> Result[String, store.Error] {
             for i in 0u64 .. end {
                 let key = EffectKey(run: id, round: round, kind: TOOL, ordinal: i)
                 if let Some(e) = fetch_effect(tx, h, key)? {
-                    if effect_interrupted(tx, h, e)? {
-                        return Ok("calling tools: \(EFFECT_INTERRUPTED)")
+                    if let Some(issue) = effect_interruption(tx, h, e)? {
+                        return Ok("calling tools: \(interruption_text(issue))")
                     }
                     match e.phase {
                         Settled(_) | ModelAt(_) | SummaryAt(_, _, _) | ToolAt(_) | Doubted => (),
@@ -361,8 +361,8 @@ fn effect_status(
     status: String,
 ) -> Result[String, store.Error] {
     if let Some(e) = fetch_effect(tx, h, key)? {
-        if effect_interrupted(tx, h, e)? {
-            return Ok("\(status): \(EFFECT_INTERRUPTED)")
+        if let Some(issue) = effect_interruption(tx, h, e)? {
+            return Ok("\(status): \(interruption_text(issue))")
         }
     }
     Ok(string.from(status))

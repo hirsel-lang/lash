@@ -2644,7 +2644,7 @@ fn test_gate_limits_surface_typed_faults_without_stalling(
 }
 
 @test
-fn test_refused_effect_is_visible_and_finishes_at_its_deadline(
+fn test_interrupted_effect_is_visible_and_finishes_at_its_deadline(
     parent: Dir,
     clock: Clock,
     random: Random,
@@ -2677,7 +2677,7 @@ fn test_refused_effect_is_visible_and_finishes_at_its_deadline(
         },
     )
     let Ok(Committed(done)) = take attempt else {
-        return Error("Runner did not record the refused launch")
+        return Error("Runner did not retire the interrupted worker")
     }
     result.unwrap(store.durable(mut db, done.ticket))
     let observed = store.run(
@@ -2705,10 +2705,163 @@ fn test_refused_effect_is_visible_and_finishes_at_its_deadline(
         return Error("the existing effect deadline did not finish the run")
     }
     if status != "thinking: effect interrupted before settlement" {
-        return Error("refused launch was still presented as \(status)")
+        return Error("interrupted worker was still presented as \(status)")
     }
     if why != "effect interrupted before settlement" || unresolved != 4096u64 {
         return Error("effect fault was lost or uncertain spend was released")
     }
     Ok(())
+}
+
+fn start_effect(
+    mut tx: store.Tx,
+    h: lash.Handles,
+    key: lash.EffectKey,
+) -> Result[runner.triggers.Attempt, runner.triggers.Error] {
+    let effect = option.unwrap(lash.test_fetch_effect(tx, h, key) ?=> Store)
+    let id = option.unwrap(effect.trigger)
+    let pending = option.unwrap(runner.triggers.fetch_pending(tx, h.triggers, id) ?=> Store)
+    let Body(attempt) = runner.triggers.start(mut tx, h.triggers, pending, list.new())? else {
+        fail("expected a granted effect")
+    }
+    Ok(attempt)
+}
+
+fn refused_launch_case(
+    parent: Dir,
+    clock: Clock,
+    random: Random,
+    tasks: Tasks,
+    net: Net,
+    telemetry: Telemetry,
+    tool: bool,
+) -> Result[(), String] waits {
+    let mut name = string.with_capacity(32u64)
+    let dir = result.unwrap(host.mkdtemp(parent, mut name))
+    seed_session(dir, clock, random, tasks)
+    let mut db = result.unwrap(store.open(tasks, dir, clock, random, runner.triggers.law_options()))
+    let h = result.unwrap(store.bind_declaration(mut db, Open, lash.declare_tables))
+    let refusal = store.run(
+        mut db,
+        None,
+        (store.copy_env(h), tool),
+        fn(mut tx, env) -> Result[(), runner.triggers.Error] {
+            let model = start_effect(mut tx, env.0, model_key())?
+            let attempt = if env.1 {
+                let report = lash.Settle(
+                    key: model_key(),
+                    report: Got(Model(scripted_answer(false))),
+                )
+                let Recorded = settle(mut tx, env.0, model, take report) ?=> Store else {
+                    fail("tool request not recorded")
+                }
+                let key = lash.EffectKey(run: 0u64, round: 0u64, kind: lash.TOOL, ordinal: 0u64)
+                start_effect(mut tx, env.0, key)?
+            } else {
+                model
+            }
+            runner.triggers.finish_launch_refused(mut tx, env.0.triggers, attempt, 8192u64, 4096u64)
+        },
+    )
+    let Ok(Committed(done)) = take refusal else {
+        return Error("Runner did not record the launch budget refusal")
+    }
+    result.unwrap(store.durable(mut db, done.ticket))
+    let status = store.run(
+        mut db,
+        None,
+        store.copy_env(h),
+        fn(mut tx, h) -> Result[String, lash.Refused] {
+            let who = store.Caller(issuer: 1u8, subject: list.new())
+            lash.set_reader(mut tx, h, who, true)?
+            let status = lash.window(tx, h, who, Status) ?=> |_| Storage
+            Ok(option.unwrap(clone(status.value)))
+        },
+    )
+    let Ok(Committed(store.Done(value: seen, ..))) = take status else {
+        return Error("could not read refused turn")
+    }
+    let reason = "launch refused: byte budget exceeded (8192 requested, 4096 available)"
+    let phase = if tool {
+        "calling tools"
+    } else {
+        "thinking"
+    }
+    if seen != "\(phase): \(reason)" {
+        return Error("client lost the launch refusal: \(seen)")
+    }
+    result.unwrap(store.close(take db))
+    let steps: List[ScriptedStep] = [script_step(0u64, 1u64, script_text("done"))]
+    let (peer, models, tools) = open_peer(tasks, take steps, 1048576u64)
+    let cfg = settings(
+        dir,
+        clock,
+        random,
+        tasks,
+        net,
+        telemetry,
+        copy_services(peer),
+        Some(1000u64),
+    )
+    let began = host.mono_ns(clock)
+    let (life, _stop, _) = launch(tasks, take cfg)
+    let _ = result.unwrap(result.unwrap(task.join(take life)))
+    let elapsed_ms = (host.mono_ns(clock) - began) / 1000000u64
+    let asked = model_asked(peer)
+    let ran = tool_ran(peer)
+    drop_services(take peer, take models, take tools)
+    let mut reopened = result
+        .unwrap(store.open(tasks, dir, clock, random, runner.triggers.law_options()))
+    let handles = result.unwrap(store.bind_declaration(mut reopened, Open, lash.declare_tables))
+    let quiet = no_deadlines(reopened, handles)
+    let snap = store.snapshot(reopened)
+    let reader = result.unwrap(store.reader(reopened))
+    let run = option.unwrap(result.unwrap(lash.test_read_run(reader, snap, handles, 0u64)))
+    let observed = if tool {
+        let entry = result.unwrap(lash.read_entry(reader, snap, handles, 3u64))
+        let event = result.unwrap(store.get(reader, snap, handles.views, 4u64))
+        match (clone(run.phase), entry, event) {
+            (
+                Finished(Answered),
+                Some(ToolResult("c1", Failed(why), _)),
+                Some(ToolEvent("c1", "bump", msg, true)),
+            ) => {
+                why == reason && msg == "the tool failed: \(reason)" && asked == 1u64
+            },
+            _ => false,
+        }
+    } else {
+        match run.phase {
+            Finished(Stopped(why)) => why == reason && asked == 0u64,
+            _ => false,
+        }
+    }
+    result.unwrap(store.close(take reopened))
+    result.unwrap(std.dir.remove_all(parent, name))
+    if elapsed_ms >= 10000u64 {
+        return Error("\(phase): waited \(elapsed_ms) ms for the recorded launch refusal")
+    }
+    if !observed
+        || !quiet
+        || ran != 0u64
+        || run.spend.reserved != 0u64
+        || run.spend.unresolved != 0u64 {
+        return Error(
+            "\(phase): refusal lost, timed out or replayed (\(asked) requests, \(ran) tools)",
+        )
+    }
+    Ok(())
+}
+
+@test
+fn test_launch_budget_refusal_survives_reopen_without_replay(
+    parent: Dir,
+    clock: Clock,
+    random: Random,
+    tasks: Tasks,
+    net: Net,
+    telemetry: Telemetry,
+) -> Result[(), String] waits {
+    refused_launch_case(parent, clock, random, tasks, net, telemetry, false)?
+    refused_launch_case(parent, clock, random, tasks, net, telemetry, true)
 }

@@ -134,7 +134,7 @@ fn settle_in[G: send, App: inert + send](
                 e.dispatches = dispatches
                 let reserve = e.reserve
                 kept(put_effect_full(mut tx, h, key, e))?
-                model_closed(mut tx, h, w, key, reserve, true, false)?
+                model_closed(mut tx, h, w, key, reserve, true, None)?
             } else {
                 e.phase = Settled(Tool(InDoubt))
                 e.dispatches = dispatches
@@ -394,6 +394,7 @@ fn settle_model_fault(
                 ))?
                 e.phase = Sealed
                 e.trigger = Some(trigger)
+                ensure_run_deadline(mut tx, h, w, key.run, key, launch_check(due, e.deadline))?
                 return kept(put_effect_full(mut tx, h, key, e))
             }
         }
@@ -402,7 +403,7 @@ fn settle_model_fault(
     disarm_deadline(mut tx, h, key, e.phase)?
     e.phase = Settled(ModelFailed(take fault))
     kept(put_effect_full(mut tx, h, key, e))?
-    model_closed(mut tx, h, w, key, reserve, dropped, false)
+    model_closed(mut tx, h, w, key, reserve, dropped, None)
 }
 
 // ---- background jobs ----
@@ -465,6 +466,11 @@ fn arm_job(
         due,
         Obligation(list.new()),
     ))?
+    if let Retrieving(_) = phase {
+        if let At(at) = due {
+            ensure_run_deadline(mut tx, h, w, key.run, key, launch_check(at, e.deadline))?
+        }
+    }
     e.trigger = Some(id)
     e.phase = take phase
     Ok(())
@@ -483,7 +489,7 @@ fn job_doubt(
     disarm_deadline(mut tx, h, key, e.phase)?
     e.phase = Doubted
     kept(put_effect_full(mut tx, h, key, e))?
-    model_closed(mut tx, h, w, key, reserve, true, false)
+    model_closed(mut tx, h, w, key, reserve, true, None)
 }
 
 // The run's model call ends while the provider still holds the job. The
@@ -496,6 +502,7 @@ fn job_abandon(
     key: EffectKey,
     take saved: Effect,
     take job: Job,
+    take reason: Option[String],
 ) -> Result[(), Refused] {
     let mut e = take saved
     let reserve = e.reserve
@@ -504,7 +511,7 @@ fn job_abandon(
     let fresh = Job(id: take id, dispatch: dispatch, attempt: attempt, tries: 0u64)
     arm_job(mut tx, h, w, key, mut e, Cleaning(take fresh), AfterCommit)?
     kept(put_effect_full(mut tx, h, key, e))?
-    model_closed(mut tx, h, w, key, reserve, true, false)
+    model_closed(mut tx, h, w, key, reserve, true, take reason)
 }
 
 // A job the provider failed. Reported usage is the charge; without it the
@@ -577,11 +584,11 @@ pub fn job_repoll[G: send, App: inert + send](
     let Job(id: take id, dispatch: dispatch, attempt: attempt, tries: tries) = take job
     let next = Job(id: take id, dispatch: dispatch, attempt: attempt, tries: tries + 1u64)
     let (Some(seconds), Ticketed(bg)) = (hint, view a.backend.delivery) else {
-        return job_abandon(mut tx, h, w, key, take saved, take next)
+        return job_abandon(mut tx, h, w, key, take saved, take next, None)
     }
     let due = job_due(mut tx, bg, next, seconds)
     if next.tries >= bg.polls || int.saturating_add(now(mut tx), 1u64) >= saved.deadline {
-        return job_abandon(mut tx, h, w, key, take saved, take next)
+        return job_abandon(mut tx, h, w, key, take saved, take next, None)
     }
     let mut polled = take saved
     let when = order.min(due, polled.deadline - 1u64)
@@ -647,7 +654,7 @@ fn job_step[G: send, App: inert + send](
             disarm_deadline(mut tx, h, key, closed.phase)?
             closed.phase = Settled(ModelFailed(Rejected("background binding changed")))
             kept(put_effect_full(mut tx, h, key, closed))?
-            model_closed(mut tx, h, w, key, reserve, false, false)?
+            model_closed(mut tx, h, w, key, reserve, false, None)?
             Ok(Some(Recorded))
         },
         Dispatched(at) => {
@@ -676,12 +683,12 @@ fn job_step[G: send, App: inert + send](
                         tries: 0u64,
                     )
                     let Ticketed(bg) = view a.backend.delivery else {
-                        job_abandon(mut tx, h, w, key, clone(e), take job)?
+                        job_abandon(mut tx, h, w, key, clone(e), take job, None)?
                         return Ok(Some(Recorded))
                     }
                     let due = job_due(mut tx, bg, job, 0u64)
                     if int.saturating_add(now(mut tx), 1u64) >= e.deadline {
-                        job_abandon(mut tx, h, w, key, clone(e), take job)?
+                        job_abandon(mut tx, h, w, key, clone(e), take job, None)?
                         return Ok(Some(Recorded))
                     }
                     let mut next = clone(e)
