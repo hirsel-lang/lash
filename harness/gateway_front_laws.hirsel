@@ -1927,8 +1927,8 @@ fn test_front_request_reader_framing(
         [
             string.into_bytes("POST /sess"),
             string.into_bytes("ions HTTP/1.1\r\nHost: 127.0.0.1\r\n\(auth)\r\n"),
-            string.into_bytes("Content-Length: 8\r\n\r\n"),
-            string.into_bytes("split"),
+            string.into_bytes("Content-Length: 8\r\n\r"),
+            string.into_bytes("\nsplit"),
             string.into_bytes("_01"),
         ],
         20u64,
@@ -1961,6 +1961,16 @@ fn test_front_request_reader_framing(
         )
         if s2 != 201u16 || c2 || b2 != b"1" {
             err = Some("split chunked expected 201/uncommitted/1, got \(s2)")
+        }
+    }
+
+    if option.is_none(err) {
+        for (key, expected) in [(b"split_01", b"0"), (b"chunk_02", b"1")] {
+            let (status, id) = http(n, clock, at.port, "POST", "/sessions", person(me), clone(key))
+            if status != 201u16 || id != expected {
+                err = Some("replaying the split request changed the session, status \(status)")
+                break
+            }
         }
     }
 
@@ -2063,6 +2073,41 @@ fn test_front_request_reader_framing(
         )
         if s5 != 413u16 || c5 || s6 != 413u16 || c6 || s7 != 431u16 || c7 {
             err = Some("over-cap expected 413/413/431 uncommitted, got \(s5)/\(s6)/\(s7)")
+        }
+    }
+
+    if option.is_none(err) {
+        let post = "POST /sessions HTTP/1.1\r\nHost: 127.0.0.1\r\n\(auth)\r\n"
+        let full = repeat_char("e", 64u64)
+        let (
+            declared,
+            cl_marked,
+            _,
+        ) = raw_exchange(
+            n,
+            clock,
+            at.port,
+            [string.into_bytes("\(post)Content-Length: 65\r\n\r\n")],
+            0u64,
+            false,
+        )
+        let (
+            cumulative,
+            chunk_marked,
+            _,
+        ) = raw_exchange(
+            n,
+            clock,
+            at.port,
+            [
+                string.into_bytes("\(post)Transfer-Encoding: chunked\r\n\r\n40\r\n\(full)\r\n"),
+                string.into_bytes("1\r\n"),
+            ],
+            20u64,
+            false,
+        )
+        if declared != 413u16 || cl_marked || cumulative != 413u16 || chunk_marked {
+            err = Some("expected 413 before excess bytes arrived, got \(declared)/\(cumulative)")
         }
     }
 
@@ -2186,7 +2231,8 @@ fn test_front_request_reader_framing(
         let msg_served = lash.gateway_http.serve(door, take msg_front, take msg_listener)
         let s = law_stream(clock, 70u64)
         let idem = idempotency_line(s, 0u64)
-        let payload = "{\"client_key\":\"k1\",\"text\":\"hi\"}"
+        let padding = repeat_char(" ", 16384u64)
+        let payload = "\(padding){\"client_key\":\"k1\",\"text\":\"hi\"}"
         let p_len = string.byte_len(payload)
         let (
             sm,
