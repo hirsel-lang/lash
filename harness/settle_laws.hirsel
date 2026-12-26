@@ -2233,7 +2233,7 @@ type HubFindArgs: codec {
 fn hub_find_schema() -> String {
     let format: std.json.Format[HubFindArgs] = result.unwrap(std.json.interop(RejectUnknown))
     let mut schema: Bytes = list.new()
-    result.unwrap(std.json.schema(mut schema, format, []))
+    result.unwrap(runner.json_schema_export.write(std.json.plan(format), mut schema, []))
     result.unwrap(string.from_utf8(take schema))
 }
 

@@ -75,8 +75,8 @@ pkg_v1.Lock(
         ("hirsel.ai/mcp@2", LockRow(
             kind: Published(
                 version: "2.0.4",
-                root: "sha256:3361f7556f283e73014ff03fec8293d8cfdb9f06074651338524050731a98bc4",
-                source: Git(url: "https://github.com/hirsel-lang/mcp", rev: "5e849e76e25cb2cd3077f5c65aa9f0a6e494fe22"),
+                root: "sha256:60c22c33b9c729b62cde27f074eef21d06802be9a3bc25f04b0898ac0e4ce4ae",
+                source: Git(url: "https://github.com/hirsel-lang/mcp", rev: "ef703c2417d40ab91369ad4c156ebb7fb65f5da8"),
             ),
             edges: ["hirsel.ai/bitpack@1", "hirsel.ai/json_value@1", "jwtbind@1", "runner@1", "std@1", "store@1"],
         )),
