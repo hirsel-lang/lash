@@ -158,7 +158,7 @@ fn read_mcp_request(
         match std.http1.resume(input, mut head, mut cursor) {
             Complete => break,
             Partial => (),
-            _ => return Error(()),
+            std.http1.Bad | std.http1.TooLarge => return Error(()),
         }
         let room = 8192u64 - list.len(input)
         let Ok(size) = host.recv_bounded(mut r, mut input, room, until) else {
@@ -620,7 +620,8 @@ fn admission_catalog(mut db: store.Db, h: lash.Handles) waits {
     )
     match take changed {
         Ok(Committed(_)) => (),
-        _ => fail("admission catalog fixture")
+        Ok(store.Aborted(..) | store.Failed(..) | store.Refused(..) | store.Stopped(..))
+            | Error(..) => fail("admission catalog fixture")
     }
 }
 
@@ -677,7 +678,8 @@ fn admission_answer(
     )
     match take saved {
         Ok(Committed(_)) => (),
-        _ => fail("admission answer fixture")
+        Ok(store.Aborted(..) | store.Failed(..) | store.Refused(..) | store.Stopped(..))
+            | Error(..) => fail("admission answer fixture")
     }
     kick(mut db, a)
     kick(mut db, a)
@@ -852,7 +854,7 @@ fn competing_settle(ctx: runner.TriggerContext, key: lash.EffectKey) -> bool wai
     }
     match std.codec.decode(reply, raw) {
         Ok(Ignored) => true,
-        _ => false
+        Ok(lash.Recorded) | Error(..) => false
     }
 }
 
@@ -1067,7 +1069,12 @@ fn test_wave2_catalog_reconcile_outside_crash(
         .unwrap(result.unwrap(store.get(result.unwrap(store.reader(db)), snap, h.runs, 0u64)))
     let finished = match run.phase {
         Finished(Answered) => true,
-        _ => false
+        lash.Preparing
+            | lash.Summarizing
+            | lash.AwaitingModel(..)
+            | lash.AnswerReady(..)
+            | lash.AwaitingRound(..)
+            | lash.Finished(lash.OutOfRounds | lash.Stopped(..) | lash.Cancelled) => false
     }
     let mut verified = 0u64
     for ordinal in 0u64 .. 3u64 {
@@ -1088,7 +1095,48 @@ fn test_wave2_catalog_reconcile_outside_crash(
                 Some(ToolResult(id, Failed(b), _)),
             ) => id == "c2" && a == "not dispatched" && a == b,
             (2u64, Settled(Tool(InDoubt)), Some(ToolResult(id, InDoubt, _))) => id == "c3",
-            _ => false,
+            (
+                _,
+                lash.Pending
+                    | lash.Held
+                    | lash.Parked(..)
+                    | lash.Sealed
+                    | lash.Dispatched(..)
+                    | lash.Settled(
+                        lash.Model(..)
+                            | lash.ModelFailed(..)
+                            | Tool(
+                                lash.Returned(lash.Inline(..) | lash.Blob(..))
+                                    | lash.Failed(..)
+                                    | lash.Denied(..)
+                                    | lash.InDoubt
+                                    | lash.Gone,
+                            ),
+                    )
+                    | lash.Doubted
+                    | lash.ModelAt(..)
+                    | lash.SummaryAt(..)
+                    | lash.ToolAt(..)
+                    | lash.Retrieving(..)
+                    | lash.Cleaning(..),
+                None
+                    | Some(
+                        lash.User(..)
+                            | lash.Inform(..)
+                            | lash.Assistant(..)
+                            | lash.ToolResult(
+                                _,
+                                lash.Returned(lash.Inline(..) | lash.Blob(..))
+                                    | lash.Failed(..)
+                                    | lash.Denied(..)
+                                    | lash.InDoubt
+                                    | lash.Gone,
+                                _,
+                            )
+                            | lash.System(..)
+                            | lash.Note(..),
+                    )
+            ) => false,
         }
         if matched && row.dispatches == 1u64 {
             verified += 1u64

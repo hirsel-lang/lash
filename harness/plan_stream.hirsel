@@ -164,7 +164,9 @@ pub fn plan_feed(
     match take fed {
         Ok(_) => Ok(option.is_some(st.answer)),
         Error(Decode(TooLarge, _)) => ps_fail(mut st, "limit", "event_bytes", ChangeRequest),
-        Error(Decode(_, _)) => ps_fail(mut st, "stream", "malformed", OutcomeUnknown),
+        Error(
+            Decode(std.sse.Field | std.sse.Utf8, _),
+        ) => ps_fail(mut st, "stream", "malformed", OutcomeUnknown),
         Error(Callback(take why, _)) => {
             st.fault = Some(clone(why))
             Error(take why)
@@ -498,7 +500,9 @@ fn ps_item(st: PlanStream, x: std.json.Json) -> Result[PsItem, lash.ModelFault] 
         None => true,
         Some(Null) => true,
         Some(Str(_)) => str_at(x, "/status") == Some("completed"),
-        Some(_) => return Error(ps_bad(st, "malformed")),
+        Some(
+            std.json.False | std.json.True | std.json.Num(..) | std.json.Arr(..) | std.json.Obj(..),
+        ) => return Error(ps_bad(st, "malformed")),
     }
     let mut item = PsItem(
         id: take id,
@@ -530,7 +534,9 @@ fn ps_text_or_absent(
         None => Ok(None),
         Some(Null) => Ok(None),
         Some(Str(_)) => Ok(str_at(x, p)),
-        Some(_) => Error(ps_bad(st, "malformed")),
+        Some(
+            std.json.False | std.json.True | std.json.Num(..) | std.json.Arr(..) | std.json.Obj(..),
+        ) => Error(ps_bad(st, "malformed")),
     }
 }
 
@@ -552,7 +558,9 @@ fn ps_read_message(
         None => return Ok(()),
         Some(Null) => return Ok(()),
         Some(Arr(parts)) => parts,
-        Some(_) => return Error(ps_bad(st, "malformed")),
+        Some(
+            std.json.False | std.json.True | std.json.Num(..) | std.json.Str(..) | std.json.Obj(..),
+        ) => return Error(ps_bad(st, "malformed")),
     }
     for i in 0u64 .. seq.len(parts) {
         let Some(part) = indexed.get(parts, i) else {
@@ -614,7 +622,9 @@ fn ps_read_reasoning(
         None => return Ok(()),
         Some(Null) => return Ok(()),
         Some(Arr(summary)) => summary,
-        Some(_) => return Error(ps_bad(st, "malformed")),
+        Some(
+            std.json.False | std.json.True | std.json.Num(..) | std.json.Str(..) | std.json.Obj(..),
+        ) => return Error(ps_bad(st, "malformed")),
     }
     for i in 0u64 .. seq.len(summary) {
         let Some(part) = indexed.get(summary, i) else {

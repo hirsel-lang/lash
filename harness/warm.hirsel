@@ -162,7 +162,7 @@ fn effect_active(tx: store.Tx, h: Handles, key: EffectKey) -> Result[bool, store
     Ok(
         match s.warm {
             Some(Warming(current)) => s.active_run == None && same_effect(current, key),
-            _ => false,
+            None | Some(lash.Waiting(..)) => false,
         },
     )
 }
@@ -185,7 +185,7 @@ fn effect_active_at(
     Ok(
         match s.warm {
             Some(Warming(current)) => s.active_run == None && same_effect(current, key),
-            _ => false,
+            None | Some(lash.Waiting(..)) => false,
         },
     )
 }

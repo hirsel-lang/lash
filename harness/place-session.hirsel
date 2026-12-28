@@ -277,7 +277,7 @@ fn start_session_with_context(
                 Some(current),
                 Some(selected),
             ) if current.selection == selected && current.identity == row.identity => (),
-            _ => return Error(Conflict),
+            (None | Some(..), None | Some(..)) => return Error(Conflict),
         }
         if row.identity.tenant == child.identity.tenant
             && row.identity.session == child.identity.session {

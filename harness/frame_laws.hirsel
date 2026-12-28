@@ -47,7 +47,8 @@ fn at_round(mut db: store.Db, round: u64) -> () waits {
     )
     match take set {
         Ok(Committed(_)) => (),
-        _ => fail("frames: setup did not commit")
+        Ok(store.Aborted(..) | store.Failed(..) | store.Refused(..) | store.Stopped(..))
+            | Error(..) => fail("frames: setup did not commit")
     }
 }
 
@@ -81,7 +82,14 @@ fn log_unchanged(mut db: store.Db) -> bool waits {
         && offers_bump(entry_at(mut db, 1u64))
         && match entry_at(mut db, 2u64) {
             Some(Assistant(a)) => a.text == "a" && list.len(a.calls) == 0u64,
-            _ => false
+            None
+                | Some(
+                    lash.User(..)
+                        | lash.Inform(..)
+                        | lash.ToolResult(..)
+                        | lash.System(..)
+                        | lash.Note(..),
+                ) => false
         }
         && is_user_text(entry_at(mut db, 3u64), "u2")
 }
@@ -89,7 +97,14 @@ fn log_unchanged(mut db: store.Db) -> bool waits {
 fn is_user_text(e: Option[lash.Entry], text: String) -> bool {
     match e {
         Some(User(t)) => t == text,
-        _ => false
+        None
+            | Some(
+                lash.Inform(..)
+                    | lash.Assistant(..)
+                    | lash.ToolResult(..)
+                    | lash.System(..)
+                    | lash.Note(..),
+            ) => false
     }
 }
 
@@ -97,7 +112,11 @@ fn seeded_with(r: lash.Request, seed: String) -> bool {
     list.len(r.messages) > 0u64
         && match r.messages[0] {
             Inform(t) => t == seed,
-            _ => false
+            lash.User(..)
+                | lash.Assistant(..)
+                | lash.ToolResult(..)
+                | lash.System(..)
+                | lash.Note(..) => false
         }
 }
 
@@ -135,7 +154,8 @@ pub fn law_frames_open_once(parent: Dir, clock: Clock, random: Random, tasks: Ta
     )
     match take opened {
         Ok(Committed(_)) => (),
-        _ => fail("frames: submit did not commit")
+        Ok(store.Aborted(..) | store.Failed(..) | store.Refused(..) | store.Stopped(..))
+            | Error(..) => fail("frames: submit did not commit")
     }
     let grown = store.run(
         mut db,
@@ -166,7 +186,8 @@ pub fn law_frames_open_once(parent: Dir, clock: Clock, random: Random, tasks: Ta
     )
     match take grown {
         Ok(Committed(_)) => (),
-        _ => fail("frames: log did not commit")
+        Ok(store.Aborted(..) | store.Failed(..) | store.Refused(..) | store.Stopped(..))
+            | Error(..) => fail("frames: log did not commit")
     }
     let mut bad = 0u64
     // 1. The crash: round 1's prepare opens the frame, and its transaction never commits.
@@ -182,7 +203,8 @@ pub fn law_frames_open_once(parent: Dir, clock: Clock, random: Random, tasks: Ta
     )
     match take crashed {
         Ok(Aborted(_)) => (),
-        _ => fail("frames: the crash committed")
+        Ok(store.Committed(..) | store.Failed(..) | store.Refused(..) | store.Stopped(..))
+            | Error(..) => fail("frames: the crash committed")
     }
     if bad == 0u64 && list.len(frame_rows(mut db)) != 0u64 {
         bad = 1u64
@@ -256,7 +278,12 @@ fn answer_port(r: lash.Request) -> lash.Answer {
             Inform("port=9") => {
                 port = "9"
             },
-            _ => (),
+            lash.User(..)
+                | lash.Inform(..)
+                | lash.Assistant(..)
+                | lash.ToolResult(..)
+                | lash.System(..)
+                | lash.Note(..) => (),
         }
     }
     lash.Answer(
@@ -701,7 +728,11 @@ fn test_generated_compaction_prefix(
         let log = chat_log(dir, clock, random, tasks)
         let answer = match log[list.len(log) - 1u64] {
             Assistant(a) => a.text == "answered",
-            _ => false
+            lash.User(..)
+                | lash.Inform(..)
+                | lash.ToolResult(..)
+                | lash.System(..)
+                | lash.Note(..) => false
         }
         drop(take peer)
         result.unwrap(task.join(take router))
@@ -792,7 +823,11 @@ fn context_peer(take inbox: Receiver[ModelAsk]) -> WindowObserved waits {
                 User("port is 7") => {
                     saw_fact = true
                 },
-                _ => if waiting != None {
+                lash.User(..)
+                    | lash.Inform(..)
+                    | lash.Assistant(..)
+                    | lash.System(..)
+                    | lash.Note(..) => if waiting != None {
                     observed.bad_pairs += 1u64
                 },
             }
@@ -905,7 +940,8 @@ fn window_submit(
         },
         Ok(Aborted(_)) => Error("window input \(turn) aborted"),
         Ok(Refused(_)) => Error("Store refused window input \(turn)"),
-        _ => Error("Store failed to submit window input \(turn)"),
+        Ok(store.Failed(..) | store.Stopped(..))
+            | Error(..) => Error("Store failed to submit window input \(turn)"),
     }
 }
 
@@ -962,7 +998,7 @@ fn check_window_storage(
             Some(Assistant(_)) => {
                 answer_at = Some(p)
             },
-            Some(_) => (),
+            Some(lash.User(..) | lash.Inform(..) | lash.System(..) | lash.Note(..)) => (),
             None => return Error("active frame entry \(p) missing"),
         }
         p += 1u64
@@ -979,7 +1015,25 @@ fn check_window_storage(
         Some(
             CompressedResultDetail(compressed),
         ) if tool_bytes > 512u64 && list.len(compressed) < tool_bytes => (),
-        _ => return Error("the stored tool bytes do not match the view's bounds"),
+        None
+            | Some(
+                lash.DisplayLine
+                    | lash.AssistantCalls(..)
+                    | lash.AssistantCallIds(..)
+                    | lash.OrderedAssistantDetail(..)
+                    | lash.ResultDetail(
+                        None
+                            | Some(
+                                lash.Returned(lash.Inline(..) | lash.Blob(..))
+                                    | lash.Failed(..)
+                                    | lash.Denied(..)
+                                    | lash.InDoubt
+                                    | lash.Gone,
+                            ),
+                        lash.ViewText | lash.OutcomeText | lash.Written(..),
+                    )
+                    | lash.CompressedResultDetail(..),
+            ) => return Error("the stored tool bytes do not match the view's bounds"),
     }
     let Some(
         ToolResult(_, Returned(Inline(body)), rendered),
@@ -1110,7 +1164,23 @@ fn test_default_window_compacts_at_tool_boundaries(
         ))
         let finished = match final_run {
             Some(lash.Run(phase: Finished(Answered), ..)) => true,
-            _ => false,
+            None
+                | Some(
+                    Run(
+                        caller: _,
+                        phase: lash.Preparing
+                            | lash.Summarizing
+                            | lash.AwaitingModel(..)
+                            | lash.AnswerReady(..)
+                            | lash.AwaitingRound(..)
+                            | lash.Finished(lash.OutOfRounds | lash.Stopped(..) | lash.Cancelled),
+                        round: _,
+                        rounds_left: _,
+                        stalled: _,
+                        restore_narrow: _,
+                        spend: _,
+                    ),
+                ) => false,
         }
         let clean = no_deadlines(db, h)
         check_window_storage(db, h, turns, tool_bytes)?
@@ -1281,23 +1351,73 @@ fn test_result_detail_zstd_round_trip(
     let snap = store.snapshot(db)
     match result.unwrap(store.get(reader, snap, h.entry_details, 2u64)) {
         Some(ResultDetail(_, OutcomeText)) => (),
-        _ => return Error("small <= 512 B ToolResult should remain raw ResultDetail"),
+        None
+            | Some(
+                lash.DisplayLine
+                    | lash.AssistantCalls(..)
+                    | lash.AssistantCallIds(..)
+                    | lash.OrderedAssistantDetail(..)
+                    | lash.ResultDetail(_, lash.ViewText | lash.Written(..))
+                    | lash.CompressedResultDetail(..),
+            ) => return Error("small <= 512 B ToolResult should remain raw ResultDetail"),
     }
     match result.unwrap(store.get(reader, snap, h.entry_details, 3u64)) {
         Some(CompressedResultDetail(c)) if list.len(c) < 256u64 => (),
-        _ => return Error("large compressible OutcomeText ToolResult did not compress inline"),
+        None
+            | Some(
+                lash.DisplayLine
+                    | lash.AssistantCalls(..)
+                    | lash.AssistantCallIds(..)
+                    | lash.OrderedAssistantDetail(..)
+                    | lash.ResultDetail(..)
+                    | lash.CompressedResultDetail(..),
+            ) => return Error("large compressible OutcomeText ToolResult did not compress inline"),
     }
     match result.unwrap(store.get(reader, snap, h.entry_details, 4u64)) {
         Some(CompressedResultDetail(c)) if list.len(c) < 300u64 => (),
-        _ => return Error("large compressible Written ToolResult did not compress inline"),
+        None
+            | Some(
+                lash.DisplayLine
+                    | lash.AssistantCalls(..)
+                    | lash.AssistantCallIds(..)
+                    | lash.OrderedAssistantDetail(..)
+                    | lash.ResultDetail(..)
+                    | lash.CompressedResultDetail(..),
+            ) => return Error("large compressible Written ToolResult did not compress inline"),
     }
     match result.unwrap(store.get(reader, snap, h.entry_details, 5u64)) {
         Some(ResultDetail(Some(Returned(Inline(raw))), Written(_))) if raw == incomp_raw => (),
-        _ => return Error("incompressible ToolResult did not fall back to raw ResultDetail"),
+        None
+            | Some(
+                lash.DisplayLine
+                    | lash.AssistantCalls(..)
+                    | lash.AssistantCallIds(..)
+                    | lash.OrderedAssistantDetail(..)
+                    | lash.ResultDetail(
+                        None
+                            | Some(
+                                lash.Returned(lash.Inline(..) | lash.Blob(..))
+                                    | lash.Failed(..)
+                                    | lash.Denied(..)
+                                    | lash.InDoubt
+                                    | lash.Gone,
+                            ),
+                        lash.ViewText | lash.OutcomeText | lash.Written(..),
+                    )
+                    | lash.CompressedResultDetail(..),
+            ) => return Error("incompressible ToolResult did not fall back to raw ResultDetail"),
     }
     match result.unwrap(store.get(reader, snap, h.entry_details, 6u64)) {
         Some(ResultDetail(_, OutcomeText)) => (),
-        _ => return Error("legacy raw ResultDetail row missing"),
+        None
+            | Some(
+                lash.DisplayLine
+                    | lash.AssistantCalls(..)
+                    | lash.AssistantCallIds(..)
+                    | lash.OrderedAssistantDetail(..)
+                    | lash.ResultDetail(_, lash.ViewText | lash.Written(..))
+                    | lash.CompressedResultDetail(..),
+            ) => return Error("legacy raw ResultDetail row missing"),
     }
 
     let expected: List[

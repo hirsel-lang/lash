@@ -789,7 +789,15 @@ fn catalog_start(take config: lash.gateway.GatewayConfig[Services]) -> Result[bo
             Ok(true)
         },
         Error(Full) => Ok(false),
-        Error(_) => Error("unexpected startup refusal"),
+        Error(
+            gateway.Unknown
+                | gateway.CatalogFull
+                | gateway.QuotaFull
+                | gateway.Asleep
+                | gateway.Denied
+                | gateway.Place(..)
+                | gateway.Stopping,
+        ) => Error("unexpected startup refusal"),
     }
 }
 
@@ -811,7 +819,11 @@ fn test_gateway_host_reservation(
     }
     let input = result.unwrap(lash.gateway.settings(options, 256u64, IDLE_MS, CATALOG_POOL, 1u64))
     let fronts = option.unwrap(input.front_bytes)
-    if input.host.metadata_bytes != Some(256u64 * fleet_resources.vector.PLACE_METADATA_BYTES)
+    let bounded = match input.host.places {
+        Some(places) => places.running == Some(256u64),
+        None => false,
+    }
+    if !bounded
         || input.place_bytes != Some(CATALOG_POOL)
         || fronts < front
         || fronts >= 16u64 * front
@@ -1136,7 +1148,31 @@ fn test_gateway_config_rejects_undersized_place_units(
             false
         },
         Error(Place(Failed(_))) => true,
-        Error(_) => false,
+        Error(
+            gateway.Unknown
+                | gateway.CatalogFull
+                | gateway.QuotaFull
+                | gateway.Full
+                | gateway.Asleep
+                | gateway.Denied
+                | gateway.Place(
+                    platform.local.Unknown
+                        | platform.local.Exists
+                        | platform.local.CatalogFull
+                        | platform.local.QuotaFull
+                        | platform.local.LocalCapacity
+                        | platform.local.Busy
+                        | platform.local.Retiring
+                        | platform.local.Denied
+                        | platform.local.NotCurrent
+                        | platform.local.Stopping
+                        | platform.local.OutcomeUnknown
+                        | platform.local.Configuration
+                        | platform.local.PinAbsent(..)
+                        | platform.local.PinMismatch(..),
+                )
+                | gateway.Stopping,
+        ) => false,
     }
     let _ = task.join(take modelling)
     let _ = task.join(take tallying)
@@ -1534,7 +1570,10 @@ fn test_front_tool_transcript_and_waits_metadata(
                         saw_tool_err = true
                     }
                 },
-                _ => (),
+                lash.Status(..)
+                    | lash.Line(..)
+                    | lash.AssistantEvent(..)
+                    | lash.OrderedAssistantEvent(..) => (),
             }
         }
     }
@@ -1712,7 +1751,19 @@ fn raw_exchange(
                 recv_err = 3u16
                 break
             },
-            Error(_) => {
+            Error(
+                Denied
+                    | Refused
+                    | Unreachable
+                    | InUse
+                    | Aborted
+                    | Other(..)
+                    | Tls(..)
+                    | BoundNotListening(..)
+                    | Oversize(..)
+                    | Exhausted
+                    | NoSpace,
+            ) => {
                 recv_err = 4u16
                 break
             },
@@ -2363,7 +2414,16 @@ fn grant_receipt_reader(
     runner.fixture.close(take c)
     match take reply {
         Ok(runner.fixture.Replied(answer: Returned(Ok(())), ..)) => true,
-        _ => false,
+        Ok(
+            Replied(
+                answer: runner.fixture.Returned(Error(..))
+                    | runner.fixture.Failed(..)
+                    | runner.fixture.Refused(..)
+                    | runner.fixture.Abandoned,
+                version: _,
+            ),
+        )
+            | Error(..) => false,
     }
 }
 

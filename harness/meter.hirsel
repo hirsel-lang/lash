@@ -178,7 +178,14 @@ pub fn record_tool_steps(
         Parked(_) => (),
         Sealed => (),
         Dispatched(_) => (),
-        _ => return Error(Conflict)
+        lash.Held
+            | lash.Settled(..)
+            | lash.Doubted
+            | lash.ModelAt(..)
+            | lash.SummaryAt(..)
+            | lash.ToolAt(..)
+            | lash.Retrieving(..)
+            | lash.Cleaning(..) => return Error(Conflict)
     }
     let mut next = take meter
     next.usage.reported_steps = add_usage(next.usage.reported_steps, steps)?
@@ -208,7 +215,7 @@ fn account_for(
             spend.known = total
             meter_model(mut tx, h, u)
         },
-        _ => {
+        lash.Report(..) | lash.Unresolved => {
             spend.unresolved = add_usage(spend.unresolved, reserve)?
             meter_model(mut tx, h, unknown_usage())
         },

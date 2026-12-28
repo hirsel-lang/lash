@@ -158,14 +158,20 @@ fn turned(why: lash.gateway.Refused) -> u16 {
         CatalogFull => 409u16,
         QuotaFull | Full => 503u16,
         Stopping => 503u16,
-        _ => 500u16
+        gateway.Place(..) => 500u16
     }
 }
 
 fn creation_refused(mut w: WriteHalf, f: Front, why: lash.gateway.Refused) -> () waits {
     let body = match why {
         CatalogFull => b"{\"error\":\"catalog_full\"}",
-        _ => list.new(),
+        gateway.Unknown
+            | gateway.QuotaFull
+            | gateway.Full
+            | gateway.Asleep
+            | gateway.Denied
+            | gateway.Place(..)
+            | gateway.Stopping => list.new(),
     }
     reply(mut w, f, turned(why), take body)
 }
@@ -221,8 +227,12 @@ fn reach(
                 }
                 backoff_ms = RECONNECT_MS
             },
-            Error(Asleep) | Error(Full) => (),
-            Error(why) => return Error(turned(why)),
+            Error(why) => match why {
+                Asleep | Full => (),
+                Unknown | CatalogFull | QuotaFull | Denied | Place(_) | Stopping => {
+                    return Error(turned(why))
+                },
+            },
         }
         let now = host.mono_ns(f.clock)
         if now >= until {
@@ -321,7 +331,14 @@ fn call_place[A: codec, R: codec](
         Ok(
             runner.client.Replied(answer: Returned(Error(NotAllowed)), ..),
         ) => CommittedError(403u16),
-        Ok(runner.client.Replied(answer: Returned(Error(_)), ..)) => CommittedError(422u16),
+        Ok(
+            runner.client.Replied(
+                answer: Returned(
+                    Error(lash.Conflict | lash.TooLarge | lash.Malformed(..) | lash.Storage),
+                ),
+                ..,
+            ),
+        ) => CommittedError(422u16),
         Ok(runner.client.Replied(answer: Failed(_), ..)) => CommittedError(500u16),
         Ok(runner.client.Replied(answer: Refused(NotAllowed), ..)) => Uncommitted(403u16),
         Ok(runner.client.Replied(answer: Refused(NoEntry), ..)) => Uncommitted(404u16),
@@ -330,7 +347,19 @@ fn call_place[A: codec, R: codec](
         Ok(runner.client.Replied(answer: Refused(RequestMismatch), ..)) => Uncommitted(409u16),
         Ok(runner.client.Replied(answer: Refused(HistoryUnavailable), ..)) => Uncommitted(409u16),
         Ok(runner.client.Replied(answer: Abandoned, ..)) => Uncommitted(409u16),
-        _ => Uncommitted(503u16),
+        Ok(
+            Replied(
+                answer: runner.client.Refused(
+                    runner.Overloaded
+                        | runner.Deadline
+                        | runner.Budget(..)
+                        | runner.Behind(..)
+                        | runner.RoomMembershipQuota(..),
+                ),
+                version: _,
+            ),
+        )
+            | Error(..) => Uncommitted(503u16),
     }
 }
 
@@ -610,7 +639,7 @@ fn send_preview(
     let following = watch.sent
     let start = match following {
         Some((key, held)) if key == draft.key && draft.offset <= held && held <= end => Some(held),
-        _ => None
+        None | Some(..) => None
     }
     if start == Some(end) {
         return true
@@ -659,7 +688,7 @@ fn halted(quit: Receiver[()]) -> bool {
     match channel.try_receive(quit) {
         Ok(()) => true,
         Error(Empty) => false,
-        Error(_) => true
+        Error(Closed) => true
     }
 }
 
@@ -918,7 +947,12 @@ fn serve_one(
     let identity = match bearer(f, req) {
         Ok(take b) => take b,
         Error(Unavailable) => return reply_with_retry(mut write, f, 503u16, list.new(), true),
-        Error(_) => return reply(mut write, f, 401u16, list.new()),
+        Error(
+            runner.Rejected
+                | runner.SubjectTooLong(..)
+                | runner.Underfunded(..)
+                | runner.ReservedIssuer,
+        ) => return reply(mut write, f, 401u16, list.new()),
     }
     if list.len(path) == 1u64 {
         if method == b"GET" {
@@ -1026,8 +1060,11 @@ fn serve_one(
             clone(identity.caller),
         ) {
             Ok(n) => json_reply(mut write, f, 201u16, n),
-            Error(Place(Failed(_))) => reply(mut write, f, 422u16, list.new()),
-            Error(why) => creation_refused(mut write, f, why),
+            Error(why) => if let Place(Failed(_)) = why {
+                reply(mut write, f, 422u16, list.new())
+            } else {
+                creation_refused(mut write, f, why)
+            },
         }
     }
     if path[2] == "releases" {

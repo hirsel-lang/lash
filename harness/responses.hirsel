@@ -164,7 +164,7 @@ fn has_input(messages: List[lash.Entry]) -> bool {
             Assistant(a) => if string.byte_len(a.text) > 0u64 || list.len(a.calls) > 0u64 {
                 return true
             },
-            _ => (),
+            lash.System(..) | lash.Note(..) => (),
         }
     }
     false
@@ -272,7 +272,7 @@ fn responses_body(
                             },
                         )
                     },
-                    _ => (),
+                    lash.System(..) | lash.Note(..) => (),
                 }
             }
         },
@@ -357,7 +357,10 @@ fn doubt(create: bool, take fault: lash.ModelFault) -> lash.ModelFault {
     match take fault {
         Rejected(take why) => StreamDropped(take why),
         Transient(take why, _) => StreamDropped(take why),
-        take other => take other,
+        Throttled(take why, retry) => Throttled(take why, retry),
+        ContextExceeded(take why) => ContextExceeded(take why),
+        StreamDropped(take why) => StreamDropped(take why),
+        Plan(take why, take charge) => Plan(take why, take charge),
     }
 }
 
@@ -386,7 +389,22 @@ fn job_request(
     match std.http_client.finish_request(mut c, p.bounds.body_bytes) {
         Ok(()) => (),
         Error(TooLarge) => return Error(doubt(create, Rejected("response body exceeds its bound"))),
-        Error(_) => return Error(StreamDropped("provider did not send a complete response head")),
+        Error(
+            std.http_client.InvalidRequest
+                | std.http_client.State
+                | std.http_client.NoSpace
+                | std.http_client.Connect(..)
+                | std.http_client.Write(..)
+                | std.http_client.Receive(..)
+                | std.http_client.MalformedHead
+                | std.http_client.UnsupportedSwitch
+                | std.http_client.BodyFraming
+                | std.http_client.TargetTooLarge
+                | std.http_client.FieldsTooLarge
+                | std.http_client.Deadline
+                | std.http_client.Cancelled
+                | std.http_client.PrematureEof,
+        ) => return Error(StreamDropped("provider did not send a complete response head")),
     }
     let (status, delay) = {
         let head = std.http_client.head(c)
@@ -446,7 +464,14 @@ fn null_or_absent(x: std.json.Json, p: String) -> bool {
     match std.json.pointer(x, p) {
         None => true,
         Some(Null) => true,
-        _ => false,
+        Some(
+            std.json.False
+                | std.json.True
+                | std.json.Num(..)
+                | std.json.Str(..)
+                | std.json.Arr(..)
+                | std.json.Obj(..),
+        ) => false,
     }
 }
 
@@ -461,13 +486,15 @@ fn unambiguous_object(x: std.json.Json) -> Result[(), lash.ModelFault] {
 }
 
 fn optional_count(x: std.json.Json, p: String) -> Result[u64, lash.ModelFault] {
-    match std.json.pointer(x, p) {
-        None => Ok(0u64),
-        Some(Null) => Ok(0u64),
-        Some(node) => match std.json.as_u64(node) {
-            Some(count) => Ok(count),
-            None => Error(bad("usage count is not a whole number")),
-        },
+    let Some(node) = std.json.pointer(x, p) else {
+        return Ok(0u64)
+    }
+    if let Null = node {
+        return Ok(0u64)
+    }
+    match std.json.as_u64(node) {
+        Some(count) => Ok(count),
+        None => Error(bad("usage count is not a whole number")),
     }
 }
 
@@ -479,7 +506,12 @@ fn job_usage(x: std.json.Json) -> Result[lash.Usage, lash.ModelFault] {
         if let Some(detail) = std.json.pointer(x, path) {
             match detail {
                 Null => (),
-                _ => unambiguous_object(detail)?,
+                std.json.False
+                    | std.json.True
+                    | std.json.Num(..)
+                    | std.json.Str(..)
+                    | std.json.Arr(..)
+                    | std.json.Obj(..) => unambiguous_object(detail)?,
             }
         }
     }
@@ -515,11 +547,13 @@ fn job_usage(x: std.json.Json) -> Result[lash.Usage, lash.ModelFault] {
 }
 
 fn reported_usage(x: std.json.Json) -> Result[Option[lash.Usage], lash.ModelFault] {
-    match std.json.pointer(x, "/usage") {
-        None => Ok(None),
-        Some(Null) => Ok(None),
-        Some(u) => Ok(Some(job_usage(u)?)),
+    let Some(usage) = std.json.pointer(x, "/usage") else {
+        return Ok(None)
     }
+    if let Null = usage {
+        return Ok(None)
+    }
+    Ok(Some(job_usage(usage)?))
 }
 
 fn item_completed(item: std.json.Json) -> Result[(), lash.ModelFault] {
@@ -563,7 +597,15 @@ fn decode_job(
         }
         match std.json.pointer(x, "/background") {
             Some(True) => (),
-            _ => return Error(bad("response is not running in the background")),
+            None
+                | Some(
+                    std.json.Null
+                        | std.json.False
+                        | std.json.Num(..)
+                        | std.json.Str(..)
+                        | std.json.Arr(..)
+                        | std.json.Obj(..),
+                ) => return Error(bad("response is not running in the background")),
         }
         let Some(take status) = str_at(x, "/status") else {
             return Error(bad("response has no status"))

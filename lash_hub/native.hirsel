@@ -150,17 +150,18 @@ fn native_read(
             Ok(take line) => take line,
             Error(status) => return error(status),
         }
-        let shown = match take line {
-            Line(
-                "user",
-                take text,
-            ) if at > 0u64 && option.is_some(string.find(text, 0u64, " bytes omitted]\n")) => {
-                let Ok(take full) = full_user_text(mut c, at - 1u64) else {
-                    return error(503u16)
-                }
-                lash.Line("user", take full)
-            },
-            take other => take other,
+        let shortened = if let Line("user", text) = line {
+            at > 0u64 && option.is_some(string.find(text, 0u64, " bytes omitted]\n"))
+        } else {
+            false
+        }
+        let shown = if shortened {
+            let Ok(take full) = full_user_text(mut c, at - 1u64) else {
+                return error(503u16)
+            }
+            lash.Line("user", take full)
+        } else {
+            take line
         }
         list.push(mut rows, lash.gateway_http.Shown(at, line: take shown))
     }

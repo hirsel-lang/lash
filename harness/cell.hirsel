@@ -55,7 +55,7 @@ fn cell_program(args: Payload) -> Result[CellProgram, String] {
             Const(_) => {
                 depth += 1u64
             },
-            _ => {
+            lash.Add | lash.Sub | lash.Mul => {
                 if depth < 2u64 {
                     return Error("missing operand")
                 }
@@ -80,7 +80,7 @@ fn cell_value(code: List[CellOp], replies: Map[u64, i64]) -> Outcome {
                 clone(n)
             },
             Const(n) => n,
-            _ => {
+            lash.Add | lash.Sub | lash.Mul => {
                 let Some(right) = list.pop(mut stack) else {
                     return Failed("missing operand")
                 }
@@ -91,7 +91,7 @@ fn cell_value(code: List[CellOp], replies: Map[u64, i64]) -> Outcome {
                     Add => int.checked_add(left, right),
                     Sub => int.checked_sub(left, right),
                     Mul => int.checked_mul(left, right),
-                    _ => None,
+                    lash.Load(..) | lash.Const(..) => None,
                 }
                 let Some(integer) = n else {
                     return Failed("cell integer overflow")
@@ -145,9 +145,9 @@ fn cell_step[G: send, App: inert + send](
             let mut failure: Option[String] = None
             while consumed < list.len(ids) {
                 let reply = receive_child(mut tx, h, a, scope, consumed)
-                match reply {
-                    Ok(Waiting) => return Ok(Ignored),
-                    Ok(Ready(d)) => {
+                match permitted(take reply)? {
+                    Some(Waiting) => return Ok(Ignored),
+                    Some(Ready(d)) => {
                         consumed = d.sequence
                         if d.id.vm >= list.len(ids)
                             || !same_effect(d.id.effect, ids[d.id.vm].effect) {
@@ -163,11 +163,10 @@ fn cell_step[G: send, App: inert + send](
                             failure = Some("child failed")
                         }
                     },
-                    Error(NotAllowed) => {
+                    None => {
                         failure = Some("child access revoked");
                         break
                     },
-                    Error(take why) => return Error(take why),
                 }
             }
             match failure {
@@ -176,7 +175,7 @@ fn cell_step[G: send, App: inert + send](
             }
         },
         Error(Storage) => return Error(Storage),
-        Error(_) => Failed("child batch refused"),
+        Error(NotAllowed | Conflict | TooLarge | Malformed(_)) => Failed("child batch refused"),
     }
     finish_children(
         mut tx,

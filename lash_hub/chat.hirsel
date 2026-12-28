@@ -86,7 +86,7 @@ fn chat_route(
     let place = match channel.receive(from) {
         Ok(Ready(take place)) => take place,
         Ok(Failed(status)) => return error(status),
-        _ => return error(503u16),
+        Ok(main.Event(..) | main.Completed(..)) | Error(..) => return error(503u16),
     }
     if stream {
         return sse(req, state, place, take from)
@@ -106,7 +106,7 @@ fn chat_route(
             Ok(Reply(take reply))
         },
         Ok(Failed(status)) => error(status),
-        _ => error(503u16),
+        Ok(main.Ready(..) | main.Event(..)) | Error(..) => error(503u16),
     }
 }
 
@@ -146,7 +146,7 @@ fn produce(take seed: std.stream.Seed, _clock: Clock, take from: Receiver[Delive
 fn next_event(mut from: Receiver[Delivery]) -> Result[Option[Bytes], ()] waits {
     match channel.receive(from) {
         Ok(Event(take frame)) => Ok(Some(take frame)),
-        _ => Ok(None),
+        Ok(main.Ready(..) | main.Completed(..) | main.Failed(..)) | Error(..) => Ok(None),
     }
 }
 
@@ -232,7 +232,16 @@ fn start_session(
     runner.client.close(take c)
     match take reply {
         Ok(runner.client.Replied(answer: Returned(Ok(())), ..)) => Ok(take reach),
-        _ => Error(503u16),
+        Ok(
+            Replied(
+                answer: runner.client.Returned(Error(..))
+                    | runner.client.Failed(..)
+                    | runner.client.Refused(..)
+                    | runner.client.Abandoned,
+                version: _,
+            ),
+        )
+            | Error(..) => Error(503u16),
     }
 }
 
@@ -240,7 +249,21 @@ fn fork_status(take why: places.ForkRefused) -> u16 {
     match why {
         InDoubt => 504u16,
         Busy | Unavailable | Unpublished | Full(_) => 503u16,
-        _ => 409u16,
+        Conflict
+            | Gone
+            | Denied
+            | SourceMissing
+            | NoHistory
+            | Target(..)
+            | Unverified
+            | Damaged
+            | Unsupported
+            | CutMismatch
+            | CutExpired
+            | UnheldGeneration
+            | UnheldBinding
+            | SourceStopped
+            | Waited(..) => 409u16,
     }
 }
 
@@ -363,14 +386,23 @@ fn route(job: ChatJob, mut binding: Chat) -> Result[bool, u16] waits {
             match lash.inspect_session(job.app.sessions, generation, root, Some(clone(expected))) {
                 Ok(_) => (),
                 Error(Gone) | Error(Conflict) | Error(Denied) => return Error(409u16),
-                Error(_) => return Error(503u16),
+                Error(
+                    Full(..)
+                        | Unavailable
+                        | Unpublished
+                        | Busy
+                        | InDoubt
+                        | RequestTooLarge
+                        | Waited(..)
+                        | Exposed(..),
+                ) => return Error(503u16),
             }
             binding.pending = Some(ForkIntent(generation, parent: i, count, cut: None))
             checkpoint(job, binding)?
         }
         let (take cut, replay_fork) = match clone(binding.pending) {
             Some(ForkIntent(cut: Some(take saved), ..)) => (take saved, true),
-            _ => {
+            None | Some(ForkIntent(generation: _, parent: _, count: _, cut: None)) => {
                 let cut = match resolve_retrying(
                     job.app.sessions,
                     job.app.clock,
@@ -540,7 +572,16 @@ fn admit(job: ChatJob, mut c: runner.client.Client, from: u64) -> Result[TurnSta
         Ok(runner.client.Replied(answer: Returned(Error(NotAllowed)), ..)) => Error(401u16),
         Ok(runner.client.Replied(answer: Returned(Error(TooLarge)), ..)) => Error(413u16),
         Ok(runner.client.Replied(answer: Returned(Error(Conflict)), ..)) => Error(409u16),
-        _ => Error(503u16),
+        Ok(
+            Replied(
+                answer: runner.client.Returned(Error(lash.Malformed(..) | lash.Storage))
+                    | runner.client.Failed(..)
+                    | runner.client.Refused(..)
+                    | runner.client.Abandoned,
+                version: _,
+            ),
+        )
+            | Error(..) => Error(503u16),
     }
 }
 

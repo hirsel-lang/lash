@@ -142,7 +142,11 @@ fn tool_result_from_detail(
                 Ok(take text) => Presented(text: take text, error: false),
                 Error(_) => return Error(Missing("tool presentation")),
             },
-            _ => return Error(Missing("tool presentation")),
+            lash.Returned(lash.Blob(..))
+                | lash.Failed(..)
+                | lash.Denied(..)
+                | lash.InDoubt
+                | lash.Gone => return Error(Missing("tool presentation")),
         },
     }
     Ok(ToolResult(take id, take outcome, take presented))
@@ -151,7 +155,7 @@ fn tool_result_from_detail(
 fn has_overflow_entries_tx(tx: store.Tx, h: Handles) -> Result[bool, store.Error] {
     match store.fetch(tx, h.meta, META_OVERFLOW_ENTRIES)? {
         Some(0u64) => Ok(false),
-        _ => Ok(true),
+        None | Some(..) => Ok(true),
     }
 }
 
@@ -162,7 +166,7 @@ fn has_overflow_entries_at(
 ) -> Result[bool, store.Error] waits {
     match store.get(reader, snap, h.meta, META_OVERFLOW_ENTRIES)? {
         Some(0u64) => Ok(false),
-        _ => Ok(true),
+        None | Some(..) => Ok(true),
     }
 }
 
@@ -341,7 +345,7 @@ fn ordered_calls(
                     ArgTail(clone(list.slice(raw, prefix, list.len(raw))))
                 }
             },
-            _ => OtherArgs(clone(c.args)),
+            lash.Inline(..) | lash.Blob(..) => OtherArgs(clone(c.args)),
         }
         list.push(mut extra, (take id, take args))
     }
@@ -460,7 +464,11 @@ fn store_entry(mut tx: store.Tx, h: Handles, at: u64, e: Entry) -> Result[(), Re
                 Returned(
                     Inline(raw_bytes),
                 ) if list.len(raw_bytes) == 0u64 && string.byte_len(p.text) == 0u64 => None,
-                _ => Some(clone(o)),
+                lash.Returned(lash.Inline(..) | lash.Blob(..))
+                    | lash.Failed(..)
+                    | lash.Denied(..)
+                    | lash.InDoubt
+                    | lash.Gone => Some(clone(o)),
             }
             let rendered = if option.is_none(raw) && p.text == text {
                 ViewText
@@ -473,13 +481,17 @@ fn store_entry(mut tx: store.Tx, h: Handles, at: u64, e: Entry) -> Result[(), Re
                     } else {
                         Written(clone(p))
                     },
-                    _ => Written(clone(p)),
+                    lash.Returned(lash.Blob(..))
+                        | lash.Failed(..)
+                        | lash.Denied(..)
+                        | lash.InDoubt
+                        | lash.Gone => Written(clone(p)),
                 }
             }
             kept(store.put(mut tx, h.views, at + 1u64, shown))?
             let is_view_text = match rendered {
                 ViewText => true,
-                _ => false,
+                lash.OutcomeText | lash.Written(..) => false,
             }
             if option.is_none(raw) && is_view_text {
                 return Ok(())
@@ -487,7 +499,7 @@ fn store_entry(mut tx: store.Tx, h: Handles, at: u64, e: Entry) -> Result[(), Re
             let detail = pack_result_detail(take raw, take rendered)
             return kept(store.put(mut tx, h.entry_details, at, detail))
         },
-        _ => return Error(Malformed("entry view")),
+        lash.System(..) | lash.Note(..) => return Error(Malformed("entry view")),
     }
 }
 
@@ -520,7 +532,10 @@ fn entry_from_view_only(take shown: View) -> Option[Entry] {
             let raw = string.into_bytes(clone(text))
             Some(ToolResult(take id, Returned(Inline(take raw)), Presented(text: take text, error)))
         },
-        _ => None,
+        lash.Status(..)
+            | lash.Line(..)
+            | lash.AssistantEvent(..)
+            | lash.OrderedAssistantEvent(..) => None,
     }
 }
 
@@ -578,7 +593,15 @@ fn entry_from_view(take detail: EntryDetail, take shown: View) -> Result[Entry, 
             let (take raw, take rendered) = unpack_result_detail(compressed)?
             tool_result_from_detail(take raw, take rendered, take id, take text, error)
         },
-        _ => Error(Missing("entry view")),
+        (
+            _,
+            lash.Status(..)
+                | lash.Line(..)
+                | lash.AssistantEvent(..)
+                | lash.ToolEvent(..)
+                | lash.SettledAssistantEvent(..)
+                | lash.OrderedAssistantEvent(..)
+        ) => Error(Missing("entry view")),
     }
 }
 
@@ -596,7 +619,7 @@ pub fn entry_in(tx: store.Tx, h: Handles, at: u64) -> Result[Option[Entry], stor
             SettledAssistantEvent(_, calls, _, _) if list.len(calls) == 0u64 => 1u8,
             SettledAssistantEvent(_, _, _, _) | ToolEvent(_, _, _, _) => 3u8,
             OrderedAssistantEvent(_, _, _, _) => 4u8,
-            _ => 0u8,
+            lash.Status(..) | lash.Line(..) | lash.AssistantEvent(..) => 0u8,
         }
         if kind == 1u8 {
             return Ok(entry_from_view_only(take shown))
@@ -639,7 +662,7 @@ pub fn read_entry(
             SettledAssistantEvent(_, calls, _, _) if list.len(calls) == 0u64 => 1u8,
             SettledAssistantEvent(_, _, _, _) | ToolEvent(_, _, _, _) => 3u8,
             OrderedAssistantEvent(_, _, _, _) => 4u8,
-            _ => 0u8,
+            lash.Status(..) | lash.Line(..) | lash.AssistantEvent(..) => 0u8,
         }
         if kind == 1u8 {
             return Ok(entry_from_view_only(take shown))
@@ -1548,7 +1571,13 @@ fn put_effect_progress(
                         ))
                         return store.put(mut tx, h.effect_slots, slot_k, encoded_slot)
                     },
-                    _ => (),
+                    (
+                        lash.SealedModel(..)
+                            | lash.SealedTool(..)
+                            | lash.SettledModel(..)
+                            | lash.SettledTool(..),
+                        lash.Dispatched(..) | lash.ModelSettled(..) | lash.ToolSettled(..)
+                    ) => (),
                 }
             }
         }
@@ -1777,7 +1806,7 @@ fn entry_size(tx: store.Tx, h: Handles, at: u64) -> Result[u64, Refused] {
 fn compact_slot_settled_before(slot: CompactEffect, base: u64) -> bool {
     match slot {
         SettledModel(_, tail, ..) | SettledTool(_, tail, ..) => int.widen(tail) < base,
-        _ => false,
+        lash.SealedModel(..) | lash.SealedTool(..) => false,
     }
 }
 
@@ -1809,7 +1838,13 @@ fn prune_effects(mut tx: store.Tx, h: Handles, base: u64) -> Result[(), Refused]
                     Settled(_) | ModelAt(_) | SummaryAt(_, _, _) | ToolAt(_) | Doubted => {
                         list.push(mut keys, key)
                     },
-                    _ => (),
+                    lash.Pending
+                        | lash.Held
+                        | lash.Parked(..)
+                        | lash.Sealed
+                        | lash.Dispatched(..)
+                        | lash.Retrieving(..)
+                        | lash.Cleaning(..) => (),
                 }
             }
         }
@@ -1891,7 +1926,7 @@ fn prune_inbox(mut tx: store.Tx, h: Handles, s: Session) -> Result[(), Refused] 
         while let Some((take key, rec)) = kept(store.next_in(tx, mut rows))? {
             let old = match rec.disposition {
                 Placed(run) | Joined(run) => run < cutoff,
-                _ => false,
+                lash.Queued(..) | lash.Applied => false,
             }
             if old {
                 list.push(mut keys, take key)
@@ -1997,7 +2032,15 @@ pub fn read_effect(
             }
             Settled(Tool(take outcome))
         },
-        phase => clone(phase),
+        Pending
+            | Held
+            | Parked(_)
+            | Sealed
+            | Dispatched(_)
+            | Settled(_)
+            | Doubted
+            | Retrieving(_)
+            | Cleaning(_) => clone(e.phase),
     }
     Ok(Some(take e))
 }

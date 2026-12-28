@@ -122,7 +122,9 @@ pub fn store_payload(
             let _ = read_blob(mut client, reference, size, deadline_ns)?
         },
         Error(TooLarge) => return Error(TooLarge),
-        Error(_) => return Error(Unavailable),
+        Error(
+            s3.Fatal(..) | s3.Retriable(..) | s3.Uncertain(..) | s3.NotFound | s3.Precondition,
+        ) => return Error(Unavailable),
     }
     Ok(Blob(take reference))
 }
@@ -172,7 +174,30 @@ fn attempt_reply[F, A: codec, R: codec](
             Error(Capacity(requested: room.requested, available: room.available))
         },
         Error(Capacity(cap)) => Error(cap),
-        _ => Ok(None),
+        Ok(
+            runner.Failed(
+                runner.Raised(..)
+                    | runner.OutOfTime(..)
+                    | runner.Gone
+                    | runner.Conflict(..)
+                    | runner.ReplyMax(..),
+            )
+                | runner.Refused(
+                    runner.NoEntry
+                        | runner.Malformed(..)
+                        | runner.Overloaded
+                        | runner.Deadline
+                        | runner.NotAllowed
+                        | runner.RequestMismatch
+                        | runner.HistoryUnavailable
+                        | runner.StreamFuture(..)
+                        | runner.Behind(..)
+                        | runner.RoomMembershipQuota(..),
+                )
+                | runner.Abandoned
+                | runner.InDoubt,
+        )
+            | Error(Closed | runner.Store(..) | runner.StaleAttempt | runner.Cancelled) => Ok(None),
     }
 }
 
@@ -234,8 +259,12 @@ fn tool_result[G: send, App: inert + send](
 ) -> Outcome waits {
     let body = match take reply {
         Ok(take output) => take output,
-        Error(Unavailable) => return InDoubt,
-        Error(take fault) => return Failed(fault_text(take fault)),
+        Error(take fault) => {
+            if let Unavailable = fault {
+                return InDoubt
+            }
+            return Failed(fault_text(take fault))
+        },
     }
     if list.len(body) <= INLINE_LIMIT {
         return Returned(Inline(take body))
@@ -273,7 +302,21 @@ fn reconcile_tool[G: send, App: inert + send](
 fn first_once(e: Effect, attempt: u64, kind: u8) -> bool {
     match (view e.phase, view e.repeat) {
         (Sealed, Once) => attempt == 1u64 && e.dispatches == 0u64 && kind != WARM,
-        _ => false,
+        (
+            lash.Pending
+                | lash.Held
+                | lash.Parked(..)
+                | lash.Sealed
+                | lash.Dispatched(..)
+                | lash.Settled(..)
+                | lash.Doubted
+                | lash.ModelAt(..)
+                | lash.SummaryAt(..)
+                | lash.ToolAt(..)
+                | lash.Retrieving(..)
+                | lash.Cleaning(..),
+            lash.Once | lash.Repeatable(..)
+        ) => false,
     }
 }
 
@@ -447,7 +490,7 @@ fn perform[G: send, App: inert + send, F](
                     Repeatable(
                         max,
                     ) if key.kind == MODEL && e.stream && dispatches < max => a.backend.race,
-                    _ => None,
+                    lash.Once | lash.Repeatable(..) => None,
                 }
                 let Ok(take asked) = request(read_handle, snap, h, key, e) else {
                     return Ok(Lost)
@@ -474,7 +517,11 @@ fn perform[G: send, App: inert + send, F](
                     },
                 }
             },
-            _ => Error(access_fault(Disconnected)),
+            (
+                lash.Direct(lash.Structured(..) | lash.Prepared(..) | lash.Subscriber(..))
+                    | lash.Ticketed(..),
+                None | Some(..)
+            ) => Error(access_fault(Disconnected)),
         }
         match take answered {
             Ok(take answer) => Model(take answer),
@@ -506,7 +553,7 @@ fn perform[G: send, App: inert + send, F](
                     },
                     Error(take why) => Tool(Failed(take why)),
                 },
-                _ => return Ok(Lost),
+                None | Some(lash.Inside(..) | lash.Cell | lash.Mcp(..)) => return Ok(Lost),
             }
         }
         let _ = take progress
@@ -520,7 +567,11 @@ fn perform[G: send, App: inert + send, F](
                 Unresolved
             },
         ),
-        _ => None,
+        (
+            lash.Direct(lash.Structured(..) | lash.Prepared(..) | lash.Subscriber(..))
+                | lash.Ticketed(..),
+            lash.Model(..) | lash.ModelFailed(..) | Tool(..)
+        ) => None,
     }
     let done: Result[
         Option[Filed],
@@ -572,7 +623,7 @@ fn job_report(take status: provider.JobStatus, expect: Option[String]) -> Report
     }
     match view expect {
         Some(want) if want != id => FromJob(JobFault(Rejected("job id mismatch"))),
-        _ => take report,
+        None | Some(..) => take report,
     }
 }
 
@@ -644,7 +695,7 @@ fn job_effect[G: send, App: inert + send, F](
                 Ok(take status) => {
                     let again = match status {
                         CompleteJob(id, _) => Some(FromJob(JobPending(clone(id)))),
-                        _ => None,
+                        provider.PendingJob(..) | provider.FailedJob(..) => None,
                     }
                     (job_report(take status, None), again)
                 },
@@ -667,20 +718,30 @@ fn job_effect[G: send, App: inert + send, F](
             let cancel = code.callable(bg.cancel)
             // Cleanup reconciles the charge only; a late answer is never published.
             let report = match cancel(port, job.id) {
-                Ok(take status) => match job_report(take status, Some(clone(job.id))) {
-                    Got(
-                        Model(answer),
-                    ) => FromJob(JobFailed(
-                        "job finished after its run ended",
-                        Some(clone(answer.usage)),
-                    )),
-                    other => other,
+                Ok(take status) => {
+                    let late = job_report(take status, Some(clone(job.id)))
+                    if let Got(Model(answer)) = late {
+                        FromJob(JobFailed(
+                            "job finished after its run ended",
+                            Some(clone(answer.usage)),
+                        ))
+                    } else {
+                        take late
+                    }
                 },
                 Error(take fault) => FromJob(JobFault(take fault)),
             }
             (take report, None)
         },
-        _ => return Ok(Skipped),
+        Pending
+            | Held
+            | Parked(..)
+            | Dispatched(..)
+            | Settled(..)
+            | Doubted
+            | ModelAt(..)
+            | SummaryAt(..)
+            | ToolAt(..) => return Ok(Skipped),
     }
     let done: Result[
         Option[Filed],

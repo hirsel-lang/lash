@@ -169,7 +169,7 @@ fn plan_error_object(
                 plan_recovery(status, code),
                 Unresolved,
             ),
-            _ => (),
+            Ok(None) => (),
         }
     }
     // Only the documented admission failures prove no generation began.

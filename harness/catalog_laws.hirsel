@@ -22,7 +22,8 @@ fn update_catalog(mut db: store.Db, input: String) -> () waits {
     )
     match take changed {
         Ok(Committed(_)) => (),
-        _ => fail("catalog update did not commit")
+        Ok(store.Aborted(..) | store.Failed(..) | store.Refused(..) | store.Stopped(..))
+            | Error(..) => fail("catalog update did not commit")
     }
 }
 
@@ -67,7 +68,8 @@ fn ready_catalog_call(mut db: store.Db, round: u64, name: String) -> () waits {
     )
     match take ran {
         Ok(Committed(_)) => (),
-        _ => fail("catalog model answer did not commit")
+        Ok(store.Aborted(..) | store.Failed(..) | store.Refused(..) | store.Stopped(..))
+            | Error(..) => fail("catalog model answer did not commit")
     }
     kick(mut db, catalog_agent())
 }
@@ -78,7 +80,10 @@ fn held_key(mut db: store.Db, round: u64) -> Bytes waits {
     match result
         .unwrap(store.get(result.unwrap(store.reader(db)), store.snapshot(db), h.waits, key)) {
         Some(Open(take approval, _, _)) => take approval,
-        _ => fail("expected an MCP approval"),
+        None
+            | Some(
+                lash.Decided(..) | lash.Expired | lash.Revoked,
+            ) => fail("expected an MCP approval"),
     }
 }
 
@@ -112,7 +117,10 @@ fn test_mcp_catalog_approval_and_patch(
     update_catalog(mut db, NEW_SCHEMA)
     match deciding(mut db, a, alice(), decision(clone(old_approval), true)) {
         Error(Conflict) => (),
-        _ => return Error(2u64),
+        Ok(..)
+            | Error(
+                lash.NotAllowed | lash.TooLarge | lash.Malformed(..) | lash.Storage,
+            ) => return Error(2u64),
     }
     let patched = prepared(mut db, a, 1u64, shows3(Show("instructions"), Hidden, Hidden), false)
     update_catalog(mut clean, NEW_SCHEMA)
@@ -167,11 +175,14 @@ fn test_mcp_catalog_approval_and_patch(
     )
     match deciding(mut db, a, alice(), take stale) {
         Error(Conflict) => (),
-        _ => return Error(8u64)
+        Ok(..)
+            | Error(
+                lash.NotAllowed | lash.TooLarge | lash.Malformed(..) | lash.Storage,
+            ) => return Error(8u64)
     }
     match deciding(mut db, a, alice(), take valid) {
         Ok(Approved) => (),
-        _ => return Error(9u64)
+        Ok(lash.Declined | lash.Lapsed) | Error(..) => return Error(9u64)
     }
     result.unwrap(store.close(take db))
     result.unwrap(store.close(take clean))

@@ -46,6 +46,6 @@ fn presented[G: send, App: inert + send](a: Agent[G, App], c: Call, o: Outcome) 
         } else {
             worded(o)
         },
-        _ => worded(o),
+        lash.BoundedOutOfBytes(..) | lash.BoundedOutOfSteps(..) | lash.BoundedFaulted => worded(o),
     }
 }

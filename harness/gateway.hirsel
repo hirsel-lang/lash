@@ -72,7 +72,14 @@ fn refused(take r: platform.local.Refused) -> Refused {
         Busy => Asleep,
         Denied => Denied,
         Stopping => Stopping,
-        other => Place(take other),
+        Exists => Place(Exists),
+        Retiring => Place(Retiring),
+        NotCurrent => Place(NotCurrent),
+        Failed(take why) => Place(Failed(take why)),
+        OutcomeUnknown => Place(OutcomeUnknown),
+        Configuration => Place(Configuration),
+        PinAbsent(take name) => Place(PinAbsent(take name)),
+        PinMismatch(want, got) => Place(PinMismatch(want, got)),
     }
 }
 
@@ -130,7 +137,8 @@ fn seeder(schema: Schema, take genesis: Genesis) -> platform.local.Seed {
                 Error(_) => Error(string.from("seed durable"))
             },
             Ok(Aborted(_)) => Error(string.from("seed refused")),
-            _ => Error(string.from("seed store")),
+            Ok(store.Failed(..) | store.Refused(..) | store.Stopped(..))
+                | Error(..) => Error(string.from("seed store")),
         }
     }
 }
@@ -186,11 +194,6 @@ pub fn settings(
     let Some(front_bytes) = int.checked_mul(front, fronts) else {
         return Error(Full)
     }
-    let Some(
-        metadata_bytes,
-    ) = int.checked_mul(max_sessions, fleet_resources.vector.PLACE_METADATA_BYTES) else {
-        return Error(Full)
-    }
     Ok(platform.local.Settings(
         shards: None,
         storage: Some(Disk),
@@ -198,7 +201,7 @@ pub fn settings(
         front_bytes: Some(front_bytes),
         units: Some(units),
         sessions: Some(PLACE_SESSIONS),
-        host: platform.settings_bytes(Some(metadata_bytes), Some(idle_ms)),
+        host: platform.settings_of(Some(max_sessions), Some(idle_ms)),
     ))
 }
 

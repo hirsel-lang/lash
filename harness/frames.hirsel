@@ -77,7 +77,14 @@ fn pressed[G: send, App: inert + send](
 fn is_result(tx: store.Tx, h: Handles, p: u64) -> Result[bool, Refused] {
     match kept(entry_in(tx, h, p))? {
         Some(ToolResult(_, _, _)) => Ok(true),
-        _ => Ok(false),
+        None
+            | Some(
+                lash.User(..)
+                    | lash.Inform(..)
+                    | lash.Assistant(..)
+                    | lash.System(..)
+                    | lash.Note(..),
+            ) => Ok(false),
     }
 }
 
@@ -231,7 +238,7 @@ fn message_bytes(entry: Entry) -> u64 {
             size
         },
         ToolResult(id, _, shown) => 128u64 + quoted_bytes(id) + quoted_bytes(shown.text),
-        _ => 0u64,
+        lash.System(..) | lash.Note(..) => 0u64,
     }
 }
 
@@ -313,7 +320,7 @@ fn context_size(
     let has_view = list.len(cutoff.omit) > 0u64
     let (estimate0, started_fresh) = match kept(store.fetch(tx, h.context_size, 0u64))? {
         Some(take e) if !has_view && e.frame == cutoff.frame && e.next <= end => (take e, false),
-        _ => (context_start(tx, h, cutoff.frame)?, true),
+        None | Some(..) => (context_start(tx, h, cutoff.frame)?, true),
     }
     let mut estimate = take estimate0
     let started_next = estimate.next
@@ -327,9 +334,9 @@ fn context_size(
                 match entry {
                     System(patch) => context_patch(mut estimate, patch),
                     Note(_, _) => (),
-                    message => {
+                    User(_) | Inform(_) | Assistant(_) | ToolResult(_, _, _) => {
                         let cut = ContextCut(base: pos, before: estimate.message_total)
-                        match message {
+                        match entry {
                             User(_) => {
                                 if !estimate.in_input {
                                     estimate.input = cut
@@ -348,11 +355,14 @@ fn context_size(
                                 }
                                 estimate.in_input = false
                             },
-                            _ => {
+                            lash.Inform(..)
+                                | lash.ToolResult(..)
+                                | lash.System(..)
+                                | lash.Note(..) => {
                                 estimate.in_input = false
                             },
                         }
-                        let width = message_bytes(message)
+                        let width = message_bytes(entry)
                         estimate.message_total += width
                         if omitted(cutoff.omit, pos) {
                             omitted_bytes += width

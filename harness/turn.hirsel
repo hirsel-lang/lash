@@ -60,7 +60,7 @@ fn reacted[App: inert + send](
     )
     match ran {
         Ok(Ok(())) => true,
-        _ => false
+        Ok(Error(..)) | Error(..) => false
     }
 }
 
@@ -152,7 +152,7 @@ pub fn cancel(
                 }
                 Some(at)
             },
-            _ => None,
+            lash.Preparing | lash.Summarizing | lash.AwaitingModel(..) | lash.Finished(..) => None,
         }
         if let Some(at) = abandoned {
             kept(store.put(mut tx, h.abandoned, at, at))?
@@ -178,7 +178,7 @@ pub fn cancel(
             close_children(mut tx, h, key)?
             cancel_effect(mut tx, h, key, mut run.spend)?
         },
-        _ => (),
+        lash.Preparing | lash.AnswerReady(..) | lash.Finished(..) => (),
     }
     finish(mut tx, h, w, mut s, id, take run, Cancelled, None)?
     Ok(Cancelled)
@@ -227,7 +227,17 @@ fn effect_interruption(
     }
     match runner.triggers.fetch_outcome(tx, h.triggers, id)? {
         Some(OutOfBytes(requested, available)) => Ok(Some(LaunchRefused(requested, available))),
-        _ => Ok(Some(WorkerLost)),
+        None
+            | Some(
+                runner.triggers.BusinessError(..)
+                    | runner.triggers.Returned(..)
+                    | runner.triggers.Raised(..)
+                    | runner.triggers.OutOfTime(..)
+                    | runner.triggers.Gone
+                    | runner.triggers.Cancelled
+                    | runner.triggers.Cap
+                    | runner.triggers.ReplyMax(..),
+            ) => Ok(Some(WorkerLost)),
     }
 }
 
@@ -259,7 +269,7 @@ fn cancel_effect(
         },
         Dispatched(_) => true,
         Sealed => effect_started(tx, h, e.trigger)?,
-        _ => false,
+        lash.Pending | lash.Retrieving(..) | lash.Cleaning(..) => false,
     }
     disarm_deadline(mut tx, h, key, e.phase)?
     cancel_trigger(mut tx, h, e.trigger)?
@@ -328,7 +338,15 @@ fn cancel_job(
             )
             arm_job(mut tx, h, w, key, mut e, Cleaning(take fresh), AfterCommit)?
         },
-        _ => return Ok(true),
+        lash.Pending
+            | lash.Held
+            | lash.Parked(..)
+            | lash.Settled(..)
+            | lash.Doubted
+            | lash.ModelAt(..)
+            | lash.SummaryAt(..)
+            | lash.ToolAt(..)
+            | lash.Cleaning(..) => return Ok(true),
     }
     kept(put_effect_full(mut tx, h, key, e))?
     Ok(true)
@@ -359,7 +377,15 @@ fn expire_job(
             let held = clone(job)
             job_abandon(mut tx, h, w, key, take e, take held, None)
         },
-        _ => Ok(()),
+        lash.Pending
+            | lash.Held
+            | lash.Parked(..)
+            | lash.Settled(..)
+            | lash.Doubted
+            | lash.ModelAt(..)
+            | lash.SummaryAt(..)
+            | lash.ToolAt(..)
+            | lash.Cleaning(..) => Ok(()),
     }
 }
 
@@ -372,7 +398,17 @@ fn cancel_trigger(
         match runner.triggers.request_cancel(mut tx, h.triggers, id) {
             Ok(()) => (),
             Error(StaleAttempt) => (),
-            Error(_) => return Error(Storage),
+            Error(
+                runner.triggers.Store(..)
+                    | runner.triggers.MissingEntry
+                    | runner.triggers.AlreadyTriggerable
+                    | runner.triggers.AttemptLimit
+                    | runner.triggers.IndexLimit
+                    | runner.triggers.NotHeld
+                    | runner.triggers.CancelRequested
+                    | runner.triggers.NotDue
+                    | runner.triggers.WrongDiscipline,
+            ) => return Error(Storage),
         }
     }
     Ok(())
@@ -778,7 +814,17 @@ pub fn decide[G: send, App: inert + send](
     }
     match member.phase {
         Held => (),
-        _ => return Error(Conflict)
+        lash.Pending
+            | lash.Parked(..)
+            | lash.Sealed
+            | lash.Dispatched(..)
+            | lash.Settled(..)
+            | lash.Doubted
+            | lash.ModelAt(..)
+            | lash.SummaryAt(..)
+            | lash.ToolAt(..)
+            | lash.Retrieving(..)
+            | lash.Cleaning(..) => return Error(Conflict)
     }
     if now(mut tx) >= expires {
         lapse(mut tx, h, wait, member_key, id)?
@@ -880,13 +926,15 @@ fn resume_tool[G: send, App: inert + send](
     }
     close_children(mut tx, h, key)?
     disarm_deadline(mut tx, h, key, e.phase)?
-    let shown = match take outcome {
-        Returned(Inline(take b)) => if list.len(b) > INLINE_LIMIT {
-            Failed("result too large")
-        } else {
-            Returned(Inline(take b))
-        },
-        take other => take other,
+    let oversized = if let Returned(Inline(b)) = outcome {
+        list.len(b) > INLINE_LIMIT
+    } else {
+        false
+    }
+    let shown = if oversized {
+        Failed("result too large")
+    } else {
+        take outcome
     }
     e.phase = Settled(Tool(take shown))
     let _ = child_receipt(mut tx, h, a, w, key, e)?
@@ -1048,7 +1096,15 @@ fn seal_due(
 fn effect_deadline_open(phase: EffectPhase) -> bool {
     match phase {
         Sealed | Dispatched(_) | Retrieving(_) => true,
-        _ => false,
+        lash.Pending
+            | lash.Held
+            | lash.Parked(..)
+            | lash.Settled(..)
+            | lash.Doubted
+            | lash.ModelAt(..)
+            | lash.SummaryAt(..)
+            | lash.ToolAt(..)
+            | lash.Cleaning(..) => false,
     }
 }
 
@@ -1095,7 +1151,7 @@ fn handle_effect_due[G: send, App: inert + send](
                 list.push(mut due_keys, EffectKey(run: id, round: round, kind: TOOL, ordinal: i))
             }
         },
-        _ => (),
+        lash.Preparing | lash.AnswerReady(..) | lash.Finished(..) => (),
     }
     for k in due_keys {
         if !same_effect_key(k, key) {
@@ -1400,7 +1456,17 @@ fn derive[G: send, App: inert + send](
             }
             (take answer, Some(at))
         },
-        _ => return Error(Malformed("model answer")),
+        lash.Pending
+            | lash.Held
+            | lash.Parked(..)
+            | lash.Sealed
+            | lash.Dispatched(..)
+            | lash.Settled(lash.ModelFailed(..) | Tool(..))
+            | lash.Doubted
+            | lash.SummaryAt(..)
+            | lash.ToolAt(..)
+            | lash.Retrieving(..)
+            | lash.Cleaning(..) => return Error(Malformed("model answer")),
     }
     derive_calls(
         mut tx,
@@ -1484,7 +1550,17 @@ fn derive_calls[G: send, App: inert + send](
                 } else {
                     None
                 },
-                _ => None,
+                lash.Held
+                    | lash.Parked(..)
+                    | lash.Sealed
+                    | lash.Dispatched(..)
+                    | lash.Settled(..)
+                    | lash.Doubted
+                    | lash.ModelAt(..)
+                    | lash.SummaryAt(..)
+                    | lash.ToolAt(..)
+                    | lash.Retrieving(..)
+                    | lash.Cleaning(..) => None,
             }
         } else {
             None
@@ -1529,14 +1605,17 @@ fn outside_repeat[G: send, App: inert + send](run: ToolRun[G, App]) -> Option[Re
     match run {
         Outside(_, repeat, _) => Some(clone(repeat)),
         Agents => Some(Repeatable(3u64)),
-        _ => None,
+        lash.Inside(..) | lash.Cell | lash.Mcp(..) => None,
     }
 }
 
 fn approval_for[G: send, App: inert + send](tool: Tool[G, App], args: Payload) -> Bytes {
     match tool.run {
         Mcp(fp) => remote_approval(tool.name, fp, args),
-        _ => approval_key(tool.name, tool.rev, args),
+        lash.Outside(..)
+            | lash.Inside(..)
+            | lash.Cell
+            | lash.Agents => approval_key(tool.name, tool.rev, args),
     }
 }
 
@@ -1703,7 +1782,17 @@ fn step_round_with[G: send, App: inert + send](
             }
             let hold = match e.phase {
                 Held => true,
-                _ => false,
+                lash.Pending
+                    | lash.Parked(..)
+                    | lash.Sealed
+                    | lash.Dispatched(..)
+                    | lash.Settled(..)
+                    | lash.Doubted
+                    | lash.ModelAt(..)
+                    | lash.SummaryAt(..)
+                    | lash.ToolAt(..)
+                    | lash.Retrieving(..)
+                    | lash.Cleaning(..) => false,
             }
             if !child_grant(mut tx, h, a, key, e, hold)? {
                 let mut unused = Spend(known: 0u64, reserved: 0u64, unresolved: 0u64)
@@ -1739,7 +1828,7 @@ fn step_round_with[G: send, App: inert + send](
                 open = true;
                 false
             },
-            _ => {
+            lash.Sealed | lash.Dispatched(..) | lash.Retrieving(..) | lash.Cleaning(..) => {
                 open = true;
                 working = true;
                 false
@@ -1807,7 +1896,7 @@ fn step_round_with[G: send, App: inert + send](
                     Error(Malformed(take why)) => {
                         e.phase = Settled(Tool(Failed(take why)))
                     },
-                    Error(_) => {
+                    Error(lash.NotAllowed | lash.Conflict | lash.TooLarge) => {
                         e.phase = Settled(Tool(Failed("cell unavailable")))
                     },
                 }
@@ -1821,7 +1910,7 @@ fn step_round_with[G: send, App: inert + send](
                 let compact_pos = if i < n {
                     match tool_of(a, call.name) {
                         Some(t) if t.repair == None => asst_pos,
-                        _ => None,
+                        None | Some(..) => None,
                     }
                 } else {
                     None
@@ -1923,7 +2012,18 @@ fn present_with[G: send, App: inert + send](
         }
         let outcome = match member.phase {
             Settled(Tool(o)) => clone(o),
-            _ => InDoubt
+            lash.Pending
+                | lash.Held
+                | lash.Parked(..)
+                | lash.Sealed
+                | lash.Dispatched(..)
+                | lash.Settled(lash.Model(..) | lash.ModelFailed(..))
+                | lash.Doubted
+                | lash.ModelAt(..)
+                | lash.SummaryAt(..)
+                | lash.ToolAt(..)
+                | lash.Retrieving(..)
+                | lash.Cleaning(..) => InDoubt
         }
         if let Returned(_) = outcome {
             progressed = true
@@ -1969,7 +2069,7 @@ fn present_single[G: send, App: inert + send](
     }
     let progressed = match outcome {
         Returned(_) => true,
-        _ => false,
+        lash.Failed(..) | lash.Denied(..) | lash.InDoubt | lash.Gone => false,
     }
     let shown = presented(a, c, outcome)
     let at = append(mut tx, h, a, mut s, ToolResult(clone(c.id), take outcome, take shown))?
@@ -2001,14 +2101,28 @@ fn refuse_launch[G: send, App: inert + send](
     take reason: String,
 ) -> Result[(), Refused] {
     let mut e = take saved
-    if let Retrieving(job) = view e.phase {
-        let held = clone(job)
+    let retrieving = if let Retrieving(job) = view e.phase {
+        Some(clone(job))
+    } else {
+        None
+    }
+    if let Some(take held) = take retrieving {
         return job_abandon(mut tx, h, w, key, take e, take held, Some(take reason))
     }
     disarm_deadline(mut tx, h, key, e.phase)?
     let dispatched = match e.phase {
         Dispatched(_) => true,
-        _ => false,
+        lash.Pending
+            | lash.Held
+            | lash.Parked(..)
+            | lash.Sealed
+            | lash.Settled(..)
+            | lash.Doubted
+            | lash.ModelAt(..)
+            | lash.SummaryAt(..)
+            | lash.ToolAt(..)
+            | lash.Retrieving(..)
+            | lash.Cleaning(..) => false,
     }
     if charged_model(key.kind) {
         e.phase = if dispatched {
@@ -2060,7 +2174,16 @@ fn inspect[G: send, App: inert + send](
                 Retrieving(
                     take job,
                 ) => job_repoll(mut tx, h, a, w, key, take e, take job, Some(0u64)),
-                _ => Ok(()),
+                lash.Pending
+                    | lash.Held
+                    | lash.Parked(..)
+                    | lash.Sealed
+                    | lash.Settled(..)
+                    | lash.Doubted
+                    | lash.ModelAt(..)
+                    | lash.SummaryAt(..)
+                    | lash.ToolAt(..)
+                    | lash.Cleaning(..) => Ok(()),
             }
         }
         return Ok(())
@@ -2076,7 +2199,15 @@ fn inspect[G: send, App: inert + send](
             cancel_wake(mut tx, h, id)?;
             false
         },
-        _ => return Ok(()),
+        lash.Pending
+            | lash.Held
+            | lash.Settled(..)
+            | lash.Doubted
+            | lash.ModelAt(..)
+            | lash.SummaryAt(..)
+            | lash.ToolAt(..)
+            | lash.Retrieving(..)
+            | lash.Cleaning(..) => return Ok(()),
     }
     disarm_deadline(mut tx, h, key, e.phase)?
     cancel_trigger(mut tx, h, e.trigger)?
@@ -2243,7 +2374,16 @@ fn begin(
             }
             e.dispatches
         },
-        _ => return Ok(Shut),
+        lash.Pending
+            | lash.Held
+            | lash.Parked(..)
+            | lash.Settled(..)
+            | lash.Doubted
+            | lash.ModelAt(..)
+            | lash.SummaryAt(..)
+            | lash.ToolAt(..)
+            | lash.Retrieving(..)
+            | lash.Cleaning(..) => return Ok(Shut),
     }
     let dispatches = prior_dispatches + 1u64
     put_effect_progress(mut tx, h, key, take e, Dispatched(n, dispatches))?
@@ -2322,7 +2462,14 @@ pub fn job_gate(
         } else {
             Ok(Doubt)
         },
-        _ => Ok(Shut),
+        lash.Pending
+            | lash.Held
+            | lash.Parked(..)
+            | lash.Settled(..)
+            | lash.Doubted
+            | lash.ModelAt(..)
+            | lash.SummaryAt(..)
+            | lash.ToolAt(..) => Ok(Shut),
     }
 }
 
@@ -2393,7 +2540,18 @@ fn hedge_attempt(
     let current_dispatches = match e.phase {
         Dispatched(n) if n == attempt_n => e.dispatches,
         Sealed if attempt_n == 1u64 => e.dispatches + 1u64,
-        _ => return Ok(false),
+        lash.Pending
+            | lash.Held
+            | lash.Parked(..)
+            | lash.Sealed
+            | lash.Dispatched(..)
+            | lash.Settled(..)
+            | lash.Doubted
+            | lash.ModelAt(..)
+            | lash.SummaryAt(..)
+            | lash.ToolAt(..)
+            | lash.Retrieving(..)
+            | lash.Cleaning(..) => return Ok(false),
     }
     if !e.stream
         || current_dispatches != dispatches

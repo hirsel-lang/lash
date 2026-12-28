@@ -31,8 +31,20 @@ fn composed_model(
                 }
                 results += 1u64
             },
-            ToolResult(_, _, _) => return Error(Rejected("unexpected result in model transcript")),
-            _ => (),
+            ToolResult(
+                _,
+                lash.Returned(lash.Inline(..) | lash.Blob(..))
+                    | lash.Failed(..)
+                    | lash.Denied(..)
+                    | lash.InDoubt
+                    | lash.Gone,
+                _,
+            ) => return Error(Rejected("unexpected result in model transcript")),
+            lash.User(..)
+                | lash.Inform(..)
+                | lash.Assistant(..)
+                | lash.System(..)
+                | lash.Note(..) => (),
         }
     }
     if results == 1u64 {
@@ -379,7 +391,8 @@ fn exercise_composition(
     match ended {
         Ok(Ok(Stopped(_))) => (),
         Ok(Error(problem)) => return Error(runner.start_text(problem)),
-        _ => return Error("child scope Runner did not stop cleanly"),
+        Ok(Ok(runner.Unstarted | runner.Forced(..) | runner.Deposed(..)))
+            | Error(..) => return Error("child scope Runner did not stop cleanly"),
     }
     let mut reopened = store.open(tasks, dir, clock, random, runner.triggers.law_options())
         ?=> |_| "reopen child scope"
@@ -426,7 +439,14 @@ fn show_effect(value: Option[lash.Effect]) -> String {
             Dispatched(_) => "dispatched",
             Settled(Tool(Failed(why))) => "failed: \(why)",
             Settled(Tool(Gone)) => "gone",
-            Settled(_) | ModelAt(_) | SummaryAt(_, _, _) | ToolAt(_) => "settled",
+            Settled(
+                lash.Model(..)
+                    | lash.ModelFailed(..)
+                    | Tool(lash.Returned(..) | lash.Denied(..) | lash.InDoubt),
+            )
+                | ModelAt(_)
+                | SummaryAt(_, _, _)
+                | ToolAt(_) => "settled",
             Doubted => "doubted",
             Retrieving(_) => "retrieving",
             Cleaning(_) => "cleaning",

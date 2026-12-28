@@ -24,7 +24,7 @@ fn derive_on_settle[G: send, App: inert + send](a: Agent[G, App], answer: Answer
         if let Some(tool) = tool_of(a, call.name) {
             match tool.run {
                 Inside(_) | Cell => return false,
-                _ => (),
+                lash.Outside(..) | lash.Mcp(..) | lash.Agents => (),
             }
         }
     }
@@ -45,7 +45,17 @@ fn finish_settle_trigger(
     }
     match runner.triggers.finish(mut tx, h.triggers, attempt, Returned(take raw)) {
         Ok(()) | Error(StaleAttempt) => Ok(()),
-        Error(_) => Error(Storage),
+        Error(
+            runner.triggers.Store(..)
+                | runner.triggers.MissingEntry
+                | runner.triggers.AlreadyTriggerable
+                | runner.triggers.AttemptLimit
+                | runner.triggers.IndexLimit
+                | runner.triggers.NotHeld
+                | runner.triggers.CancelRequested
+                | runner.triggers.NotDue
+                | runner.triggers.WrongDiscipline,
+        ) => Error(Storage),
     }
 }
 
@@ -59,7 +69,7 @@ pub fn settle[G: send, App: inert + send](
 ) -> Result[Filed, store.Error] {
     let worked: Worked = match m.report {
         Unknown if m.key.kind != CELL_DRIVER => Doubted,
-        _ => Sent,
+        lash.Unknown | lash.Got(..) | lash.FromJob(..) | lash.Told(..) => Sent,
     }
     match settle_in(mut tx, h, a, w, attempt, take m) {
         Ok(Recorded) => match finish_settle_trigger(mut tx, h, attempt, worked) {
@@ -68,7 +78,9 @@ pub fn settle[G: send, App: inert + send](
         },
         Ok(Ignored) => Ok(Ignored),
         Error(Storage) => Error(Missing("harness: storage refused the settle")),
-        Error(_) => Error(Missing("harness: settle refused")),
+        Error(
+            lash.NotAllowed | lash.Conflict | lash.TooLarge | lash.Malformed(..),
+        ) => Error(Missing("harness: settle refused")),
     }
 }
 
@@ -87,7 +99,7 @@ fn settle_in[G: send, App: inert + send](
     if key.kind == REPLY {
         return match report {
             Told(took) => settle_reply(mut tx, h, w, attempt, key.run, took),
-            _ => Ok(Ignored),
+            lash.Unknown | lash.Got(..) | lash.FromJob(..) => Ok(Ignored),
         }
     }
     let Some(take found) = kept(fetch_effect(tx, h, key))? else {
@@ -119,7 +131,15 @@ fn settle_in[G: send, App: inert + send](
         Sealed => e.dispatches + 1u64,
         // A polled answer settles the one create; it is not another dispatch.
         Retrieving(_) => e.dispatches,
-        _ => return Ok(Ignored),
+        lash.Pending
+            | lash.Held
+            | lash.Parked(..)
+            | lash.Settled(..)
+            | lash.Doubted
+            | lash.ModelAt(..)
+            | lash.SummaryAt(..)
+            | lash.ToolAt(..)
+            | lash.Cleaning(..) => return Ok(Ignored),
     }
     if key.kind == WARM {
         disarm_deadline(mut tx, h, key, e.phase)?
@@ -359,13 +379,17 @@ fn settle_model_fault(
     }
     let dropped = match fault {
         StreamDropped(_) => true,
-        _ => false
+        lash.Throttled(..)
+            | lash.Transient(..)
+            | lash.ContextExceeded(..)
+            | lash.Plan(..)
+            | lash.Rejected(..) => false
     }
     let delay = match fault {
         Throttled(_, seconds) => Some(seconds),
         Transient(_, seconds) => Some(seconds),
         StreamDropped(_) => Some(0u64),
-        _ => None,
+        lash.ContextExceeded(..) | lash.Plan(..) | lash.Rejected(..) => None,
     }
     if let Repeatable(max) = e.repeat {
         if let Some(seconds) = delay {
@@ -419,7 +443,7 @@ fn job_retries(f: ModelFault) -> Option[u64] {
         Throttled(_, seconds) => Some(seconds),
         Transient(_, seconds) => Some(seconds),
         StreamDropped(_) => Some(0u64),
-        _ => None,
+        lash.ContextExceeded(..) | lash.Plan(..) | lash.Rejected(..) => None,
     }
 }
 
@@ -619,7 +643,16 @@ fn job_step[G: send, App: inert + send](
     let completed = match saved.phase {
         Dispatched(at) => at == n,
         Retrieving(_) => true,
-        _ => false,
+        lash.Pending
+            | lash.Held
+            | lash.Parked(..)
+            | lash.Sealed
+            | lash.Settled(..)
+            | lash.Doubted
+            | lash.ModelAt(..)
+            | lash.SummaryAt(..)
+            | lash.ToolAt(..)
+            | lash.Cleaning(..) => false,
     }
     // A due trigger may still be queued when the provider replies.
     if completed && now(mut tx) >= saved.deadline {
@@ -666,7 +699,7 @@ fn job_step[G: send, App: inert + send](
                 return Ok(
                     match report {
                         Unknown => None,
-                        _ => Some(Ignored),
+                        lash.Got(..) | lash.FromJob(..) | lash.Told(..) => Some(Ignored),
                     },
                 )
             }
@@ -705,7 +738,7 @@ fn job_step[G: send, App: inert + send](
                     job_doubt(mut tx, h, w, key, clone(e))?
                     Ok(Some(Recorded))
                 },
-                _ => Ok(None),
+                lash.Unknown | lash.Got(..) | lash.Told(..) => Ok(None),
             }
         },
         Retrieving(job) => {
@@ -719,7 +752,7 @@ fn job_step[G: send, App: inert + send](
                     job_failed(mut tx, h, w, key, clone(e), clone(reason), clone(usage))?
                     return Ok(Some(Recorded))
                 },
-                _ => return Ok(None),
+                lash.Unknown | lash.Got(..) | lash.Told(..) => return Ok(None),
             }
             job_repoll(mut tx, h, a, w, key, clone(e), clone(job), hint)?
             Ok(Some(Recorded))
@@ -732,7 +765,10 @@ fn job_step[G: send, App: inert + send](
                 },
                 FromJob(JobPending(_)) => Some(0u64),
                 FromJob(JobFault(f)) => job_retries(f),
-                _ => None,
+                lash.Unknown
+                    | lash.Got(..)
+                    | lash.FromJob(lash.JobFailed(_, None))
+                    | lash.Told(..) => None,
             }
             let next = Job(
                 id: clone(job.id),
@@ -746,7 +782,7 @@ fn job_step[G: send, App: inert + send](
                     let due = job_due(mut tx, bg, next, seconds)
                     arm_job(mut tx, h, w, key, mut closed, Cleaning(take next), At(due))?
                 },
-                _ => {
+                (None | Some(..), lash.Direct(..) | lash.Ticketed(..)) => {
                     closed.phase = Doubted
                     closed.trigger = None
                 },
@@ -775,13 +811,22 @@ fn job_step[G: send, App: inert + send](
                     job_reconcile(mut tx, h, key, take late, clone(reason), clone(u))?
                     return Ok(Some(Recorded))
                 },
-                _ => {
+                Unknown
+                    | Got(ModelFailed(..) | Tool(..))
+                    | FromJob(JobPending(_) | JobFailed(_, None) | JobFault(_))
+                    | Told(_) => {
                     late.trigger = None
                 },
             }
             kept(put_effect_full(mut tx, h, key, late))?
             Ok(Some(Recorded))
         },
-        _ => Ok(Some(Ignored)),
+        Pending
+            | Held
+            | Parked(..)
+            | Settled(..)
+            | ModelAt(..)
+            | SummaryAt(..)
+            | ToolAt(..) => Ok(Some(Ignored)),
     }
 }

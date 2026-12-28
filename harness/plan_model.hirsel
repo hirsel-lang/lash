@@ -197,7 +197,10 @@ fn plan_moves(s: PlanState, mut out: List[PlanMove]) {
                     PlanCompleteMeasured | PlanCompleteUnknown => {
                         list.push(mut out, PlanSettleLoseAck)
                     },
-                    _ => (),
+                    laws.PlanNoGrant
+                        | laws.PlanAdmissionFree
+                        | laws.PlanLimitMeasured
+                        | laws.PlanFailUnknown => (),
                 }
                 list.push(mut out, PlanCrashWorker)
                 list.push(mut out, PlanCancelActive)
@@ -224,7 +227,12 @@ fn plan_moves(s: PlanState, mut out: List[PlanMove]) {
                         list.push(mut out, PlanReopenDerive)
                         list.push(mut out, PlanCancelAfterCommit)
                     },
-                    _ => (),
+                    laws.PlanAuthorizing
+                        | laws.PlanAuthorized
+                        | laws.PlanPosted
+                        | laws.PlanSawCallItem
+                        | laws.PlanReadySettle(..)
+                        | laws.PlanCrashed => (),
                 }
             }
         },
@@ -533,7 +541,7 @@ fn plan_publication_invariant(s: PlanState, a: PlanMove, n: PlanState) -> bool {
                         || (n.attempts == 1u64 && n.charge_kind == PlanUnknownCharge)
                 )
         },
-        _ => true,
+        laws.PlanSealed | laws.PlanAttempted | laws.PlanCommitted | laws.PlanDerived => true,
     }
     let pause_ok = !n.paused_account
         || (n.durable == PlanFailed && n.posts == 1u64 && !n.published && !n.calls_derived)
@@ -821,7 +829,11 @@ fn test_plan_protocol_closes() -> Result[(), ()] {
     )
     match std.model.leads_to(model, bounds, sealed_settles) {
         Satisfied => (),
-        _ => return fail("plan effect may fail to settle or exploration was incomplete"),
+        std.model.Inconclusive(..)
+            | std.model.LivenessViolated(..)
+            | std.model.LivenessHandler(
+                ..,
+            ) => return fail("plan effect may fail to settle or exploration was incomplete"),
     }
     let attempt_settles: std.model.LeadsTo[
         PlanState,
@@ -840,7 +852,13 @@ fn test_plan_protocol_closes() -> Result[(), ()] {
     )
     match std.model.leads_to(model, bounds, attempt_settles) {
         Satisfied => (),
-        _ => return fail("started plan attempt may fail to release reservation or retire worker"),
+        std.model.Inconclusive(..)
+            | std.model.LivenessViolated(..)
+            | std.model.LivenessHandler(
+                ..,
+            ) => return fail(
+            "started plan attempt may fail to release reservation or retire worker",
+        ),
     }
     let commit_progresses: std.model.LeadsTo[
         PlanState,
@@ -859,7 +877,11 @@ fn test_plan_protocol_closes() -> Result[(), ()] {
     )
     match std.model.leads_to(model, bounds, commit_progresses) {
         Satisfied => Ok(()),
-        _ => fail("committed plan answer failed to derive or close cleanly"),
+        std.model.Inconclusive(..)
+            | std.model.LivenessViolated(..)
+            | std.model.LivenessHandler(
+                ..,
+            ) => fail("committed plan answer failed to derive or close cleanly"),
     }
 }
 
@@ -948,7 +970,9 @@ fn check_plan_trace(e: PlanEnd) -> Result[(), String] {
 fn plan_diverges(trace: List[std.model.Seen[(), PlanEvent]]) -> bool {
     match std.model.conforms(plan_model(), plan_bounds(), plan_boundary(), trace) {
         Diverged(_, _, NoTransition) => true,
-        _ => false,
+        std.model.Conforms(..)
+            | std.model.Diverged(_, _, std.model.HintMismatch(..))
+            | std.model.Incomplete(..) => false,
     }
 }
 

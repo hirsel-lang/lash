@@ -837,7 +837,7 @@ pub fn readout_entry(
                         break
                     }
                 },
-                _ => (),
+                lash.Inform(..) | lash.System(..) | lash.Note(..) => (),
             }
             at += 1u64
         }

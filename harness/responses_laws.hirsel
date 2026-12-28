@@ -103,7 +103,15 @@ fn laws_model(d: Dialect) -> Model {
 fn text_is(x: std.json.Json, p: String, want: String) -> bool {
     match std.json.pointer(x, p) {
         Some(Str(t)) => text.as_string(t) == want,
-        _ => false
+        None
+            | Some(
+                std.json.Null
+                    | std.json.False
+                    | std.json.True
+                    | std.json.Num(..)
+                    | std.json.Arr(..)
+                    | std.json.Obj(..),
+            ) => false
     }
 }
 
@@ -111,21 +119,36 @@ fn bool_is(x: std.json.Json, p: String, want: bool) -> bool {
     match std.json.pointer(x, p) {
         Some(True) => want,
         Some(False) => !want,
-        _ => false
+        None
+            | Some(
+                std.json.Null
+                    | std.json.Num(..)
+                    | std.json.Str(..)
+                    | std.json.Arr(..)
+                    | std.json.Obj(..),
+            ) => false
     }
 }
 
 fn object_at(x: std.json.Json, p: String) -> bool {
     match std.json.pointer(x, p) {
         Some(Obj(_)) => true,
-        _ => false
+        None
+            | Some(
+                std.json.Null
+                    | std.json.False
+                    | std.json.True
+                    | std.json.Num(..)
+                    | std.json.Str(..)
+                    | std.json.Arr(..),
+            ) => false
     }
 }
 
 fn missing(x: std.json.Json, p: String) -> bool {
     match std.json.pointer(x, p) {
         None => true,
-        _ => false
+        Some(..) => false
     }
 }
 
@@ -312,7 +335,14 @@ fn decode(take raw: Bytes) -> Result[JobStatus, lash.ModelFault] {
 fn is_rejected(got: Result[JobStatus, lash.ModelFault]) -> bool {
     match got {
         Error(Rejected(_)) => true,
-        _ => false
+        Ok(..)
+            | Error(
+                lash.Throttled(..)
+                    | lash.Transient(..)
+                    | lash.ContextExceeded(..)
+                    | lash.StreamDropped(..)
+                    | lash.Plan(..),
+            ) => false
     }
 }
 
@@ -328,7 +358,7 @@ fn failed_as(
                 Some(u) => want_usage && usage_ok(u),
                 None => !want_usage,
             },
-        _ => false
+        Ok(provider.PendingJob(..) | provider.CompleteJob(..)) | Error(..) => false
     }
 }
 
@@ -340,11 +370,13 @@ fn failed_as(
 fn test_documented_job_states_decode() -> Result[(), u64] {
     match decode(job_json("queued", "")) {
         Ok(PendingJob(id)) if id == JOB => (),
-        _ => return Error(1u64)
+        Ok(provider.PendingJob(..) | provider.CompleteJob(..) | provider.FailedJob(..))
+            | Error(..) => return Error(1u64)
     }
     match decode(job_json("in_progress", ",\"output\":[],\"usage\":null")) {
         Ok(PendingJob(id)) if id == JOB => (),
-        _ => return Error(2u64)
+        Ok(provider.PendingJob(..) | provider.CompleteJob(..) | provider.FailedJob(..))
+            | Error(..) => return Error(2u64)
     }
     match decode(job_json("completed", with_usage(tool_output()))) {
         Ok(
@@ -359,7 +391,7 @@ fn test_documented_job_states_decode() -> Result[(), u64] {
             || !usage_ok(a.usage) {
             return Error(3u64)
         },
-        _ => return Error(4u64)
+        Ok(provider.PendingJob(..) | provider.FailedJob(..)) | Error(..) => return Error(4u64)
     }
     let text_only = with_usage(
         ",\"output\":[{\"type\":\"message\",\"id\":\"msg_1\",\"status\":\"completed\",\"role\":\"assistant\",\"content\":[{\"type\":\"output_text\",\"text\":\"Sunny.\",\"annotations\":[]}]}]",
@@ -370,7 +402,7 @@ fn test_documented_job_states_decode() -> Result[(), u64] {
         ) => if a.text != "Sunny." || list.len(a.calls) != 0u64 || a.stop != "stop" {
             return Error(5u64)
         },
-        _ => return Error(6u64)
+        Ok(provider.PendingJob(..) | provider.FailedJob(..)) | Error(..) => return Error(6u64)
     }
     let refused = with_usage(
         ",\"output\":[{\"type\":\"message\",\"id\":\"msg_1\",\"status\":\"completed\",\"role\":\"assistant\",\"content\":[{\"type\":\"refusal\",\"refusal\":\"I can't help with that.\"}]}]",
@@ -692,7 +724,7 @@ fn fake_exchange(
             Ok(b) => string.byte_len(b),
             Error(_) => 0u64,
         },
-        _ => 0u64,
+        provider.WrongProject | provider.RetrieveCall(..) | provider.CancelCall(..) => 0u64,
     }
     let mut said = string.new()
     let mut connections = 0u64
@@ -753,7 +785,14 @@ fn contains(s: String, part: String) -> bool {
 fn is_doubt(got: Result[JobStatus, lash.ModelFault]) -> bool {
     match got {
         Error(StreamDropped(_)) => true,
-        _ => false
+        Ok(..)
+            | Error(
+                lash.Throttled(..)
+                    | lash.Transient(..)
+                    | lash.ContextExceeded(..)
+                    | lash.Plan(..)
+                    | lash.Rejected(..),
+            ) => false
     }
 }
 
@@ -783,7 +822,8 @@ fn test_create_is_sent_once_and_doubted_after_send(
     ) = fake_exchange(tasks, seed, CreateCall, Some(fake_reply("200 OK", job_json("queued", ""))))
     match queued {
         Ok(PendingJob(id)) if id == JOB => (),
-        _ => return Error(2u64)
+        Ok(provider.PendingJob(..) | provider.CompleteJob(..) | provider.FailedJob(..))
+            | Error(..) => return Error(2u64)
     }
     if count != 1u64
         || !contains(heard, "\"background\":true")
@@ -833,7 +873,15 @@ fn test_create_is_sent_once_and_doubted_after_send(
     )
     match refused {
         Error(Rejected(why)) if why == "HTTP 400: bad" => (),
-        _ => return Error(7u64)
+        Ok(..)
+            | Error(
+                lash.Throttled(..)
+                    | lash.Transient(..)
+                    | lash.ContextExceeded(..)
+                    | lash.StreamDropped(..)
+                    | lash.Plan(..)
+                    | lash.Rejected(..),
+            ) => return Error(7u64)
     }
     let (
         throttled,
@@ -852,7 +900,14 @@ fn test_create_is_sent_once_and_doubted_after_send(
     )
     match throttled {
         Error(Throttled(_, _)) => (),
-        _ => return Error(8u64)
+        Ok(..)
+            | Error(
+                lash.Transient(..)
+                    | lash.ContextExceeded(..)
+                    | lash.StreamDropped(..)
+                    | lash.Plan(..)
+                    | lash.Rejected(..),
+            ) => return Error(8u64)
     }
     let (
         done,
@@ -868,7 +923,7 @@ fn test_create_is_sent_once_and_doubted_after_send(
         Ok(CompleteJob(id, a)) => if id != JOB || a.stop != "tool_calls" || !usage_ok(a.usage) {
             return Error(9u64)
         },
-        _ => return Error(10u64)
+        Ok(provider.PendingJob(..) | provider.FailedJob(..)) | Error(..) => return Error(10u64)
     }
     let (
         unreadable,
@@ -900,7 +955,15 @@ fn test_create_is_sent_once_and_doubted_after_send(
     )
     match gone {
         Error(Rejected(why)) if why == "HTTP 404: No response found" => (),
-        _ => return Error(12u64)
+        Ok(..)
+            | Error(
+                lash.Throttled(..)
+                    | lash.Transient(..)
+                    | lash.ContextExceeded(..)
+                    | lash.StreamDropped(..)
+                    | lash.Plan(..)
+                    | lash.Rejected(..),
+            ) => return Error(12u64)
     }
     let (
         cancelled,
@@ -958,7 +1021,8 @@ fn test_create_is_sent_once_and_doubted_after_send(
     )
     match accepted {
         Ok(PendingJob(id)) if id == JOB && connections == 1u64 => (),
-        _ => return Error(16u64)
+        Ok(provider.PendingJob(..) | provider.CompleteJob(..) | provider.FailedJob(..))
+            | Error(..) => return Error(16u64)
     }
     let (
         wrong_project,

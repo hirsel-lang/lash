@@ -388,7 +388,7 @@ fn save_record(job: TrialJob, record: TrialRecord) -> Result[(), String] waits {
         ?=> |_| "hub store: unavailable"
     match channel.receive(from) {
         Ok(Ok(())) => Ok(()),
-        _ => Error("hub store: the record was not saved"),
+        Ok(Error(..)) | Error(..) => Error("hub store: the record was not saved"),
     }
 }
 
@@ -422,6 +422,8 @@ fn fork_refusal(why: places.ForkRefused) -> String {
         CutExpired => "cut expired",
         UnheldGeneration => "unheld generation",
         UnheldBinding => "unheld binding",
+        SourceStopped => "source stopped",
+        Waited(what) => "waited: \(what)",
     }
 }
 
@@ -460,7 +462,15 @@ fn open_child(
         Ok(
             runner.client.Replied(answer: Returned(Error(why)), ..),
         ) => Error("initialization refused: \(refusal(why))"),
-        _ => Error("initialization did not answer"),
+        Ok(
+            Replied(
+                answer: runner.client.Failed(..)
+                    | runner.client.Refused(..)
+                    | runner.client.Abandoned,
+                version: _,
+            ),
+        )
+            | Error(..) => Error("initialization did not answer"),
     }
 }
 
@@ -481,7 +491,15 @@ fn readout(
         Ok(
             runner.client.Replied(answer: Returned(Error(why)), ..),
         ) => Error("readout refused: \(refusal(why))"),
-        _ => Error("readout did not answer"),
+        Ok(
+            Replied(
+                answer: runner.client.Failed(..)
+                    | runner.client.Refused(..)
+                    | runner.client.Abandoned,
+                version: _,
+            ),
+        )
+            | Error(..) => Error("readout did not answer"),
     }
 }
 
@@ -640,7 +658,15 @@ fn run_trial(
                 Ok(
                     runner.client.Replied(answer: Returned(Error(why)), ..),
                 ) => return Error("fixture refused: \(refusal(why))"),
-                _ => return Error("fixture load did not answer"),
+                Ok(
+                    Replied(
+                        answer: runner.client.Failed(..)
+                            | runner.client.Refused(..)
+                            | runner.client.Abandoned,
+                        version: _,
+                    ),
+                )
+                    | Error(..) => return Error("fixture load did not answer"),
             }
             record.report.fixture.digest = hex(loaded.digest)
             record.report.fixture.version = loaded.version
@@ -814,7 +840,15 @@ fn run_trial(
                 close_arms(take arms)
                 return Error("arm \(i): submission refused: \(refusal(why))")
             },
-            _ => {
+            Ok(
+                Replied(
+                    answer: runner.client.Failed(..)
+                        | runner.client.Refused(..)
+                        | runner.client.Abandoned,
+                    version: _,
+                ),
+            )
+                | Error(..) => {
                 close_arms(take arms)
                 return Error("arm \(i): submission did not answer")
             },
@@ -875,7 +909,7 @@ fn run_trial(
 fn trial_worker(take job: TrialJob) -> () waits {
     let mut record = match load_record(job.app, clone(job.key)) {
         Ok(Some(take r)) => take r,
-        _ => return,
+        Ok(None) | Error(..) => return,
     }
     if final_state(record.report.state) {
         return

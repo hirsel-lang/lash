@@ -112,11 +112,29 @@ fn wire_code(e: std.http_client.Error) -> String {
         Cancelled => "cancelled",
         TooLarge => "too_large",
         Connect(Tls(_)) => "tls",
-        Connect(_) => "connect",
+        Connect(
+            Denied
+                | Refused
+                | Unreachable
+                | InUse
+                | Reset
+                | TimedOut
+                | Aborted
+                | Other(..)
+                | BoundNotListening(..)
+                | Oversize(..)
+                | Exhausted
+                | NoSpace,
+        ) => "connect",
         Write(_) => "send",
         Receive(_) => "receive",
         MalformedHead | UnsupportedSwitch | BodyFraming => "framing",
-        _ => "transport",
+        std.http_client.InvalidRequest
+            | std.http_client.State
+            | std.http_client.NoSpace
+            | std.http_client.TargetTooLarge
+            | std.http_client.FieldsTooLarge
+            | std.http_client.PrematureEof => "transport",
     }
 }
 
@@ -171,7 +189,7 @@ fn plan_token(take token: Secret[Bytes]) -> Result[Secret[Bytes], lash.ModelFaul
     match take narrowed {
         Ok(take s) => Ok(take s),
         Error(Invalid) => Error(unsent("token_scope", CheckAccount)),
-        Error(_) => Error(unsent("capacity", RetryLater)),
+        Error(Capacity(..)) => Error(unsent("capacity", RetryLater)),
     }
 }
 
@@ -202,7 +220,22 @@ fn plan_connect(
         Ok(()) => (),
         Error(Network(TimedOut)) => return Error(unsent("deadline", RetryLater)),
         Error(Network(Aborted)) => return Error(unsent("cancelled", RetryLater)),
-        Error(_) => return Error(unsent("resolve", RetryLater)),
+        Error(
+            std.net.Network(
+                Denied
+                    | Refused
+                    | Unreachable
+                    | InUse
+                    | Reset
+                    | Other(..)
+                    | Tls(..)
+                    | BoundNotListening(..)
+                    | Oversize(..)
+                    | Exhausted
+                    | NoSpace,
+            )
+                | std.net.NoAddress,
+        ) => return Error(unsent("resolve", RetryLater)),
     }
     let mut last = "connect"
     for ip in ips {
@@ -217,9 +250,13 @@ fn plan_connect(
             deadline,
         ) {
             Ok(take c) => return Ok(take c),
-            Error(Deadline) => return Error(unsent("deadline", RetryLater)),
-            Error(Cancelled) => return Error(unsent("cancelled", RetryLater)),
             Error(e) => {
+                if let Deadline = e {
+                    return Error(unsent("deadline", RetryLater))
+                }
+                if let Cancelled = e {
+                    return Error(unsent("cancelled", RetryLater))
+                }
                 last = wire_code(e)
             },
         }

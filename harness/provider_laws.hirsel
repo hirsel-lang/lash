@@ -67,7 +67,15 @@ fn args_are(c: lash.Call, pointer: String, want: String) -> bool {
         match std.json.parse(r, s) {
             Ok(x) => match std.json.pointer(x, pointer) {
                 Some(Str(t)) => text.as_string(t) == want,
-                _ => false,
+                None
+                    | Some(
+                        std.json.Null
+                            | std.json.False
+                            | std.json.True
+                            | std.json.Num(..)
+                            | std.json.Arr(..)
+                            | std.json.Obj(..),
+                    ) => false,
             },
             Error(_) => false,
         }
@@ -134,7 +142,7 @@ fn test_stream_fits_notes_worker() -> Result[(), ()] {
     }
     match decoded {
         Ok(true) => Ok(()),
-        _ => Error(())
+        Ok(..) | Error(..) => Error(())
     }
 }
 
@@ -233,35 +241,67 @@ fn request() -> lash.Request {
 fn str_is(x: std.json.Json, p: String, want: String) -> bool {
     match std.json.pointer(x, p) {
         Some(Str(t)) => text.as_string(t) == want,
-        _ => false
+        None
+            | Some(
+                std.json.Null
+                    | std.json.False
+                    | std.json.True
+                    | std.json.Num(..)
+                    | std.json.Arr(..)
+                    | std.json.Obj(..),
+            ) => false
     }
 }
 
 fn is_true(x: std.json.Json, p: String) -> bool {
     match std.json.pointer(x, p) {
         Some(True) => true,
-        _ => false
+        None
+            | Some(
+                std.json.Null
+                    | std.json.False
+                    | std.json.Num(..)
+                    | std.json.Str(..)
+                    | std.json.Arr(..)
+                    | std.json.Obj(..),
+            ) => false
     }
 }
 
 fn is_false(x: std.json.Json, p: String) -> bool {
     match std.json.pointer(x, p) {
         Some(False) => true,
-        _ => false
+        None
+            | Some(
+                std.json.Null
+                    | std.json.True
+                    | std.json.Num(..)
+                    | std.json.Str(..)
+                    | std.json.Arr(..)
+                    | std.json.Obj(..),
+            ) => false
     }
 }
 
 fn is_obj(x: std.json.Json, p: String) -> bool {
     match std.json.pointer(x, p) {
         Some(Obj(_)) => true,
-        _ => false
+        None
+            | Some(
+                std.json.Null
+                    | std.json.False
+                    | std.json.True
+                    | std.json.Num(..)
+                    | std.json.Str(..)
+                    | std.json.Arr(..),
+            ) => false
     }
 }
 
 fn absent(x: std.json.Json, p: String) -> bool {
     match std.json.pointer(x, p) {
         None => true,
-        _ => false
+        Some(..) => false
     }
 }
 
@@ -645,7 +685,14 @@ fn test_doubt_only_after_send(tasks: Tasks, seed_grant: Env) -> Result[(), u64] 
     let (nobody, _) = exchange(tasks, seed, Anthropic, None)
     match nobody {
         Error(Rejected(_)) => (),
-        _ => return Error(2u64)
+        Ok(..)
+            | Error(
+                lash.Throttled(..)
+                    | lash.Transient(..)
+                    | lash.ContextExceeded(..)
+                    | lash.StreamDropped(..)
+                    | lash.Plan(..),
+            ) => return Error(2u64)
     }
     let sse = "text/event-stream"
     let (
@@ -667,12 +714,26 @@ fn test_doubt_only_after_send(tasks: Tasks, seed_grant: Env) -> Result[(), u64] 
     ) = exchange(tasks, seed, Anthropic, Some(reply_with("200 OK", sse, anthropic_cut())))
     match cut {
         Error(StreamDropped(_)) => (),
-        _ => return Error(8u64)
+        Ok(..)
+            | Error(
+                lash.Throttled(..)
+                    | lash.Transient(..)
+                    | lash.ContextExceeded(..)
+                    | lash.Plan(..)
+                    | lash.Rejected(..),
+            ) => return Error(8u64)
     }
     let (silent, _) = exchange(tasks, seed, Anthropic, Some(list.new()))
     match silent {
         Error(StreamDropped(_)) => (),
-        _ => return Error(9u64)
+        Ok(..)
+            | Error(
+                lash.Throttled(..)
+                    | lash.Transient(..)
+                    | lash.ContextExceeded(..)
+                    | lash.Plan(..)
+                    | lash.Rejected(..),
+            ) => return Error(9u64)
     }
     let (
         rejected,
@@ -689,7 +750,15 @@ fn test_doubt_only_after_send(tasks: Tasks, seed_grant: Env) -> Result[(), u64] 
     )
     match rejected {
         Error(Rejected(why)) if why == "HTTP 400: bad" => (),
-        _ => return Error(10u64)
+        Ok(..)
+            | Error(
+                lash.Throttled(..)
+                    | lash.Transient(..)
+                    | lash.ContextExceeded(..)
+                    | lash.StreamDropped(..)
+                    | lash.Plan(..)
+                    | lash.Rejected(..),
+            ) => return Error(10u64)
     }
     let (
         overloaded,
@@ -706,7 +775,15 @@ fn test_doubt_only_after_send(tasks: Tasks, seed_grant: Env) -> Result[(), u64] 
     )
     match overloaded {
         Error(Transient(why, 2u64)) if why == "HTTP 503: service warming up" => (),
-        _ => return Error(16u64)
+        Ok(..)
+            | Error(
+                lash.Throttled(..)
+                    | lash.Transient(..)
+                    | lash.ContextExceeded(..)
+                    | lash.StreamDropped(..)
+                    | lash.Plan(..)
+                    | lash.Rejected(..),
+            ) => return Error(16u64)
     }
     let (
         oai,
@@ -724,7 +801,14 @@ fn test_doubt_only_after_send(tasks: Tasks, seed_grant: Env) -> Result[(), u64] 
     let (oai_cut, _) = exchange(tasks, seed, OpenAi, Some(reply_with("200 OK", sse, openai_cut())))
     match oai_cut {
         Error(StreamDropped(_)) => (),
-        _ => return Error(15u64)
+        Ok(..)
+            | Error(
+                lash.Throttled(..)
+                    | lash.Transient(..)
+                    | lash.ContextExceeded(..)
+                    | lash.Plan(..)
+                    | lash.Rejected(..),
+            ) => return Error(15u64)
     }
     Ok(())
 }
@@ -785,7 +869,14 @@ fn test_openrouter_body_and_event_bounds(tasks: Tasks, seed_grant: Env) -> Resul
     )
     match too_large {
         Error(Rejected(_)) => Ok(()),
-        _ => Error(5u64)
+        Ok(..)
+            | Error(
+                lash.Throttled(..)
+                    | lash.Transient(..)
+                    | lash.ContextExceeded(..)
+                    | lash.StreamDropped(..)
+                    | lash.Plan(..),
+            ) => Error(5u64)
     }
 }
 
@@ -1005,7 +1096,16 @@ fn file_fault(
                     match err {
                         NotDue => Missing("retry trigger is not due"),
                         StaleAttempt => Missing("stale retry trigger"),
-                        _ => Missing("retry trigger failed to start"),
+                        runner.triggers.Store(..)
+                            | runner.triggers.MissingEntry
+                            | runner.triggers.AlreadyTriggerable
+                            | runner.triggers.AttemptLimit
+                            | runner.triggers.IndexLimit
+                            | runner.triggers.NotHeld
+                            | runner.triggers.CancelRequested
+                            | runner.triggers.WrongDiscipline => Missing(
+                            "retry trigger failed to start",
+                        ),
                     }
                 }
             let Body(attempt) = started else {
@@ -1030,9 +1130,73 @@ fn file_fault(
     )
     match take ran {
         Ok(Committed(store.Done(value: Recorded, info: info, ..))) => option.unwrap(info).at,
-        Ok(Committed(_)) => fail("model fault was ignored"),
+        Ok(
+            Committed(Done(value: lash.Ignored, ticket: _, info: _, reads: _)),
+        ) => fail("model fault was ignored"),
         Ok(Aborted(store.Undone(value: Missing(take why), ..))) => fail(take why),
-        _ => fail("model fault did not commit"),
+        Ok(
+            store.Aborted(
+                Undone(
+                    value: store.Held
+                        | store.NotFound
+                        | store.Corrupt(..)
+                        | store.Unsupported(..)
+                        | store.Io(..)
+                        | store.Poisoned(..)
+                        | store.JournalStopped(..)
+                        | store.Full(..)
+                        | store.Limit(..)
+                        | store.Schema(..)
+                        | store.Stale(..)
+                        | store.Decode(..)
+                        | store.Exists(..)
+                        | store.Changed(..)
+                        | store.Conflict(..)
+                        | store.Undeclared(..)
+                        | store.NoLevel(..)
+                        | store.Behind(..)
+                        | store.Gone(..)
+                        | store.Unseen(..)
+                        | store.Diverged(..)
+                        | store.Foreign
+                        | store.MigrationFault
+                        | store.BelowFloor
+                        | store.ExportDirectory
+                        | store.Fenced(..)
+                        | store.Lost
+                        | store.Superseded(..)
+                        | store.Undecided
+                        | store.Declared(..)
+                        | store.NotCurrent(..)
+                        | store.Endpoint(..)
+                        | store.HistoryMissing(..)
+                        | store.Reclaimed(..)
+                        | store.Retired
+                        | store.PlaceRemoved
+                        | store.Remote(..)
+                        | store.Missed
+                        | store.Tiered(..)
+                        | store.NotReady(..)
+                        | store.Drift(..)
+                        | store.LimitsDiffer(..)
+                        | store.Attached(..)
+                        | store.Stream(..)
+                        | store.Latched(..)
+                        | store.UnsupportedDescribeVersion(..)
+                        | store.PlanMismatch(..)
+                        | store.ValidationFailed(..)
+                        | store.NewStore(..)
+                        | store.WindowsBacked(..)
+                        | store.WindowOpen(..)
+                        | store.IndexRevision(..),
+                    ticket: _,
+                ),
+            )
+                | store.Failed(..)
+                | store.Refused(..)
+                | store.Stopped(..),
+        )
+            | Error(..) => fail("model fault did not commit"),
     }
 }
 
@@ -1087,7 +1251,12 @@ fn law_typed_retry(tasks: Tasks, random: Random, seed: u64) -> bool waits {
     }
     let throttled_as_sent = match throttle {
         Throttled(why, 7u64) => why == "HTTP 429: slow down",
-        _ => false
+        lash.Throttled(..)
+            | lash.Transient(..)
+            | lash.ContextExceeded(..)
+            | lash.StreamDropped(..)
+            | lash.Plan(..)
+            | lash.Rejected(..) => false
     }
     if !throttled_as_sent {
         return false
@@ -1126,7 +1295,11 @@ fn law_typed_retry(tasks: Tasks, random: Random, seed: u64) -> bool waits {
     }
     let stream_dropped = match drop_fault {
         StreamDropped(_) => true,
-        _ => false
+        lash.Throttled(..)
+            | lash.Transient(..)
+            | lash.ContextExceeded(..)
+            | lash.Plan(..)
+            | lash.Rejected(..) => false
     }
     if !stream_dropped {
         return false
@@ -1234,7 +1407,28 @@ fn law_typed_retry(tasks: Tasks, random: Random, seed: u64) -> bool waits {
     let terminal = retry_effect(db, h, key)
     let settled = match terminal.phase {
         Settled(ModelFailed(StreamDropped(_))) => true,
-        _ => false
+        lash.Pending
+            | lash.Held
+            | lash.Parked(..)
+            | lash.Sealed
+            | lash.Dispatched(..)
+            | lash.Settled(
+                lash.Model(..)
+                    | lash.ModelFailed(
+                        lash.Throttled(..)
+                            | lash.Transient(..)
+                            | lash.ContextExceeded(..)
+                            | lash.Plan(..)
+                            | lash.Rejected(..),
+                    )
+                    | Tool(..),
+            )
+            | lash.Doubted
+            | lash.ModelAt(..)
+            | lash.SummaryAt(..)
+            | lash.ToolAt(..)
+            | lash.Retrieving(..)
+            | lash.Cleaning(..) => false
     }
     result.unwrap(store.close(take db))
     settled && terminal.dispatches == 3u64 && terminal.trigger == Some(fallback_id)
@@ -1404,14 +1598,31 @@ fn warm_answer(
             )?
             match runner.triggers.finish(mut tx, call_env.0.triggers, attempt, Returned(b"")) {
                 Ok(()) | Error(StaleAttempt) => (),
-                Error(_) => return Error(Missing("finish warm trigger")),
+                Error(
+                    runner.triggers.Store(..)
+                        | runner.triggers.MissingEntry
+                        | runner.triggers.AlreadyTriggerable
+                        | runner.triggers.AttemptLimit
+                        | runner.triggers.IndexLimit
+                        | runner.triggers.NotHeld
+                        | runner.triggers.CancelRequested
+                        | runner.triggers.NotDue
+                        | runner.triggers.WrongDiscipline,
+                ) => return Error(Missing("finish warm trigger")),
             }
             Ok(filed)
         },
     )
     match ran {
         Ok(Committed(store.Done(value: Recorded, info: info, ..))) => option.unwrap(info).at,
-        _ => fail("warm: model answer did not settle"),
+        Ok(
+            store.Committed(Done(value: lash.Ignored, ticket: _, info: _, reads: _))
+                | store.Aborted(..)
+                | store.Failed(..)
+                | store.Refused(..)
+                | store.Stopped(..),
+        )
+            | Error(..) => fail("warm: model answer did not settle"),
     }
 }
 
@@ -1790,7 +2001,17 @@ fn test_wire_arguments_admitted_uniformly(
                     Some(
                         (Returned(Inline(b"marked")), shown),
                     ) if expected == "repaired" && !shown.error => (),
-                    _ => return Error(
+                    None
+                        | Some(
+                            (
+                                lash.Returned(lash.Inline(..) | lash.Blob(..))
+                                    | lash.Failed(..)
+                                    | lash.Denied(..)
+                                    | lash.InDoubt
+                                    | lash.Gone,
+                                _,
+                            ),
+                        ) => return Error(
                         "the model received a different tool result than the admission decision",
                     ),
                 }
@@ -2229,7 +2450,10 @@ fn test_chat_reasoning_is_opt_in() -> Result[(), String] {
                     match (dialect, enabled) {
                         (OpenAi, Some(true)) => is_true(x, "/reasoning/enabled"),
                         (OpenAi, Some(false)) => is_false(x, "/reasoning/enabled"),
-                        _ => option.is_none(std.json.pointer(x, "/reasoning")),
+                        (
+                            provider.Anthropic | provider.OpenAi,
+                            None | Some(..)
+                        ) => option.is_none(std.json.pointer(x, "/reasoning")),
                     }
                 }
                 if !ok {

@@ -215,7 +215,7 @@ pub fn models[G: send](
 fn selected_plan[G: send](b: Backend[G]) -> Option[provider.Choice] {
     match b.delivery {
         Direct(Subscriber(choice, _, _)) => Some(clone(choice)),
-        _ => None,
+        lash.Direct(lash.Structured(..) | lash.Prepared(..)) | lash.Ticketed(..) => None,
     }
 }
 
@@ -271,7 +271,12 @@ fn require_backend[G: send](
         } else {
             Error(NotAllowed)
         },
-        (Some(_), _) | (_, Direct(Subscriber(_, _, _))) => Error(NotAllowed),
+        (
+            Some(_),
+            lash.Direct(lash.Structured(..) | lash.Prepared(..) | lash.Subscriber(..))
+                | lash.Ticketed(..)
+        )
+            | (None, Direct(Subscriber(_, _, _))) => Error(NotAllowed),
         _ => Ok(()),
     }
 }
@@ -354,15 +359,23 @@ fn portable(take e: Entry) -> Entry {
             let mut a = take answer
             let layout = replace(mut a.layout, list.new())
             for take item in take layout {
-                match take item {
-                    Reasoning(_, _, _) => (),
-                    take visible => list.push(mut a.layout, take visible),
+                if let Reasoning(_, _, _) = item {
+                    continue
                 }
+                list.push(mut a.layout, take item)
             }
             a.prefix = list.new()
             Assistant(take a)
         },
-        take other => take other,
+        User(take text) => User(take text),
+        Inform(take text) => Inform(take text),
+        ToolResult(
+            take id,
+            take outcome,
+            take shown,
+        ) => ToolResult(take id, take outcome, take shown),
+        System(take patch) => System(take patch),
+        Note(take name, take body) => Note(take name, take body),
     }
 }
 
@@ -532,7 +545,27 @@ pub fn plan_stop(
             ),
             Unresolved,
         ))),
-        _ => Ok(None),
+        lash.Pending
+            | lash.Held
+            | lash.Parked(..)
+            | lash.Sealed
+            | lash.Dispatched(..)
+            | lash.Settled(
+                lash.Model(..)
+                    | lash.ModelFailed(
+                        lash.Throttled(..)
+                            | lash.Transient(..)
+                            | lash.ContextExceeded(..)
+                            | lash.StreamDropped(..)
+                            | lash.Rejected(..),
+                    )
+                    | Tool(..),
+            )
+            | lash.ModelAt(..)
+            | lash.SummaryAt(..)
+            | lash.ToolAt(..)
+            | lash.Retrieving(..)
+            | lash.Cleaning(..) => Ok(None),
     }
 }
 

@@ -36,7 +36,7 @@ fn idle_preview_tab(
     std.clock.sleep_ns(clock, 1000000000u64)
     match channel.try_receive(reads) {
         Error(Empty) => Ok(take other),
-        _ => Error(48u64),
+        Ok(..) | Error(Closed) => Error(48u64),
     }
 }
 
@@ -409,12 +409,28 @@ fn fork_snapshot_checks(
     match lash.gateway.fork(door, 0u64, 0u64, b"direct", clone(stranger_caller)) {
         Error(Denied) => (),
         Ok(_) => return 3u64,
-        Error(_) => return 4u64,
+        Error(
+            gateway.Unknown
+                | gateway.CatalogFull
+                | gateway.QuotaFull
+                | gateway.Full
+                | gateway.Asleep
+                | gateway.Place(..)
+                | gateway.Stopping,
+        ) => return 4u64,
     }
     match lash.gateway.fork(door, 0u64, 1000000u64, b"direct", clone(stranger_caller)) {
         Error(Denied) => (),
         Ok(_) => return 5u64,
-        Error(_) => return 6u64,
+        Error(
+            gateway.Unknown
+                | gateway.CatalogFull
+                | gateway.QuotaFull
+                | gateway.Full
+                | gateway.Asleep
+                | gateway.Place(..)
+                | gateway.Stopping,
+        ) => return 6u64,
     }
     if lash.gateway.listing(door) != [0u64] {
         return 7u64
@@ -527,7 +543,7 @@ fn fork_snapshot_checks(
     }
     match lash.gateway.fork(door, 0u64, 0u64, b"direct", clone(stranger_caller)) {
         Ok(2u64) => (),
-        _ => return 17u64,
+        Ok(..) | Error(..) => return 17u64,
     }
     if lash.gateway.listing(door) != [0u64, 1u64, 2u64] {
         return 18u64

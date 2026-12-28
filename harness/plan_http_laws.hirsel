@@ -282,11 +282,15 @@ fn law_fault(o: LawOutcome) -> Option[(u16, String, String, lash.Charge)] {
     let fault = match o {
         Posted(Error(f)) => f,
         Listed(Error(f)) => f,
-        _ => return None
+        provider.Posted(Ok(..)) | provider.Listed(Ok(..)) => return None
     }
     match fault {
         Plan(p, charge) => Some((p.status, clone(p.code), clone(p.request_id), clone(charge))),
-        _ => None
+        lash.Throttled(..)
+            | lash.Transient(..)
+            | lash.ContextExceeded(..)
+            | lash.StreamDropped(..)
+            | lash.Rejected(..) => None
     }
 }
 
@@ -301,7 +305,10 @@ fn same_charge(a: lash.Charge, b: lash.Charge) -> bool {
     match (a, b) {
         (NoCharge, NoCharge) => true,
         (Unresolved, Unresolved) => true,
-        _ => false
+        (
+            lash.NoCharge | lash.Report(..) | lash.Unresolved,
+            lash.NoCharge | lash.Report(..) | lash.Unresolved
+        ) => false
     }
 }
 
@@ -336,7 +343,10 @@ fn test_plan_post_is_one_request_to_the_fixed_origin(
     )
     match law_fault(refused.outcome) {
         Some((401u16, _, rid, NoCharge)) if rid == LAW_REQUEST_ID => (),
-        _ => return Error(1u64)
+        None
+            | Some(
+                (_, _, _, lash.NoCharge | lash.Report(..) | lash.Unresolved),
+            ) => return Error(1u64)
     }
     if refused.heard != law_body_bytes() || refused.connections != 1u64 {
         return Error(2u64)
@@ -385,7 +395,7 @@ fn test_plan_post_is_one_request_to_the_fixed_origin(
     let silent = law_exchange(tasks, seed, post(law_token(PLAN_POLICY)), Some(Silent))
     match law_fault(silent.outcome) {
         Some((_, _, _, Unresolved)) => (),
-        _ => return Error(8u64)
+        None | Some((_, _, _, lash.NoCharge | lash.Report(..))) => return Error(8u64)
     }
     if silent.connections != 1u64 || silent.heard != law_body_bytes() {
         return Error(9u64)
@@ -411,7 +421,10 @@ fn test_plan_post_is_one_request_to_the_fixed_origin(
     )
     match law_fault(unavailable.outcome) {
         Some((503u16, _, _, Unresolved)) => (),
-        _ => return Error(11u64)
+        None
+            | Some(
+                (_, _, _, lash.NoCharge | lash.Report(..) | lash.Unresolved),
+            ) => return Error(11u64)
     }
     if unavailable.connections != 1u64 {
         return Error(12u64)
@@ -429,7 +442,10 @@ fn test_plan_post_is_one_request_to_the_fixed_origin(
     )
     match law_fault(moved.outcome) {
         Some((307u16, _, _, Unresolved)) => (),
-        _ => return Error(13u64)
+        None
+            | Some(
+                (_, _, _, lash.NoCharge | lash.Report(..) | lash.Unresolved),
+            ) => return Error(13u64)
     }
     if moved.connections != 1u64 || moved.secret_sends != 1u64 {
         return Error(14u64)
@@ -468,7 +484,7 @@ fn test_plan_stream_media_type_and_body_bound(
         )
         match law_fault(run.outcome) {
             Some((_, code, _, _)) if code == "unexpected_media_type" => return Error(index),
-            _ => (),
+            None | Some(..) => (),
         }
     }
     // SSE comment lines, which every event-stream reader skips.
@@ -485,7 +501,7 @@ fn test_plan_stream_media_type_and_body_bound(
     )
     match law_fault(at_bound.outcome) {
         Some((_, code, _, _)) if code == "too_large" => return Error(4u64),
-        _ => (),
+        None | Some(..) => (),
     }
     let past = law_exchange(
         tasks,
@@ -495,7 +511,10 @@ fn test_plan_stream_media_type_and_body_bound(
     )
     match law_fault(past.outcome) {
         Some((_, code, _, Unresolved)) if code == "too_large" => (),
-        _ => return Error(5u64)
+        None
+            | Some(
+                (_, _, _, lash.NoCharge | lash.Report(..) | lash.Unresolved),
+            ) => return Error(5u64)
     }
     Ok(())
 }
@@ -548,7 +567,10 @@ fn test_catalog_lists_visible_models_in_server_order(
     )
     match law_fault(denied.outcome) {
         Some((403u16, _, rid, NoCharge)) if rid == LAW_REQUEST_ID => (),
-        _ => return Error(5u64)
+        None
+            | Some(
+                (_, _, _, lash.NoCharge | lash.Report(..) | lash.Unresolved),
+            ) => return Error(5u64)
     }
     let size = string.byte_len(listing)
     let at_bound = law_exchange(
@@ -577,7 +599,7 @@ fn test_catalog_lists_visible_models_in_server_order(
     )
     match law_fault(silent.outcome) {
         Some((_, _, _, NoCharge)) => (),
-        _ => return Error(8u64)
+        None | Some((_, _, _, lash.Report(..) | lash.Unresolved)) => return Error(8u64)
     }
     Ok(())
 }
@@ -639,7 +661,15 @@ fn test_catalog_refuses_ambiguous_listings() -> Result[(), u64] {
             Error(
                 Plan(p, NoCharge),
             ) if p.code == "invalid_model_catalog" && p.request_id == LAW_REQUEST_ID => (),
-            _ => return Error(i),
+            Ok(..)
+                | Error(
+                    lash.Throttled(..)
+                        | lash.Transient(..)
+                        | lash.ContextExceeded(..)
+                        | lash.StreamDropped(..)
+                        | lash.Plan(_, lash.NoCharge | lash.Report(..) | lash.Unresolved)
+                        | lash.Rejected(..),
+                ) => return Error(i),
         }
     }
     Ok(())

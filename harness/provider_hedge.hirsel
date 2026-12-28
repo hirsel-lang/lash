@@ -358,7 +358,7 @@ fn race(
             Probe(false, Error(take fault)) => {
                 primary_fault = Some(take fault)
             },
-            _ => (),
+            provider.Timer | provider.Probe(..) => (),
         }
     }
     Ok(Error(

@@ -46,16 +46,14 @@ pub fn project[G: send, App: inert + send](
     }
     let mut p = s.frame
     while p < s.next_pos {
-        match kept(entry_in(tx, h, p))? {
-            Some(System(_)) => (),
-            Some(Note(_, _)) => (),
-            Some(entry) => {
-                let Some(raw) = encoded(entry) else {
-                    return Error(Malformed("entry"))
-                }
-                std.codec.encode_key(std.codec.key_bytes(), mut messages, raw)
-            },
-            None => return Error(Malformed("entry")),
+        let Some(entry) = kept(entry_in(tx, h, p))? else {
+            return Error(Malformed("entry"))
+        }
+        if is_message(entry) {
+            let Some(raw) = encoded(entry) else {
+                return Error(Malformed("entry"))
+            }
+            std.codec.encode_key(std.codec.key_bytes(), mut messages, raw)
         }
         p += 1u64
     }
@@ -155,6 +153,6 @@ fn projected_at[G: send, App: inert + send](
     match take looked {
         Seen(store.Seen(value: Ok(take answer), ..)) => Ok(take answer),
         Seen(store.Seen(value: Error(take refusal), ..)) => Error(Projection(take refusal)),
-        _ => Error(Overran),
+        store.Failed(..) | store.Refused(..) | store.Stopped(..) => Error(Overran),
     }
 }

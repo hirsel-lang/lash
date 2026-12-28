@@ -197,7 +197,11 @@ fn test_job_protocol_closes() -> Result[(), ()] {
     )
     match std.model.leads_to(model, bounds, progress) {
         Satisfied => Ok(()),
-        _ => fail("background job may fail to settle or exploration was incomplete"),
+        std.model.Inconclusive(..)
+            | std.model.LivenessViolated(..)
+            | std.model.LivenessHandler(
+                ..,
+            ) => fail("background job may fail to settle or exploration was incomplete"),
     }
 }
 
@@ -212,7 +216,7 @@ fn job_observe(_s: JobState, a: JobMove, n: JobState) -> Option[JobEvent] {
             | PublishJob
             | CancelCharge
             | FinishedCharge => Some(Accounted(n.known, 0u64, n.unknown, n.published)),
-        _ => None,
+        laws.InitialJob | laws.SaveId | laws.PendingAgain | laws.StopJob => None,
     }
 }
 

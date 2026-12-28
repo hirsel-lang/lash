@@ -123,7 +123,15 @@ fn text_arg(raw: Bytes, field: String) -> Result[String, lash.Fault] {
         match std.json.parse(r, s) {
             Ok(x) => match std.json.pointer(x, pointer) {
                 Some(Str(t)) => Ok(string.from(text.as_string(t))),
-                _ => Error(BadArgs("a text field is missing")),
+                None
+                    | Some(
+                        std.json.Null
+                            | std.json.False
+                            | std.json.True
+                            | std.json.Num(..)
+                            | std.json.Arr(..)
+                            | std.json.Obj(..),
+                    ) => Error(BadArgs("a text field is missing")),
             },
             Error(_) => Error(BadArgs("arguments are not JSON")),
         }
@@ -378,7 +386,7 @@ fn summarize(g: Grants, take args: Bytes) -> Result[Bytes, lash.Fault] waits {
     // failure after the ask is in doubt, not a refusal.
     match conn.receive(replied) {
         Ok(Some(take answer)) => Ok(clone(answer)),
-        _ => Error(Unavailable),
+        Ok(None) | Error(..) => Error(Unavailable),
     }
 }
 
@@ -424,12 +432,12 @@ fn script_result(r: lash.Request, id: String) -> Option[bool] {
                     result = Some(
                         match outcome {
                             Returned(_) => true,
-                            _ => false
+                            lash.Failed(..) | lash.Denied(..) | lash.InDoubt | lash.Gone => false
                         },
                     )
                 }
             },
-            _ => (),
+            lash.Inform(..) | lash.Assistant(..) | lash.System(..) | lash.Note(..) => (),
         }
     }
     result
@@ -592,7 +600,7 @@ fn scripted_model(g: Grants, take r: lash.Request) -> Result[lash.Answer, lash.M
             ToolResult(_, _, _) => {
                 results += 1u64
             },
-            _ => (),
+            lash.Inform(..) | lash.Assistant(..) | lash.System(..) | lash.Note(..) => (),
         }
     }
     let mut calls: List[lash.Call] = list.new()
@@ -730,11 +738,14 @@ fn scripted_release(r: lash.Request) -> Option[(bool, Option[String])] {
                         Failed(why) => {
                             result = Some(string.from(why))
                         },
-                        _ => (),
+                        lash.Returned(lash.Blob(..))
+                            | lash.Denied(..)
+                            | lash.InDoubt
+                            | lash.Gone => (),
                     }
                 }
             },
-            _ => (),
+            lash.Inform(..) | lash.Assistant(..) | lash.System(..) | lash.Note(..) => (),
         }
     }
     if releasing {
@@ -1432,7 +1443,17 @@ fn helper_ask(seed: HelperSeed, n: u64, take line: String) -> Result[String, Str
         String,
     ] = match lash.read_entry(result.unwrap(store.reader(db2)), snap, h, last) {
         Ok(Some(Assistant(a))) => Ok(clone(a.text)),
-        _ => Error("helper: the run did not end in an answer"),
+        Ok(
+            None
+                | Some(
+                    lash.User(..)
+                        | lash.Inform(..)
+                        | lash.ToolResult(..)
+                        | lash.System(..)
+                        | lash.Note(..),
+                ),
+        )
+            | Error(..) => Error("helper: the run did not end in an answer"),
     }
     let _ = store.close(take db2)
     answer
@@ -1475,7 +1496,9 @@ fn until_idle[G: send, H: shareable + inert + send, S: send](
     let _ = take stop
     match ended {
         Ok(Stopped(_)) => Ok(()),
-        Ok(_) => Error("place: it ended without stopping"),
+        Ok(
+            runner.Unstarted | runner.Forced(..) | runner.Deposed(..),
+        ) => Error("place: it ended without stopping"),
         Error(Open(_)) => Error("place: its store did not open"),
         Error(Listen(_)) => Error("place: it could not listen"),
         Error(Missing(take what)) => {
@@ -1849,7 +1872,7 @@ fn report(
     }
     let counted = match store.get(result.unwrap(store.reader(db)), snap, t.stats, RESULTS) {
         Ok(Some(n)) => n,
-        _ => 0u64
+        Ok(None) | Error(..) => 0u64
     }
     let mut tallied = string.from("tool results counted by the reaction: ")
     string.push(mut tallied, "\(counted)")

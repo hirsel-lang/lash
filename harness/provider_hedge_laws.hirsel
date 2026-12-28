@@ -425,7 +425,10 @@ fn law_hedge_charge(
                         string.push(mut message, " dropped ");
                         string.push(mut message, why)
                     },
-                    _ => (),
+                    lash.Throttled(..)
+                        | lash.Transient(..)
+                        | lash.ContextExceeded(..)
+                        | lash.Plan(..) => (),
                 }
             }
             fail(take message)
@@ -461,7 +464,7 @@ fn law_hedge_charge(
             }
             Error(21u64)
         },
-        _ => Error(21u64),
+        Ok(..) | Error(Cancelled(..)) => Error(21u64),
     }
 }
 

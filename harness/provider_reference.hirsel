@@ -121,7 +121,10 @@ fn ref_last_message(messages: List[lash.Entry]) -> Option[u64] {
         match messages[end] {
             System(_) => (),
             Note(_, _) => (),
-            _ => return Some(end),
+            lash.User(..)
+                | lash.Inform(..)
+                | lash.Assistant(..)
+                | lash.ToolResult(..) => return Some(end),
         }
     }
     None
@@ -386,7 +389,7 @@ fn ref_anthropic_body(
                         cache,
                         last == Some(i),
                     ),
-                    _ => (),
+                    lash.System(..) | lash.Note(..) => (),
                 }
                 i += 1u64
             }
@@ -613,7 +616,7 @@ fn ref_openai_body(
                             },
                         )
                     },
-                    _ => (),
+                    lash.System(..) | lash.Note(..) => (),
                 }
             }
         },

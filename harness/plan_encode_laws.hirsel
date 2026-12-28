@@ -55,9 +55,21 @@ fn plan_fault_code(f: lash.ModelFault) -> Option[String] {
             } else {
                 None
             },
-            _ => None,
+            lash.CheckAccount
+                | lash.EnablePlan
+                | lash.PolicyDenied
+                | lash.PausePlan
+                | lash.RetryLater
+                | lash.OutcomeUnknown
+                | lash.Incomplete
+                | lash.Refusal => None,
         },
-        _ => None,
+        lash.Throttled(..)
+            | lash.Transient(..)
+            | lash.ContextExceeded(..)
+            | lash.StreamDropped(..)
+            | lash.Plan(_, lash.Report(..) | lash.Unresolved)
+            | lash.Rejected(..) => None,
     }
 }
 
@@ -142,7 +154,12 @@ fn test_plan_encode_allowlist_and_additional_tools() -> Result[(), u64] {
                             }
                         }
                     },
-                    _ => {
+                    std.json.Null
+                        | std.json.False
+                        | std.json.True
+                        | std.json.Num(..)
+                        | std.json.Str(..)
+                        | std.json.Arr(..) => {
                         err = 3u64
                     },
                 }
@@ -217,7 +234,12 @@ fn test_plan_encode_allowlist_and_additional_tools() -> Result[(), u64] {
                 } else {
                     0u64
                 },
-                _ => 21u64,
+                std.json.Null
+                    | std.json.False
+                    | std.json.True
+                    | std.json.Num(..)
+                    | std.json.Str(..)
+                    | std.json.Arr(..) => 21u64,
             },
             Error(_) => 24u64,
         }

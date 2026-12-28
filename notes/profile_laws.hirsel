@@ -30,7 +30,8 @@ fn fill(mut db: store.Db, h: Handles, lines: List[String], gone: List[u64]) wait
     )
     match take ran {
         Ok(Committed(_)) => (),
-        _ => fail("fill: transaction failed"),
+        Ok(store.Aborted(..) | store.Failed(..) | store.Refused(..) | store.Stopped(..))
+            | Error(..) => fail("fill: transaction failed"),
     }
 }
 
@@ -61,7 +62,8 @@ fn direct(
     match take ran {
         Ok(Committed(store.Done(value: take v, ..))) => Ok(take v),
         Ok(Aborted(store.Undone(value: take why, ..))) => Error(take why),
-        _ => fail("direct: transaction failed"),
+        Ok(store.Failed(..) | store.Refused(..) | store.Stopped(..))
+            | Error(..) => fail("direct: transaction failed"),
     }
 }
 
@@ -79,7 +81,8 @@ fn batch(mut db: store.Db, h: Handles, run: u64, args: String) -> Result[String,
     match take ran {
         Ok(Committed(store.Done(value: take v, ..))) => Ok(take v),
         Ok(Aborted(store.Undone(value: take why, ..))) => Error(take why),
-        _ => fail("batch: transaction failed"),
+        Ok(store.Failed(..) | store.Refused(..) | store.Stopped(..))
+            | Error(..) => fail("batch: transaction failed"),
     }
 }
 
@@ -94,21 +97,22 @@ fn spent(mut db: store.Db, h: Handles, run: u64) -> u64 waits {
     )
     match take ran {
         Ok(Committed(store.Done(value: v, ..))) => v,
-        _ => fail("spent: transaction failed"),
+        Ok(store.Aborted(..) | store.Failed(..) | store.Refused(..) | store.Stopped(..))
+            | Error(..) => fail("spent: transaction failed"),
     }
 }
 
 fn over_budget(r: Result[String, lash.Fault]) -> bool {
     match r {
         Error(BadArgs(why)) => string.starts_with(why, "read budget exhausted"),
-        _ => false,
+        Ok(..) | Error(lash.Refused(..) | lash.Unavailable | lash.TooLarge) => false,
     }
 }
 
 fn bad_args(r: Result[String, lash.Fault]) -> bool {
     match r {
         Error(BadArgs(_)) => true,
-        _ => false,
+        Ok(..) | Error(lash.Refused(..) | lash.Unavailable | lash.TooLarge) => false,
     }
 }
 
@@ -260,7 +264,8 @@ fn bind(mut db: store.Db, h: Handles, id: String, fork: bool) -> Result[(), lash
     match take ran {
         Ok(Committed(_)) => Ok(()),
         Ok(Aborted(store.Undone(value: take why, ..))) => Error(take why),
-        _ => fail("bind: transaction failed"),
+        Ok(store.Failed(..) | store.Refused(..) | store.Stopped(..))
+            | Error(..) => fail("bind: transaction failed"),
     }
 }
 
@@ -278,7 +283,8 @@ fn admit(mut db: store.Db, h: Handles) -> Result[(), lash.Refused] waits {
     match take ran {
         Ok(Committed(_)) => Ok(()),
         Ok(Aborted(store.Undone(value: take why, ..))) => Error(take why),
-        _ => fail("admit: transaction failed"),
+        Ok(store.Failed(..) | store.Refused(..) | store.Stopped(..))
+            | Error(..) => fail("admit: transaction failed"),
     }
 }
 
@@ -293,21 +299,23 @@ fn held(mut db: store.Db, h: Handles) -> Option[ProfileBinding] waits {
     )
     match take ran {
         Ok(Committed(store.Done(value: take v, ..))) => take v,
-        _ => fail("held: transaction failed"),
+        Ok(store.Aborted(..) | store.Failed(..) | store.Refused(..) | store.Stopped(..))
+            | Error(..) => fail("held: transaction failed"),
     }
 }
 
 fn conflict(r: Result[(), lash.Refused]) -> bool {
     match r {
         Error(Conflict) => true,
-        _ => false,
+        Ok(..)
+            | Error(lash.NotAllowed | lash.TooLarge | lash.Malformed(..) | lash.Storage) => false,
     }
 }
 
 fn malformed(r: Result[(), lash.Refused]) -> bool {
     match r {
         Error(Malformed(_)) => true,
-        _ => false,
+        Ok(..) | Error(lash.NotAllowed | lash.Conflict | lash.TooLarge | lash.Storage) => false,
     }
 }
 
@@ -378,7 +386,19 @@ pub fn law_binding_is_fixed(
     )
     match take ran {
         Ok(Aborted(store.Undone(value: Malformed(_), ..))) => (),
-        _ => return Error("a binding whose digest is another profile's was accepted"),
+        Ok(
+            store.Committed(..)
+                | store.Aborted(
+                    Undone(
+                        value: lash.NotAllowed | lash.Conflict | lash.TooLarge | lash.Storage,
+                        ticket: _,
+                    ),
+                )
+                | store.Failed(..)
+                | store.Refused(..)
+                | store.Stopped(..),
+        )
+            | Error(..) => return Error("a binding whose digest is another profile's was accepted"),
     }
     result.unwrap(store.close(take db))
     Ok(())
@@ -472,7 +492,8 @@ pub fn law_section_bounded(
     )
     let shown = match take ran {
         Ok(Committed(store.Done(value: take v, ..))) => take v,
-        _ => fail("section: transaction failed"),
+        Ok(store.Aborted(..) | store.Failed(..) | store.Refused(..) | store.Stopped(..))
+            | Error(..) => fail("section: transaction failed"),
     }
     if shown != Some(want) {
         return Error("the section is not the first 20 lines and the overflow marker")
@@ -550,7 +571,8 @@ fn inherit_binding(mut db: store.Db, h: Handles, b: ProfileBinding) -> Result[()
     )
     match saved {
         Ok(Committed(_)) => Ok(()),
-        _ => Error("could not seed inherited profile"),
+        Ok(store.Aborted(..) | store.Failed(..) | store.Refused(..) | store.Stopped(..))
+            | Error(..) => Error("could not seed inherited profile"),
     }
 }
 
@@ -571,7 +593,8 @@ fn submit_child(mut db: store.Db, h: Handles) -> Result[SessionTurn, lash.Refuse
     match take ran {
         Ok(Committed(store.Done(value: take value, ..))) => Ok(take value),
         Ok(Aborted(store.Undone(value: take why, ..))) => Error(take why),
-        _ => fail("child submit transaction failed"),
+        Ok(store.Failed(..) | store.Refused(..) | store.Stopped(..))
+            | Error(..) => fail("child submit transaction failed"),
     }
 }
 
@@ -648,7 +671,8 @@ fn load_fixture(
     match take ran {
         Ok(Committed(store.Done(value: take value, ..))) => Ok(take value),
         Ok(Aborted(store.Undone(value: take why, ..))) => Error(take why),
-        _ => fail("fixture transaction failed"),
+        Ok(store.Failed(..) | store.Refused(..) | store.Stopped(..))
+            | Error(..) => fail("fixture transaction failed"),
     }
 }
 
@@ -682,6 +706,8 @@ fn test_read_budget_domain() -> Result[(), String] {
             std.prop.report(f, mut line)
             Error(take line)
         },
-        _ => Error("incomplete read budget domain"),
+        std.prop.Held(..)
+            | std.prop.Truncated(..)
+            | std.prop.Unbounded(..) => Error("incomplete read budget domain"),
     }
 }

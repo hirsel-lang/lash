@@ -120,7 +120,7 @@ fn run_router(take state: (Clock, Tasks, Receiver[RouterRequest])) -> () waits {
                 endpoint = Some(take store)
             },
             Ok(StopRouter) | Error(Closed) => break,
-            Error(_) => (),
+            Error(Empty) => (),
         }
         reap_chats(tasks, clock, endpoint, mut active)
     }
@@ -372,7 +372,8 @@ fn store_answer[T](
 ) -> Result[T, u16] {
     match take answered {
         Ok(Returned(take result)) => take result,
-        _ => Error(503u16),
+        Ok(runner.client.Failed(..) | runner.client.Refused(..) | runner.client.Abandoned)
+            | Error(..) => Error(503u16),
     }
 }
 

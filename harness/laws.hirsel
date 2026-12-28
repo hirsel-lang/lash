@@ -318,7 +318,8 @@ fn seed_with(
     )
     let done = match take ran {
         Ok(Committed(row)) => row,
-        _ => fail("seed: submit did not commit")
+        Ok(store.Aborted(..) | store.Failed(..) | store.Refused(..) | store.Stopped(..))
+            | Error(..) => fail("seed: submit did not commit")
     }
     result.unwrap(store.durable(mut db, done.ticket))
     result.unwrap(store.close(take db))
@@ -339,21 +340,47 @@ fn tool_ran(s: Services) -> u64 waits {
 fn is_user(e: Option[lash.Entry]) -> bool {
     match e {
         Some(User(_)) => true,
-        _ => false
+        None
+            | Some(
+                lash.Inform(..)
+                    | lash.Assistant(..)
+                    | lash.ToolResult(..)
+                    | lash.System(..)
+                    | lash.Note(..),
+            ) => false
     }
 }
 
 fn asks_tool(e: Option[lash.Entry]) -> bool {
     match e {
         Some(Assistant(a)) => list.len(a.calls) == 1u64,
-        _ => false
+        None
+            | Some(
+                lash.User(..)
+                    | lash.Inform(..)
+                    | lash.ToolResult(..)
+                    | lash.System(..)
+                    | lash.Note(..),
+            ) => false
     }
 }
 
 fn doubted(e: Option[lash.Entry]) -> bool {
     match e {
         Some(ToolResult(id, InDoubt, _)) => id == "c1",
-        _ => false
+        None
+            | Some(
+                lash.User(..)
+                    | lash.Inform(..)
+                    | lash.Assistant(..)
+                    | lash.ToolResult(
+                        _,
+                        lash.Returned(..) | lash.Failed(..) | lash.Denied(..) | lash.Gone,
+                        _,
+                    )
+                    | lash.System(..)
+                    | lash.Note(..),
+            ) => false
     }
 }
 
@@ -366,14 +393,28 @@ fn offers_bump(e: Option[lash.Entry]) -> bool {
                 Some(d) => list.len(d) == 1u64 && d[0].name == "bump",
                 None => false
             },
-        _ => false,
+        None
+            | Some(
+                lash.User(..)
+                    | lash.Inform(..)
+                    | lash.Assistant(..)
+                    | lash.ToolResult(..)
+                    | lash.Note(..),
+            ) => false,
     }
 }
 
 fn says_done(e: Option[lash.Entry]) -> bool {
     match e {
         Some(Assistant(a)) => list.len(a.calls) == 0u64 && a.text == "done",
-        _ => false
+        None
+            | Some(
+                lash.User(..)
+                    | lash.Inform(..)
+                    | lash.ToolResult(..)
+                    | lash.System(..)
+                    | lash.Note(..),
+            ) => false
     }
 }
 
@@ -424,7 +465,7 @@ pub fn law_once_tool_crash(
     let first_join = task.join(take first)
     let first_ended = match first_join {
         Ok(Ok(_)) => true,
-        _ => false
+        Ok(Error(..)) | Error(..) => false
     }
     let (
         second,
@@ -437,7 +478,8 @@ pub fn law_once_tool_crash(
     let second_join = task.join(take second)
     let second_ended = match second_join {
         Ok(Ok(Stopped(_))) => true,
-        _ => false
+        Ok(Ok(runner.Unstarted | runner.Forced(..) | runner.Deposed(..)) | Error(..))
+            | Error(..) => false
     }
     let asked = model_asked(services)
     let ran = tool_ran(services)
@@ -450,7 +492,12 @@ pub fn law_once_tool_crash(
         .unwrap(result.unwrap(lash.test_read_run(result.unwrap(store.reader(db)), snap, h, 0u64)))
     let finished = match run.phase {
         Finished(Answered) => true,
-        _ => false
+        lash.Preparing
+            | lash.Summarizing
+            | lash.AwaitingModel(..)
+            | lash.AnswerReady(..)
+            | lash.AwaitingRound(..)
+            | lash.Finished(lash.OutOfRounds | lash.Stopped(..) | lash.Cancelled) => false
     }
     let spent = run.spend.known == 30u64
         && run.spend.reserved == 0u64
@@ -518,7 +565,7 @@ fn history(dir: Dir, clock: Clock, random: Random, tasks: Tasks, n: u64) -> stor
             }
             let mut s = match store.fetch(tx, call_env.1.session, 0u64) {
                 Ok(Some(take s)) => take s,
-                _ => return Error(Storage)
+                Ok(None) | Error(..) => return Error(Storage)
             }
             s.next_pos = call_env.0
             match store.put(mut tx, call_env.1.session, 0u64, s) {
@@ -529,7 +576,8 @@ fn history(dir: Dir, clock: Clock, random: Random, tasks: Tasks, n: u64) -> stor
     )
     match take filled {
         Ok(Committed(_)) => (),
-        _ => fail("history: fill did not commit")
+        Ok(store.Aborted(..) | store.Failed(..) | store.Refused(..) | store.Stopped(..))
+            | Error(..) => fail("history: fill did not commit")
     }
     take db
 }
@@ -559,7 +607,8 @@ fn round_bytes(dir: Dir, clock: Clock, random: Random, tasks: Tasks, n: u64) -> 
     )
     match take ran {
         Ok(Committed(_)) => (),
-        _ => fail("journal: submit did not commit")
+        Ok(store.Aborted(..) | store.Failed(..) | store.Refused(..) | store.Stopped(..))
+            | Error(..) => fail("journal: submit did not commit")
     }
     let after = store.snapshot(db)
     let mut total = 0u64
@@ -716,7 +765,8 @@ fn logged(
     )
     match take ran {
         Ok(Committed(_)) => (),
-        _ => fail("logged: fill did not commit")
+        Ok(store.Aborted(..) | store.Failed(..) | store.Refused(..) | store.Stopped(..))
+            | Error(..) => fail("logged: fill did not commit")
     }
     take db
 }
@@ -786,7 +836,8 @@ pub fn law_fork_shares_prefix(
     )
     match take adopted {
         Ok(Committed(_)) => (),
-        _ => {
+        Ok(store.Aborted(..) | store.Failed(..) | store.Refused(..) | store.Stopped(..))
+            | Error(..) => {
             if bad == 0u64 {
                 bad = 3u64
             }
@@ -861,7 +912,8 @@ pub fn law_fork_shares_prefix(
         )
         match take sent {
             Ok(Committed(_)) => (),
-            _ => {
+            Ok(store.Aborted(..) | store.Failed(..) | store.Refused(..) | store.Stopped(..))
+                | Error(..) => {
                 bad = 5u64
             }
         }
@@ -921,7 +973,7 @@ fn pass_gate(tx: store.Tx, h: lash.Handles, app: (), ask: lash.Ask) -> lash.Verd
 fn hold_gate(tx: store.Tx, h: lash.Handles, app: (), ask: lash.Ask) -> lash.Verdict {
     match store.fetch(tx, h.session, 0u64) {
         Ok(Some(_)) => Hold("ask"),
-        _ => Deny("no session")
+        Ok(None) | Error(..) => Deny("no session")
     }
 }
 
@@ -982,7 +1034,8 @@ pub fn law_gates_fold_by_maximum(
     )
     let ok = match take ran {
         Ok(Committed(store.Done(value: v, ..))) => v,
-        _ => false
+        Ok(store.Aborted(..) | store.Failed(..) | store.Refused(..) | store.Stopped(..))
+            | Error(..) => false
     }
     result.unwrap(store.close(take db))
     result.unwrap(std.dir.remove_all(parent, name))
@@ -1120,7 +1173,8 @@ fn kick(mut db: store.Db, a: lash.Agent[Grants, ()]) -> () waits {
     )
     match take ran {
         Ok(Committed(_)) => (),
-        _ => fail("kick: advance did not commit")
+        Ok(store.Aborted(..) | store.Failed(..) | store.Refused(..) | store.Stopped(..))
+            | Error(..) => fail("kick: advance did not commit")
     }
 }
 
@@ -1137,7 +1191,8 @@ fn waking(mut db: store.Db, a: lash.Agent[Grants, ()], take wake: lash.Wake) -> 
     )
     match take ran {
         Ok(Committed(_)) => (),
-        _ => fail("waking: advance did not commit")
+        Ok(store.Aborted(..) | store.Failed(..) | store.Refused(..) | store.Stopped(..))
+            | Error(..) => fail("waking: advance did not commit")
     }
 }
 
@@ -1166,7 +1221,8 @@ fn deciding(
     match take ran {
         Ok(Committed(store.Done(value: take ruling, ..))) => Ok(take ruling),
         Ok(Aborted(store.Undone(value: take why, ..))) => Error(take why),
-        _ => fail("decide: transaction failed"),
+        Ok(store.Failed(..) | store.Refused(..) | store.Stopped(..))
+            | Error(..) => fail("decide: transaction failed"),
     }
 }
 
@@ -1213,18 +1269,28 @@ pub fn law_approval_bound_to_arguments(
     kick(mut db, a)
     let held = match member(mut db) {
         Held => true,
-        _ => false
+        lash.Pending
+            | lash.Parked(..)
+            | lash.Sealed
+            | lash.Dispatched(..)
+            | lash.Settled(..)
+            | lash.Doubted
+            | lash.ModelAt(..)
+            | lash.SummaryAt(..)
+            | lash.ToolAt(..)
+            | lash.Retrieving(..)
+            | lash.Cleaning(..) => false
     }
     let raw_key = lash.approval_key("bump", 1u64, Inline(string.into_bytes("{ }")))
     let rev_key = lash.approval_key("bump", 2u64, Inline(string.into_bytes("{}")))
     let right = lash.approval_key("bump", 1u64, Inline(string.into_bytes("{}")))
     let unrepaired = match deciding(mut db, a, alice(), decision(take raw_key, true)) {
         Error(Conflict) => true,
-        _ => false
+        Ok(..) | Error(lash.NotAllowed | lash.TooLarge | lash.Malformed(..) | lash.Storage) => false
     }
     let revised = match deciding(mut db, a, alice(), decision(take rev_key, true)) {
         Error(Conflict) => true,
-        _ => false
+        Ok(..) | Error(lash.NotAllowed | lash.TooLarge | lash.Malformed(..) | lash.Storage) => false
     }
     let stranger = match deciding(
         mut db,
@@ -1233,33 +1299,63 @@ pub fn law_approval_bound_to_arguments(
         decision(clone(right), true),
     ) {
         Error(NotAllowed) => true,
-        _ => false
+        Ok(..) | Error(lash.Conflict | lash.TooLarge | lash.Malformed(..) | lash.Storage) => false
     }
     let still_held = match member(mut db) {
         Held => true,
-        _ => false
+        lash.Pending
+            | lash.Parked(..)
+            | lash.Sealed
+            | lash.Dispatched(..)
+            | lash.Settled(..)
+            | lash.Doubted
+            | lash.ModelAt(..)
+            | lash.SummaryAt(..)
+            | lash.ToolAt(..)
+            | lash.Retrieving(..)
+            | lash.Cleaning(..) => false
     }
     let approved = match deciding(mut db, a, alice(), decision(clone(right), true)) {
         Ok(Approved) => true,
-        _ => false
+        Ok(lash.Declined | lash.Lapsed) | Error(..) => false
     }
     let sealed = match member(mut db) {
         Sealed => true,
-        _ => false
+        lash.Pending
+            | lash.Held
+            | lash.Parked(..)
+            | lash.Dispatched(..)
+            | lash.Settled(..)
+            | lash.Doubted
+            | lash.ModelAt(..)
+            | lash.SummaryAt(..)
+            | lash.ToolAt(..)
+            | lash.Retrieving(..)
+            | lash.Cleaning(..) => false
     }
     // The first decision wins: repeating it returns its ruling, and the
     // opposite decision conflicts.
     let repeated = match deciding(mut db, a, alice(), decision(clone(right), true)) {
         Ok(Approved) => true,
-        _ => false
+        Ok(lash.Declined | lash.Lapsed) | Error(..) => false
     }
     let reversed = match deciding(mut db, a, alice(), decision(take right, false)) {
         Error(Conflict) => true,
-        _ => false
+        Ok(..) | Error(lash.NotAllowed | lash.TooLarge | lash.Malformed(..) | lash.Storage) => false
     }
     let still_sealed = match member(mut db) {
         Sealed => true,
-        _ => false
+        lash.Pending
+            | lash.Held
+            | lash.Parked(..)
+            | lash.Dispatched(..)
+            | lash.Settled(..)
+            | lash.Doubted
+            | lash.ModelAt(..)
+            | lash.SummaryAt(..)
+            | lash.ToolAt(..)
+            | lash.Retrieving(..)
+            | lash.Cleaning(..) => false
     }
     result.unwrap(store.close(take db))
     result.unwrap(std.dir.remove_all(parent, name))
@@ -1354,15 +1450,66 @@ pub fn law_inside_rolls_back_on_error(
     let (spun_row, spun_phase) = inside_case(parent, clock, random, tasks, 2u8)
     let ok_settled = match ok_phase {
         Settled(Tool(Returned(Inline(out)))) => out == string.into_bytes("ok"),
-        _ => false
+        lash.Pending
+            | lash.Held
+            | lash.Parked(..)
+            | lash.Sealed
+            | lash.Dispatched(..)
+            | lash.Settled(
+                lash.Model(..)
+                    | lash.ModelFailed(..)
+                    | Tool(
+                        lash.Returned(lash.Blob(..))
+                            | lash.Failed(..)
+                            | lash.Denied(..)
+                            | lash.InDoubt
+                            | lash.Gone,
+                    ),
+            )
+            | lash.Doubted
+            | lash.ModelAt(..)
+            | lash.SummaryAt(..)
+            | lash.ToolAt(..)
+            | lash.Retrieving(..)
+            | lash.Cleaning(..) => false
     }
     let bad_settled = match bad_phase {
         Settled(Tool(Failed(why))) => why == "bad",
-        _ => false
+        lash.Pending
+            | lash.Held
+            | lash.Parked(..)
+            | lash.Sealed
+            | lash.Dispatched(..)
+            | lash.Settled(
+                lash.Model(..)
+                    | lash.ModelFailed(..)
+                    | Tool(lash.Returned(..) | lash.Denied(..) | lash.InDoubt | lash.Gone),
+            )
+            | lash.Doubted
+            | lash.ModelAt(..)
+            | lash.SummaryAt(..)
+            | lash.ToolAt(..)
+            | lash.Retrieving(..)
+            | lash.Cleaning(..) => false
     }
     let spun_settled = match spun_phase {
         Settled(Tool(Failed(why))) => why == "inside tool exceeded its steps",
-        _ => false
+        lash.Pending
+            | lash.Held
+            | lash.Parked(..)
+            | lash.Sealed
+            | lash.Dispatched(..)
+            | lash.Settled(
+                lash.Model(..)
+                    | lash.ModelFailed(..)
+                    | Tool(lash.Returned(..) | lash.Denied(..) | lash.InDoubt | lash.Gone),
+            )
+            | lash.Doubted
+            | lash.ModelAt(..)
+            | lash.SummaryAt(..)
+            | lash.ToolAt(..)
+            | lash.Retrieving(..)
+            | lash.Cleaning(..) => false
     }
     kept_row && ok_settled && !bad_row && bad_settled && !spun_row && spun_settled
 }
@@ -1388,7 +1535,13 @@ fn test_inside_rolls_back_on_error(
 fn section_text(tx: store.Tx, h: lash.Handles, k: u64) -> Result[Option[String], store.Error] {
     match store.fetch(tx, h.views, k)? {
         Some(Status(text)) => Ok(Some(clone(text))),
-        Some(_) => Error(Missing("section")),
+        Some(
+            lash.Line(..)
+                | lash.AssistantEvent(..)
+                | lash.ToolEvent(..)
+                | lash.SettledAssistantEvent(..)
+                | lash.OrderedAssistantEvent(..),
+        ) => Error(Missing("section")),
         None => Ok(None),
     }
 }
@@ -1469,7 +1622,8 @@ fn fresh(dir: Dir, clock: Clock, random: Random, tasks: Tasks) -> store.Db waits
     )
     match take filled {
         Ok(Committed(_)) => (),
-        _ => fail("fresh: fill did not commit")
+        Ok(store.Aborted(..) | store.Failed(..) | store.Refused(..) | store.Stopped(..))
+            | Error(..) => fail("fresh: fill did not commit")
     }
     take db
 }
@@ -1528,7 +1682,8 @@ fn prepared(
     )
     match take set {
         Ok(Committed(_)) => (),
-        _ => fail("prepared: setup did not commit")
+        Ok(store.Aborted(..) | store.Failed(..) | store.Refused(..) | store.Stopped(..))
+            | Error(..) => fail("prepared: setup did not commit")
     }
     kick(mut db, a)
     let snap = store.snapshot(db)
@@ -1759,13 +1914,34 @@ pub fn law_reactions_commit_with_entry(
     )
     let placed = match take ran {
         Ok(Committed(store.Done(value: Placed(_), ..))) => true,
-        _ => false
+        Ok(
+            store.Committed(
+                Done(
+                    value: lash.Queued(..) | lash.Joined(..) | lash.Applied,
+                    ticket: _,
+                    info: _,
+                    reads: _,
+                ),
+            )
+                | store.Aborted(..)
+                | store.Failed(..)
+                | store.Refused(..)
+                | store.Stopped(..),
+        )
+            | Error(..) => false
     }
     let snap = store.snapshot(db)
     let user = match result
         .unwrap(lash.read_entry(result.unwrap(store.reader(db)), snap, h, 0u64)) {
         Some(User(t)) => t == "hi",
-        _ => false
+        None
+            | Some(
+                lash.Inform(..)
+                    | lash.Assistant(..)
+                    | lash.ToolResult(..)
+                    | lash.System(..)
+                    | lash.Note(..),
+            ) => false
     }
     let marked = match result
         .unwrap(store.get(result.unwrap(store.reader(db)), snap, h.views, 2000u64)) {
@@ -1780,7 +1956,14 @@ pub fn law_reactions_commit_with_entry(
     let noted = match result
         .unwrap(lash.read_entry(result.unwrap(store.reader(db)), snap, h, 1u64)) {
         Some(Note(why, who)) => why == "reaction failed" && who == string.into_bytes("half"),
-        _ => false
+        None
+            | Some(
+                lash.User(..)
+                    | lash.Inform(..)
+                    | lash.Assistant(..)
+                    | lash.ToolResult(..)
+                    | lash.System(..),
+            ) => false
     }
     result.unwrap(store.close(take db))
     result.unwrap(std.dir.remove_all(parent, name))
@@ -1804,7 +1987,22 @@ fn test_reactions_commit_with_entry(
 fn denied_expired(p: lash.EffectPhase) -> bool {
     match p {
         Settled(Tool(Denied(why))) => why == "approval expired",
-        _ => false
+        lash.Pending
+            | lash.Held
+            | lash.Parked(..)
+            | lash.Sealed
+            | lash.Dispatched(..)
+            | lash.Settled(
+                lash.Model(..)
+                    | lash.ModelFailed(..)
+                    | Tool(lash.Returned(..) | lash.Failed(..) | lash.InDoubt | lash.Gone),
+            )
+            | lash.Doubted
+            | lash.ModelAt(..)
+            | lash.SummaryAt(..)
+            | lash.ToolAt(..)
+            | lash.Retrieving(..)
+            | lash.Cleaning(..) => false
     }
 }
 
@@ -1856,25 +2054,35 @@ pub fn law_late_decisions_lapse(
     let late = !before_1
         && match ruling_1 {
             Ok(Lapsed) => true,
-            _ => false
+            Ok(lash.Approved | lash.Declined) | Error(..) => false
         }
         && denied_expired(after_1)
     let (before_2, ruling_2, after_2) = hold_case(parent, clock, random, tasks, 0u64, true)
     let timed = before_2
         && match ruling_2 {
             Ok(Lapsed) => true,
-            _ => false
+            Ok(lash.Approved | lash.Declined) | Error(..) => false
         }
         && denied_expired(after_2)
     let (before_3, ruling_3, after_3) = hold_case(parent, clock, random, tasks, 86400000u64, true)
     let early = !before_3
         && match ruling_3 {
             Ok(Approved) => true,
-            _ => false
+            Ok(lash.Declined | lash.Lapsed) | Error(..) => false
         }
         && match after_3 {
             Sealed => true,
-            _ => false
+            lash.Pending
+                | lash.Held
+                | lash.Parked(..)
+                | lash.Dispatched(..)
+                | lash.Settled(..)
+                | lash.Doubted
+                | lash.ModelAt(..)
+                | lash.SummaryAt(..)
+                | lash.ToolAt(..)
+                | lash.Retrieving(..)
+                | lash.Cleaning(..) => false
         }
     late && timed && early
 }
@@ -1902,7 +2110,17 @@ fn park(
 ) -> Result[lash.Reply, lash.Fault] {
     let runs = match store.fetch(tx, h.views, 4000u64) {
         Ok(Some(Status(n))) => string.byte_len(n),
-        _ => 0u64
+        Ok(
+            None
+                | Some(
+                    lash.Line(..)
+                        | lash.AssistantEvent(..)
+                        | lash.ToolEvent(..)
+                        | lash.SettledAssistantEvent(..)
+                        | lash.OrderedAssistantEvent(..),
+                ),
+        )
+            | Error(..) => 0u64
     }
     let Ok(()) = store.put(mut tx, h.views, 4000u64, Status(repeated_text("x", runs + 1u64))) else {
         return Error(Unavailable)
@@ -1937,7 +2155,8 @@ fn resuming(mut db: store.Db, a: lash.Agent[Grants, ()], take out: String) -> la
     )
     match take ran {
         Ok(Committed(store.Done(value: take f, ..))) => take f,
-        _ => fail("resume: transaction failed")
+        Ok(store.Aborted(..) | store.Failed(..) | store.Refused(..) | store.Stopped(..))
+            | Error(..) => fail("resume: transaction failed")
     }
 }
 
@@ -1968,35 +2187,73 @@ pub fn law_parked_call_resumes_once(
     kick(mut db, a)
     let parked = match member(mut db) {
         Parked(_) => true,
-        _ => false
+        lash.Pending
+            | lash.Held
+            | lash.Sealed
+            | lash.Dispatched(..)
+            | lash.Settled(..)
+            | lash.Doubted
+            | lash.ModelAt(..)
+            | lash.SummaryAt(..)
+            | lash.ToolAt(..)
+            | lash.Retrieving(..)
+            | lash.Cleaning(..) => false
     }
     let first = match resuming(mut db, a, "woke") {
         Recorded => true,
-        _ => false
+        lash.Ignored => false
     }
     let second = match resuming(mut db, a, "again") {
         Ignored => true,
-        _ => false
+        lash.Recorded => false
     }
     let h = result.unwrap(store.bind_declaration(mut db, Open, lash.declare_tables))
     let snap = store.snapshot(db)
     let once = match result
         .unwrap(store.get(result.unwrap(store.reader(db)), snap, h.views, 4000u64)) {
         Some(Status(n)) => n == "x",
-        _ => false
+        None
+            | Some(
+                lash.Line(..)
+                    | lash.AssistantEvent(..)
+                    | lash.ToolEvent(..)
+                    | lash.SettledAssistantEvent(..)
+                    | lash.OrderedAssistantEvent(..),
+            ) => false
     }
     let shown = match result
         .unwrap(lash.read_entry(result.unwrap(store.reader(db)), snap, h, 2u64)) {
         Some(
             ToolResult(id, Returned(Inline(b)), _),
         ) => id == "c1" && b == string.into_bytes("woke"),
-        _ => false,
+        None
+            | Some(
+                lash.User(..)
+                    | lash.Inform(..)
+                    | lash.Assistant(..)
+                    | lash.ToolResult(
+                        _,
+                        lash.Returned(lash.Blob(..))
+                            | lash.Failed(..)
+                            | lash.Denied(..)
+                            | lash.InDoubt
+                            | lash.Gone,
+                        _,
+                    )
+                    | lash.System(..)
+                    | lash.Note(..),
+            ) => false,
     }
     let run = option
         .unwrap(result.unwrap(lash.test_read_run(result.unwrap(store.reader(db)), snap, h, 0u64)))
     let next = match run.phase {
         AwaitingModel(1u64) => true,
-        _ => false
+        lash.Preparing
+            | lash.Summarizing
+            | lash.AwaitingModel(..)
+            | lash.AnswerReady(..)
+            | lash.AwaitingRound(..)
+            | lash.Finished(..) => false
     }
     result.unwrap(store.close(take db))
     result.unwrap(std.dir.remove_all(parent, name))
@@ -2047,7 +2304,14 @@ fn matrix_reaction(
     }
     let seen = match store.fetch(tx, h.views, 1000u64) ?=> |_| Unavailable {
         Some(Status(text)) => string.byte_len(text),
-        _ => 0u64,
+        None
+            | Some(
+                lash.Line(..)
+                    | lash.AssistantEvent(..)
+                    | lash.ToolEvent(..)
+                    | lash.SettledAssistantEvent(..)
+                    | lash.OrderedAssistantEvent(..),
+            ) => 0u64,
     }
     store.put(mut tx, h.views, 1000u64, Status(repeated_text("x", seen + 1u64))) ?=> |_| Unavailable
     Ok(())
@@ -2453,7 +2717,23 @@ fn blob_client(f: BlobFixture) -> Result[s3.Client, lash.Fault] waits {
     ) {
         Ok(take client) => Ok(take client),
         Error(Retriable(Net(_))) => Error(Refused("blob: simulated S3 resolution failed")),
-        Error(_) => Error(Refused("blob: could not start the object client")),
+        Error(
+            s3.Fatal(..)
+                | s3.Retriable(
+                    s3.Status(..)
+                        | s3.Http(..)
+                        | s3.CredentialRefresh(..)
+                        | s3.Source(..)
+                        | s3.Malformed
+                        | s3.Deadline
+                        | s3.Cancelled
+                        | s3.Lanes,
+                )
+                | s3.Uncertain(..)
+                | s3.TooLarge
+                | s3.NotFound
+                | s3.Precondition,
+        ) => Error(Refused("blob: could not start the object client")),
     }
 }
 
@@ -2552,7 +2832,14 @@ fn stored_blob(
             Some(OutOfTime(_)) => fail("blob: granted effect ran out of steps"),
             Some(OutOfBytes(_, _)) => fail("blob: granted effect ran out of bytes"),
             Some(Cap) => fail("blob: granted effect ran out of capacity"),
-            _ => (),
+            None
+                | Some(
+                    runner.triggers.BusinessError(..)
+                        | runner.triggers.Returned(..)
+                        | runner.triggers.Gone
+                        | runner.triggers.Cancelled
+                        | runner.triggers.ReplyMax(..),
+                ) => (),
         }
     }
     if run.spend.known != 30u64 || run.spend.reserved != 0u64 || run.spend.unresolved != 0u64 {
@@ -2583,7 +2870,22 @@ fn stored_blob(
             ToolResult(id, Returned(Blob(take reference)), _),
         ) if !cut && id == "c1" => Some(take reference),
         Some(ToolResult(_, Failed(take why), _)) => fail(take why),
-        _ => fail("blob: wrong outcome in recovered journal"),
+        None
+            | Some(
+                lash.User(..)
+                    | lash.Inform(..)
+                    | lash.Assistant(..)
+                    | lash.ToolResult(
+                        _,
+                        lash.Returned(lash.Inline(..) | lash.Blob(..))
+                            | lash.Denied(..)
+                            | lash.InDoubt
+                            | lash.Gone,
+                        _,
+                    )
+                    | lash.System(..)
+                    | lash.Note(..),
+            ) => fail("blob: wrong outcome in recovered journal"),
     }
 }
 
@@ -2617,7 +2919,7 @@ fn check_blob(f: BlobFixture, reference: lash.BlobRef) -> bool waits {
     let wrong = lash.BlobRef(digest: take zeros, len: BLOB_SIZE, mime: BLOB_MIME, excerpt: None)
     match lash.read_blob(mut client, wrong, BLOB_SIZE, until) {
         Error(Refused(_)) => true,
-        _ => false,
+        Ok(..) | Error(lash.BadArgs(..) | lash.Unavailable | lash.TooLarge) => false,
     }
 }
 
@@ -2663,7 +2965,7 @@ fn check_peer_prompt(
     let mut sink: Option[lash.preview.Source] = None
     let matches = match scripted_model(grants, take request, mut sink) {
         Ok(lash.Answer(text: "read", ..)) => true,
-        _ => false,
+        Ok(..) | Error(..) => false,
     }
     drop(take grants)
     drop(take peer)
@@ -2686,7 +2988,14 @@ fn read_fixture_status(db: store.Db, h: lash.Handles, row: u64) -> String waits 
     match result
         .unwrap(store.get(result.unwrap(store.reader(db)), store.snapshot(db), h.views, row)) {
         Some(Status(text)) => clone(text),
-        _ => fail("missing fixture row"),
+        None
+            | Some(
+                lash.Line(..)
+                    | lash.AssistantEvent(..)
+                    | lash.ToolEvent(..)
+                    | lash.SettledAssistantEvent(..)
+                    | lash.OrderedAssistantEvent(..),
+            ) => fail("missing fixture row"),
     }
 }
 

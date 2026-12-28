@@ -24,7 +24,10 @@ fn render[App: inert + send](
             Text(take text)
         },
         BoundedOk(Ok(None)) => Absent,
-        _ => Kept,
+        lash.BoundedOk(Error(..))
+            | lash.BoundedOutOfBytes(..)
+            | lash.BoundedOutOfSteps(..)
+            | lash.BoundedFaulted => Kept,
     }
 }
 
@@ -290,14 +293,14 @@ fn scan_prompt(
         cutoff.frame,
         cutoff.tail_pos,
         fn(p: u64, take entry: Entry) {
-            match take entry {
-                System(take patch) => if !summary {
+            if is_message(entry) {
+                if !omitted(cutoff.omit, p) {
+                    visit(p, take entry)
+                }
+            } else if let System(take patch) = take entry {
+                if !summary {
                     fold(mut system, mut tools, take patch)
-                },
-                Note(_, _) => (),
-                take msg => if !omitted(cutoff.omit, p) {
-                    visit(p, take msg)
-                },
+                }
             }
         },
     )?
@@ -315,6 +318,14 @@ fn scan_prompt(
         )
     }
     Ok((take texts, take tools))
+}
+
+// Whether the model reads an entry as a conversation message.
+fn is_message(entry: Entry) -> bool {
+    match entry {
+        User(_) | Inform(_) | Assistant(_) | ToolResult(_, _, _) => true,
+        System(_) | Note(_, _) => false,
+    }
 }
 
 // The structured request for a model effect, for custom model bindings.

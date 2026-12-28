@@ -133,7 +133,7 @@ fn read_local_meter(
         ?=> |_| Storage
     match take looked {
         Seen(store.Seen(value: take value, ..)) => take value,
-        _ => Error(Storage),
+        store.Failed(..) | store.Refused(..) | store.Stopped(..) => Error(Storage),
     }
 }
 
@@ -211,7 +211,8 @@ fn test_place_session_meter(
     match ended {
         Ok(Ok(Stopped(_))) => (),
         Ok(Error(problem)) => return Error(runner.start_text(problem)),
-        _ => return Error("Runner did not stop cleanly"),
+        Ok(Ok(runner.Unstarted | runner.Forced(..) | runner.Deposed(..)))
+            | Error(..) => return Error("Runner did not stop cleanly"),
     }
     let mut reopened = store.open(tasks, dir, clock, random, runner.triggers.law_options())
         ?=> |_| "reopen session"

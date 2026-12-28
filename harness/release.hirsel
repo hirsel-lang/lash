@@ -387,7 +387,7 @@ pub fn settle[G: send, App: inert + send](
     let mut row = take p
     match row.state {
         Filed => (),
-        _ => return Ok(Ignored),
+        Published(..) | Rejected(..) => return Ok(Ignored),
     }
     let outcome: lash.Outcome = match decided {
         Filed => return Error(Malformed("a settlement must decide the proposal")),
@@ -455,13 +455,36 @@ fn publish_refusal(take why: places.PublishRefused) -> Progress {
             std.string.join(mut text, rows, "\n")
             Decided(Rejected(take text))
         },
-        Full(SourceBytes(n)) => Decided(Rejected("source exceeds the host limit of \(n) bytes")),
-        Full(ImageBytes(n)) => Decided(Rejected("image exceeds the host limit of \(n) bytes")),
-        Full(Memory(n)) => Decided(Rejected("the Place exceeds the host limit of \(n) bytes")),
-        Full(BuildMemory(n)) => Decided(Rejected("build exceeds the host limit of \(n) bytes")),
-        Full(Cpu) => Decided(Rejected("publication exceeds the host CPU limit")),
-        Full(Wall) => Decided(Rejected("publication exceeds the host wall time limit")),
-        take other => Outstanding(Publishing(take other)),
+        Full(take limit) => match over_limit(limit) {
+            Some(take text) => Decided(Rejected(take text)),
+            None => Outstanding(Publishing(Full(take limit))),
+        },
+        Gone => Outstanding(Publishing(Gone)),
+        InDoubt => Outstanding(Publishing(InDoubt)),
+        Busy => Outstanding(Publishing(Busy)),
+        Unavailable => Outstanding(Publishing(Unavailable)),
+        Waited(take why) => Outstanding(Publishing(Waited(take why))),
+    }
+}
+
+// Why this source can never publish here. None for a limit that other use may free.
+fn over_limit(limit: places.Limit) -> Option[String] {
+    match limit {
+        SourceBytes(n) => Some("source exceeds the host limit of \(n) bytes"),
+        ImageBytes(n) => Some("image exceeds the host limit of \(n) bytes"),
+        Memory(n) => Some("the Place exceeds the host limit of \(n) bytes"),
+        BuildMemory(n) => Some("build exceeds the host limit of \(n) bytes"),
+        Cpu => Some("publication exceeds the host CPU limit"),
+        Wall => Some("publication exceeds the host wall time limit"),
+        Class(_)
+            | Tenant(_)
+            | KeyBytes(_)
+            | SeedBytes(_)
+            | Templates(_)
+            | TenantBytes(_)
+            | Rate
+            | Pools(_)
+            | AssetBytes(_) => None,
     }
 }
 
@@ -503,7 +526,13 @@ fn publish_tree(
         Error(
             Conflict,
         ) => Decided(Rejected("the Place upgrade conflicts with its original intent")),
-        Error(take other) => Outstanding(Moving(take other)),
+        Error(Unpublished) => Outstanding(Moving(Unpublished)),
+        Error(Unsettled(take report)) => Outstanding(Moving(Unsettled(take report))),
+        Error(Full(take limit)) => Outstanding(Moving(Full(take limit))),
+        Error(Busy) => Outstanding(Moving(Busy)),
+        Error(Unavailable) => Outstanding(Moving(Unavailable)),
+        Error(InDoubt) => Outstanding(Moving(InDoubt)),
+        Error(Waited(take why)) => Outstanding(Moving(Waited(take why))),
     }
 }
 
@@ -555,7 +584,7 @@ pub fn publish_step[G: send, App: inert + send](
                 store.Done(ticket: take ticket, ..),
             ) => store.durable(mut db, ticket) ?=> Store,
             Aborted(store.Undone(value: take why, ..)) => return Error(Settlement(take why)),
-            _ => return Error(NotCommitted),
+            store.Failed(..) | store.Refused(..) | store.Stopped(..) => return Error(NotCommitted),
         }
     }
     Ok(take progress)

@@ -180,12 +180,16 @@ fn tally(read_handle: store.Reader, snap: store.Snapshot, h: lash.Handles, n: u6
                         t.resumed += 1u64
                     },
                     InDoubt if id == "c1" => (),
-                    _ => {
+                    lash.Returned(lash.Inline(..) | lash.Blob(..))
+                        | lash.Failed(..)
+                        | lash.Denied(..)
+                        | lash.InDoubt
+                        | lash.Gone => {
                         t.ordered = false
                     },
                 }
             },
-            _ => {
+            None | Some(lash.Inform(..) | lash.Note(..)) => {
                 t.ordered = false
             },
         }
@@ -212,20 +216,34 @@ fn approval_rows(
     if answers == 0u64 {
         return match (take wait, take reaction, take runs, take patch) {
             (None, None, None, None) => true,
-            _ => false
+            (None | Some(..), None | Some(..), None | Some(..), None | Some(..)) => false
         }
     }
     let approved = match wait {
         Some(Decided(_, true)) => true,
-        _ => false
+        None | Some(lash.Open(..) | lash.Decided(..) | lash.Expired | lash.Revoked) => false
     }
     let reacted_once = match reaction {
         Some(Status(text)) => text == "x",
-        _ => false
+        None
+            | Some(
+                lash.Line(..)
+                    | lash.AssistantEvent(..)
+                    | lash.ToolEvent(..)
+                    | lash.SettledAssistantEvent(..)
+                    | lash.OrderedAssistantEvent(..),
+            ) => false
     }
     let parked_once = match runs {
         Some(Status(text)) => text == "x",
-        _ => false
+        None
+            | Some(
+                lash.Line(..)
+                    | lash.AssistantEvent(..)
+                    | lash.ToolEvent(..)
+                    | lash.SettledAssistantEvent(..)
+                    | lash.OrderedAssistantEvent(..),
+            ) => false
     }
     let parked_key = lash.EffectKey(run: 0u64, round: 0u64, kind: lash.TOOL, ordinal: 1u64)
     let armed_deadline = match result.unwrap(lash.read_effect(read_handle, snap, h, parked_key)) {
@@ -242,7 +260,14 @@ fn approval_rows(
                 Some(text) => text == "x",
                 None => false
             },
-        _ => false,
+        None
+            | Some(
+                lash.User(..)
+                    | lash.Inform(..)
+                    | lash.Assistant(..)
+                    | lash.ToolResult(..)
+                    | lash.Note(..),
+            ) => false,
     }
     approved && reacted_once && parked_once && armed_deadline && patched
 }
@@ -324,12 +349,109 @@ fn matrix_case(
             true,
             match latest.read(status).phase {
                 Ready => true,
-                _ => false
+                runner.Starting(..) | runner.Draining | runner.Paused => false
             },
         ),
-        Ok(Error(_)) => (true, false),
+        Ok(
+            Error(
+                runner.Open(
+                    runner.Store(
+                        store.Held
+                            | store.NotFound
+                            | store.Corrupt(..)
+                            | store.Unsupported(..)
+                            | store.Io(..)
+                            | store.Poisoned(
+                                NotFound | Denied | Exists | Closed | Other(..) | NoSpace,
+                            )
+                            | store.JournalStopped(..)
+                            | store.Full(..)
+                            | store.Limit(..)
+                            | store.Schema(..)
+                            | store.Stale(..)
+                            | store.Decode(..)
+                            | store.Exists(..)
+                            | store.Missing(..)
+                            | store.Changed(..)
+                            | store.Conflict(..)
+                            | store.Undeclared(..)
+                            | store.NoLevel(..)
+                            | store.Behind(..)
+                            | store.Gone(..)
+                            | store.Unseen(..)
+                            | store.Diverged(..)
+                            | store.Foreign
+                            | store.MigrationFault
+                            | store.BelowFloor
+                            | store.ExportDirectory
+                            | store.Fenced(..)
+                            | store.Lost
+                            | store.Superseded(..)
+                            | store.Undecided
+                            | store.Declared(..)
+                            | store.NotCurrent(..)
+                            | store.Endpoint(..)
+                            | store.HistoryMissing(..)
+                            | store.Reclaimed(..)
+                            | store.Retired
+                            | store.PlaceRemoved
+                            | store.Remote(..)
+                            | store.Missed
+                            | store.Tiered(..)
+                            | store.NotReady(..)
+                            | store.Drift(..)
+                            | store.LimitsDiffer(..)
+                            | store.Attached(..)
+                            | store.Stream(..)
+                            | store.Latched(..)
+                            | store.UnsupportedDescribeVersion(..)
+                            | store.PlanMismatch(..)
+                            | store.ValidationFailed(..)
+                            | store.NewStore(..)
+                            | store.WindowsBacked(..)
+                            | store.WindowOpen(..)
+                            | store.IndexRevision(..),
+                    )
+                        | runner.Place(..)
+                        | runner.Migrate(..)
+                        | runner.NotCurrent(..)
+                        | runner.IdentityUnknown
+                        | runner.StoreMismatch(..)
+                        | runner.PublisherStopped
+                        | runner.MailboxModeMismatch
+                        | runner.InstallVersion(..)
+                        | runner.PredecessorChanged(..)
+                        | runner.InstallUncertain(..)
+                        | runner.KeyedOpDropped(..)
+                        | runner.KeyedOpQuotaChanged(..)
+                        | runner.KeyedOpChanged(..)
+                        | runner.KeyedNoGrant(..)
+                        | runner.ReplyBoundOwed(..)
+                        | runner.BindNoGrant
+                        | runner.TriggerNoGrant(..)
+                        | runner.SessionCleanup(..)
+                        | runner.CallNotGranted(..)
+                        | runner.Unsettled(..)
+                        | runner.Operator(..)
+                        | runner.Refused(..)
+                        | runner.NewStore(..),
+                )
+                    | runner.Listen(..)
+                    | runner.Missing(..)
+                    | runner.DuplicateSetting(..)
+                    | runner.InapplicableSetting(..)
+                    | runner.Exceeds(..)
+                    | runner.ServerReserve(..)
+                    | runner.Full(..)
+                    | Route(..)
+                    | runner.StopLost
+                    | runner.Seated
+                    | runner.NoSeat,
+            ),
+        ) => (true, false),
         Ok(Ok(Stopped(_))) => (true, false),
-        _ => (false, false),
+        Ok(Ok(runner.Unstarted | runner.Forced(..) | runner.Deposed(..)))
+            | Error(..) => (false, false),
     }
     let (image, after) = unmount(take first_dir, take first_server)
     let mut left = take after
@@ -365,7 +487,8 @@ fn matrix_case(
     )
     let second_ended = match task.join(take second) {
         Ok(Ok(Stopped(_))) => true,
-        _ => false
+        Ok(Ok(runner.Unstarted | runner.Forced(..) | runner.Deposed(..)) | Error(..))
+            | Error(..) => false
     }
     let asked = model_asked(services)
     let ran = tool_ran(services)
@@ -406,7 +529,25 @@ fn matrix_case(
                 Finished(Answered),
                 Some(Assistant(answer)),
             ) => answer.text == "OK" && list.len(answer.calls) == 0u64,
-            _ => false,
+            (
+                lash.Preparing
+                    | lash.Summarizing
+                    | lash.AwaitingModel(..)
+                    | lash.AnswerReady(..)
+                    | lash.AwaitingRound(..)
+                    | lash.Finished(
+                        lash.Answered | lash.OutOfRounds | lash.Stopped(..) | lash.Cancelled,
+                    ),
+                None
+                    | Some(
+                        lash.User(..)
+                            | lash.Inform(..)
+                            | lash.Assistant(..)
+                            | lash.ToolResult(..)
+                            | lash.System(..)
+                            | lash.Note(..),
+                    )
+            ) => false,
         }
         let delivery = if list.len(requests) == 2u64 {
             ReceiptLost
@@ -439,7 +580,14 @@ fn matrix_case(
     let (finished, done_ok, doubt) = match run.phase {
         Finished(Answered) => (true, true, false),
         Finished(Stopped(why)) if why == "model call in doubt" => (true, false, true),
-        _ => (false, false, false),
+        lash.Preparing
+            | lash.Summarizing
+            | lash.AwaitingModel(..)
+            | lash.AnswerReady(..)
+            | lash.AwaitingRound(..)
+            | lash.Finished(
+                lash.OutOfRounds | lash.Stopped(..) | lash.Cancelled,
+            ) => (false, false, false),
     }
     result.unwrap(store.close(take db))
     let _ = unmount(take check_dir, take check_server)
@@ -619,7 +767,7 @@ fn check_matrix(
                         Reached(true, _, again) => {
                             lost_receipt = again == ReceiptLost
                         },
-                        _ => fail_site(scenario, site),
+                        laws.Reached(..) | laws.Beyond => fail_site(scenario, site),
                     }
                     extra += 1u64
                 }
@@ -662,7 +810,7 @@ fn crash_matrix(
         }
         match matrix_case(clock, random, tasks, net, telemetry, scenario, site % 20u64, cut_seed) {
             Reached(true, _, _) => return Ok(()),
-            _ => return Error(()),
+            laws.Reached(..) | laws.Beyond => return Error(()),
         }
     }
     check_matrix(clock, random, tasks, net, telemetry, scenario)
@@ -923,7 +1071,11 @@ fn race_case(
         .unwrap(result.unwrap(store.get(result.unwrap(store.reader(db)), snap, h.runs, 0u64)))
     let ending: Option[lash.Finish] = match run.phase {
         Finished(f) => Some(clone(f)),
-        _ => None
+        lash.Preparing
+            | lash.Summarizing
+            | lash.AwaitingModel(..)
+            | lash.AnswerReady(..)
+            | lash.AwaitingRound(..) => None
     }
     let mut outcome: Option[lash.Outcome] = None
     let mut said = string.new()
@@ -935,7 +1087,7 @@ fn race_case(
             Some(Assistant(a)) => {
                 said = clone(a.text)
             },
-            _ => (),
+            None | Some(lash.User(..) | lash.Inform(..) | lash.System(..) | lash.Note(..)) => (),
         }
     }
     if late == SlowTool {
@@ -1019,7 +1171,8 @@ fn cancelling(
             Ok(clone(done.value))
         },
         Ok(Aborted(store.Undone(value: take why, ..))) => Error(take why),
-        _ => fail("cancel: transaction failed"),
+        Ok(store.Failed(..) | store.Refused(..) | store.Stopped(..))
+            | Error(..) => fail("cancel: transaction failed"),
     }
 }
 
@@ -1044,13 +1197,13 @@ fn cancel_approval_race(
         store.Caller(issuer: 2u8, subject: string.into_bytes("alice")),
     ) {
         Error(NotAllowed) => true,
-        _ => false
+        Ok(..) | Error(lash.Conflict | lash.TooLarge | lash.Malformed(..) | lash.Storage) => false
     }
     let d = decision(lash.approval_key("bump", 1u64, Inline(string.into_bytes("{}"))), true)
     let was_approved = decide_first
         && match deciding(mut db, a, alice(), clone(d)) {
             Ok(Approved) => true,
-            _ => false
+            Ok(lash.Declined | lash.Lapsed) | Error(..) => false
         }
     let ended = cancelling(mut db, h, alice())
     let repeated = deciding(mut db, a, alice(), take d)
@@ -1065,12 +1218,25 @@ fn cancel_approval_race(
         was_approved
             && match (take repeated, take got) {
                 (Ok(Approved), Some(Decided(_, true))) => true,
-                _ => false
+                (
+                    Ok(lash.Approved | lash.Declined | lash.Lapsed) | Error(..),
+                    None | Some(lash.Open(..) | lash.Decided(..) | lash.Expired | lash.Revoked)
+                ) => false
             }
     } else {
         match (take repeated, take got) {
             (Error(Conflict), Some(Revoked)) => true,
-            _ => false
+            (
+                Ok(..)
+                    | Error(
+                        lash.NotAllowed
+                            | lash.Conflict
+                            | lash.TooLarge
+                            | lash.Malformed(..)
+                            | lash.Storage,
+                    ),
+                None | Some(lash.Open(..) | lash.Decided(..) | lash.Expired | lash.Revoked)
+            ) => false
         }
     }
     result.unwrap(store.close(take db))
@@ -1079,7 +1245,7 @@ fn cancel_approval_race(
         && race_won
         && match ended {
             Ok(Cancelled) => true,
-            _ => false
+            Ok(lash.Answered | lash.OutOfRounds | lash.Stopped(..)) | Error(..) => false
         }
 }
 
@@ -1115,12 +1281,22 @@ fn cancel_park_race(
     let h = result.unwrap(store.bind_declaration(mut db, Open, lash.declare_tables))
     let was_parked = match member(mut db) {
         Parked(_) => true,
-        _ => false
+        lash.Pending
+            | lash.Held
+            | lash.Sealed
+            | lash.Dispatched(..)
+            | lash.Settled(..)
+            | lash.Doubted
+            | lash.ModelAt(..)
+            | lash.SummaryAt(..)
+            | lash.ToolAt(..)
+            | lash.Retrieving(..)
+            | lash.Cleaning(..) => false
     }
     let first = ordering != CancelFirst
         || match cancelling(mut db, h, alice()) {
             Ok(Cancelled) => true,
-            _ => false
+            Ok(lash.Answered | lash.OutOfRounds | lash.Stopped(..)) | Error(..) => false
         }
     let filed = resuming(mut db, a, "woke")
     let repeated = cancelling(mut db, h, alice())
@@ -1132,7 +1308,32 @@ fn cancel_park_race(
             Settled(Tool(Returned(Inline(out)))),
         ) => out == string.into_bytes("woke"),
         (DeadlineFirst, Ignored, Settled(Tool(Failed(why)))) => why == "tool deadline",
-        _ => false,
+        (
+            _,
+            _,
+            lash.Pending
+                | lash.Held
+                | lash.Parked(..)
+                | lash.Sealed
+                | lash.Dispatched(..)
+                | lash.Settled(
+                    lash.Model(..)
+                        | lash.ModelFailed(..)
+                        | Tool(
+                            lash.Returned(lash.Inline(..) | lash.Blob(..))
+                                | lash.Failed(..)
+                                | lash.Denied(..)
+                                | lash.InDoubt
+                                | lash.Gone,
+                        ),
+                )
+                | lash.Doubted
+                | lash.ModelAt(..)
+                | lash.SummaryAt(..)
+                | lash.ToolAt(..)
+                | lash.Retrieving(..)
+                | lash.Cleaning(..)
+        ) => false,
     }
     result.unwrap(store.close(take db))
     result.unwrap(std.dir.remove_all(parent, name))
@@ -1141,7 +1342,7 @@ fn cancel_park_race(
         && settled
         && match repeated {
             Ok(Cancelled) => true,
-            _ => false
+            Ok(lash.Answered | lash.OutOfRounds | lash.Stopped(..)) | Error(..) => false
         }
 }
 
@@ -1195,7 +1396,7 @@ fn cancel_model_race(
     let first = !cancel_first
         || match cancelling(mut db, h, who) {
             Ok(Cancelled) => true,
-            _ => false
+            Ok(lash.Answered | lash.OutOfRounds | lash.Stopped(..)) | Error(..) => false
         }
     let mut reg: runner.Registry[Grants, lash.Handles] = runner.registry()
     result.unwrap(place(mut reg))
@@ -1217,7 +1418,26 @@ fn cancel_model_race(
             true
         },
         Ok(Aborted(store.Undone(value: Refusal(Cancelled), ..))) if cancel_first => true,
-        _ => false,
+        Ok(
+            store.Committed(..)
+                | store.Aborted(
+                    Undone(
+                        value: runner.Refusal(
+                            Closed
+                                | runner.Capacity(..)
+                                | runner.Store(..)
+                                | runner.StaleAttempt
+                                | runner.Cancelled,
+                        )
+                            | runner.BodyOutcome(..),
+                        ticket: _,
+                    ),
+                )
+                | store.Failed(..)
+                | store.Refused(..)
+                | store.Stopped(..),
+        )
+            | Error(..) => false,
     }
     let terminal = cancelling(mut db, h, who)
     let snap = store.snapshot(db)
@@ -1228,12 +1448,17 @@ fn cancel_model_race(
     let phase_won = match stored_run.phase {
         Finished(Cancelled) => cancel_first,
         Finished(Answered) => !cancel_first,
-        _ => false,
+        lash.Preparing
+            | lash.Summarizing
+            | lash.AwaitingModel(..)
+            | lash.AnswerReady(..)
+            | lash.AwaitingRound(..)
+            | lash.Finished(lash.OutOfRounds | lash.Stopped(..)) => false,
     }
     let cancel_receipt = match terminal {
         Ok(Cancelled) => cancel_first,
         Ok(Answered) => !cancel_first,
-        _ => false,
+        Ok(lash.OutOfRounds | lash.Stopped(..)) | Error(..) => false,
     }
     let final_rows = if cancel_first {
         stored_run.spend.known == 0u64
@@ -1284,7 +1509,7 @@ pub fn law_deadline_races(
         && spent_as(a, 0u64, 4096u64)
         && match a.finish {
             Some(Stopped(why)) => why == "model call in doubt",
-            _ => false
+            None | Some(lash.Answered | lash.OutOfRounds | lash.Cancelled) => false
         }
     if !model_late {
         return 1u64
@@ -1297,11 +1522,11 @@ pub fn law_deadline_races(
         && b.said == "done"
         && match b.result {
             Some(InDoubt) => true,
-            _ => false
+            None | Some(lash.Returned(..) | lash.Failed(..) | lash.Denied(..) | lash.Gone) => false
         }
         && match b.finish {
             Some(Answered) => true,
-            _ => false
+            None | Some(lash.OutOfRounds | lash.Stopped(..) | lash.Cancelled) => false
         }
     if !tool_late {
         return 2u64
@@ -1314,11 +1539,18 @@ pub fn law_deadline_races(
         && c.said == "done"
         && match c.result {
             Some(Returned(Inline(out))) => out == string.into_bytes("1"),
-            _ => false
+            None
+                | Some(
+                    lash.Returned(lash.Blob(..))
+                        | lash.Failed(..)
+                        | lash.Denied(..)
+                        | lash.InDoubt
+                        | lash.Gone,
+                ) => false
         }
         && match c.finish {
             Some(Answered) => true,
-            _ => false
+            None | Some(lash.OutOfRounds | lash.Stopped(..) | lash.Cancelled) => false
         }
     if !prompt {
         return 3u64
@@ -1591,7 +1823,23 @@ fn law_blob_wire(
                 string.push(mut original, repeated_text(suffix, 32769u64))
                 readback == string.as_bytes(original) && reference.excerpt == Some(clone(expected))
             },
-            _ => false,
+            None
+                | Some(
+                    lash.User(..)
+                        | lash.Inform(..)
+                        | lash.Assistant(..)
+                        | lash.ToolResult(
+                            _,
+                            lash.Returned(lash.Inline(..) | lash.Blob(..))
+                                | lash.Failed(..)
+                                | lash.Denied(..)
+                                | lash.InDoubt
+                                | lash.Gone,
+                            _,
+                        )
+                        | lash.System(..)
+                        | lash.Note(..),
+                ) => false,
         }
         matched = matched
             && bytes_ok
@@ -1729,7 +1977,10 @@ fn queued_compaction_cut(
         disposition_as(mut db, alice, "after"),
     ) {
         (Some(Placed(1u64)), Some(Placed(2u64))) => true,
-        _ => false,
+        (
+            None | Some(lash.Placed(..) | lash.Queued(..) | lash.Joined(..) | lash.Applied),
+            None | Some(lash.Placed(..) | lash.Queued(..) | lash.Joined(..) | lash.Applied)
+        ) => false,
     }
     result.unwrap(store.close(take db))
     let history = chat_log(image, clock, random, tasks)
@@ -2026,7 +2277,8 @@ fn check_ingress_cuts(clock: Clock, random: Random, tasks: Tasks) waits {
         result.unwrap(store.close(take db))
         let remained = match disposition {
             Ok(Placed(0u64)) => true,
-            _ => false,
+            Ok(lash.Placed(..) | lash.Queued(..) | lash.Joined(..) | lash.Applied)
+                | Error(..) => false,
         }
         if !remained
             || !same_messages(request.messages, [User("before")])
@@ -2338,7 +2590,7 @@ fn gate_limit_case_agent(route: String) -> lash.Agent[Grants, ()] {
 fn gate_limit_session_agent(tx: store.Tx, h: lash.Handles) -> lash.Agent[Grants, ()] {
     let route = match lash.test_fetch_session(tx, h) {
         Ok(Some(s)) => clone(s.model),
-        _ => "default",
+        Ok(None) | Error(..) => "default",
     }
     gate_limit_case_agent(route)
 }
@@ -2434,7 +2686,21 @@ fn seed_gate_limit_case(
     )
     match take ran {
         Ok(Committed(store.Done(value: Placed(0u64), ..))) => (),
-        _ => fail("gate limit seed: submit did not place run 0"),
+        Ok(
+            store.Committed(
+                Done(
+                    value: lash.Placed(..) | lash.Queued(..) | lash.Joined(..) | lash.Applied,
+                    ticket: _,
+                    info: _,
+                    reads: _,
+                ),
+            )
+                | store.Aborted(..)
+                | store.Failed(..)
+                | store.Refused(..)
+                | store.Stopped(..),
+        )
+            | Error(..) => fail("gate limit seed: submit did not place run 0"),
     }
     result.unwrap(store.close(take db))
 }
@@ -2491,7 +2757,12 @@ fn run_gate_limit_case(
     let finished_answered = match result.unwrap(lash.test_read_run(reader, snap, h, 0u64)) {
         Some(r) => match r.phase {
             Finished(Answered) => true,
-            _ => false,
+            lash.Preparing
+                | lash.Summarizing
+                | lash.AwaitingModel(..)
+                | lash.AnswerReady(..)
+                | lash.AwaitingRound(..)
+                | lash.Finished(lash.OutOfRounds | lash.Stopped(..) | lash.Cancelled) => false,
         },
         None => false,
     }
@@ -2515,7 +2786,11 @@ fn run_gate_limit_case(
             match expect_token {
                 None => match outcome {
                     Returned(_) if !shown.error => (),
-                    _ => return Error(
+                    lash.Returned(..)
+                        | lash.Failed(..)
+                        | lash.Denied(..)
+                        | lash.InDoubt
+                        | lash.Gone => return Error(
                         "case \(case_route): expected Returned outcome, got error=\(shown.error) text=\(shown.text)",
                     ),
                 },
@@ -2530,7 +2805,10 @@ fn run_gate_limit_case(
                                 "case \(case_route): Denied reason '\(why)' / shown '\(shown.text)' did not name '\(token)'",
                             )
                         },
-                        _ => return Error(
+                        lash.Returned(..)
+                            | lash.Failed(..)
+                            | lash.InDoubt
+                            | lash.Gone => return Error(
                             "case \(case_route): expected Denied naming '\(token)', got '\(shown.text)'",
                         ),
                     }
@@ -2545,7 +2823,10 @@ fn run_gate_limit_case(
                                 "case \(case_route): Failed reason '\(why)' / shown '\(shown.text)' did not name '\(token)'",
                             )
                         },
-                        _ => return Error(
+                        lash.Returned(..)
+                            | lash.Denied(..)
+                            | lash.InDoubt
+                            | lash.Gone => return Error(
                             "case \(case_route): expected Failed naming '\(token)', got '\(shown.text)'",
                         ),
                     }
@@ -2828,12 +3109,52 @@ fn refused_launch_case(
             ) => {
                 why == reason && msg == "the tool failed: \(reason)" && asked == 1u64
             },
-            _ => false,
+            (
+                lash.Preparing
+                    | lash.Summarizing
+                    | lash.AwaitingModel(..)
+                    | lash.AnswerReady(..)
+                    | lash.AwaitingRound(..)
+                    | lash.Finished(
+                        lash.Answered | lash.OutOfRounds | lash.Stopped(..) | lash.Cancelled,
+                    ),
+                None
+                    | Some(
+                        lash.User(..)
+                            | lash.Inform(..)
+                            | lash.Assistant(..)
+                            | lash.ToolResult(
+                                _,
+                                lash.Returned(..)
+                                    | lash.Failed(..)
+                                    | lash.Denied(..)
+                                    | lash.InDoubt
+                                    | lash.Gone,
+                                _,
+                            )
+                            | lash.System(..)
+                            | lash.Note(..),
+                    ),
+                None
+                    | Some(
+                        lash.Status(..)
+                            | lash.Line(..)
+                            | lash.AssistantEvent(..)
+                            | lash.ToolEvent(..)
+                            | lash.SettledAssistantEvent(..)
+                            | lash.OrderedAssistantEvent(..),
+                    )
+            ) => false,
         }
     } else {
         match run.phase {
             Finished(Stopped(why)) => why == reason && asked == 0u64,
-            _ => false,
+            lash.Preparing
+                | lash.Summarizing
+                | lash.AwaitingModel(..)
+                | lash.AnswerReady(..)
+                | lash.AwaitingRound(..)
+                | lash.Finished(lash.Answered | lash.OutOfRounds | lash.Cancelled) => false,
         }
     }
     result.unwrap(store.close(take reopened))

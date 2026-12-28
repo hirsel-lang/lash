@@ -256,7 +256,14 @@ fn psl_is(
             && (recovery == "" || psl_recovery(f.recovery) == recovery)
             && psl_charge(c) == charge
             && f.request_id == PSL_REQUEST,
-        _ => false,
+        Ok(..)
+            | Error(
+                lash.Throttled(..)
+                    | lash.Transient(..)
+                    | lash.ContextExceeded(..)
+                    | lash.StreamDropped(..)
+                    | lash.Rejected(..),
+            ) => false,
     }
 }
 
@@ -331,7 +338,7 @@ fn psl_bytes(raw: Bytes, lo: u64, hi: u64) -> Bytes {
 fn psl_answers(r: Result[lash.Answer, lash.ModelFault], want: String) -> bool {
     match r {
         Ok(a) => psl_show(a) == want,
-        _ => false,
+        Error(..) => false,
     }
 }
 

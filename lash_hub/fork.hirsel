@@ -26,7 +26,23 @@ fn retry_fork(
         },
         Busy | Unpublished => (),
         Unavailable if uncertain => (),
-        _ => return Error(clone(why)),
+        Full(..)
+            | Conflict
+            | Gone
+            | Denied
+            | Unavailable
+            | SourceMissing
+            | NoHistory
+            | Target(..)
+            | Unverified
+            | Damaged
+            | Unsupported
+            | CutMismatch
+            | CutExpired
+            | UnheldGeneration
+            | UnheldBinding
+            | SourceStopped
+            | Waited(..) => return Error(clone(why)),
     }
     let next = deadline(clock, FORK_RETRY_MS)
     if next >= end {

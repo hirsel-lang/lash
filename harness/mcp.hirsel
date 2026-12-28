@@ -206,12 +206,13 @@ fn with_session[T](
             Ok(session) => request(session),
             Error(take issue) => Error(take issue),
         }
-        match take response {
-            Error(SessionExpired) if !retried => {
+        if let Error(SessionExpired) = response {
+            if !retried {
                 retried = true
-            },
-            take done => return take done,
+                continue
+            }
         }
+        return take response
     }
 }
 
@@ -281,8 +282,12 @@ pub fn discover(
         },
     ) {
         Ok(take pages) => take pages,
-        Error(InvalidMessage) => return Error(Refused("invalid MCP tool list")),
-        Error(take issue) => return Error(wire_fault(issue)),
+        Error(take issue) => {
+            if let InvalidMessage = issue {
+                return Error(Refused("invalid MCP tool list"))
+            }
+            return Error(wire_fault(issue))
+        },
     }
     match listing(server, pages) {
         Ok(take rows) => Ok(take rows),
@@ -297,7 +302,28 @@ fn wire_fault(issue: mcp.streamable_http.Error) -> lash.Fault {
         Event(TooLarge) => TooLarge,
         Remote(failure) => Refused(clone(failure.message)),
         SessionExpired => Refused("MCP session expired"),
-        _ => Unavailable,
+        mcp.streamable_http.Transport(
+            std.http_client.InvalidRequest
+                | std.http_client.State
+                | std.http_client.NoSpace
+                | std.http_client.Connect(..)
+                | std.http_client.Write(..)
+                | std.http_client.Receive(..)
+                | std.http_client.MalformedHead
+                | std.http_client.UnsupportedSwitch
+                | std.http_client.BodyFraming
+                | std.http_client.TargetTooLarge
+                | std.http_client.FieldsTooLarge
+                | std.http_client.Deadline
+                | std.http_client.Cancelled
+                | std.http_client.PrematureEof,
+        )
+            | mcp.streamable_http.Http(..)
+            | mcp.streamable_http.Event(std.sse.Field | std.sse.Utf8)
+            | mcp.streamable_http.InvalidMessage
+            | mcp.streamable_http.Disconnected
+            | mcp.streamable_http.Cancelled
+            | mcp.streamable_http.Unsupported(..) => Unavailable,
     }
 }
 

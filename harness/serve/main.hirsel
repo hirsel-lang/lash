@@ -59,9 +59,9 @@ fn helper_directory(data: Dir) -> Result[Dir, u16] waits {
         Ok(d) => Ok(d),
         Error(NotFound) => match std.dir.create_dir(data, "helper") {
             Ok(()) | Error(Exists) => Ok(std.dir.narrow(data, "helper") ?=> |_| 503u16),
-            Error(_) => Error(503u16),
+            Error(NotFound | Denied | Closed | Other(..) | NoSpace) => Error(503u16),
         },
-        Error(_) => Error(503u16),
+        Error(Denied | Exists | Closed | Other(..) | NoSpace) => Error(503u16),
     }
 }
 
@@ -132,7 +132,13 @@ fn listen(
             "Gateway capacity exhausted. Check the build root limit.",
         ),
         Error(
-            _,
+            lash.gateway.Unknown
+                | lash.gateway.CatalogFull
+                | lash.gateway.QuotaFull
+                | lash.gateway.Asleep
+                | lash.gateway.Denied
+                | lash.gateway.Place(..)
+                | lash.gateway.Stopping,
         ) => return notes.main.quit(
             h.out,
             "Could not open the gateway store. Use a writable data directory.",
@@ -259,7 +265,7 @@ pub fn main(
 ) -> Result[(), Exit] waits {
     let model = match env.get(settings, "OPENROUTER_MODEL") {
         Ok(Some(name)) => string.from(name),
-        _ => string.from(notes.main.LIVE_MODEL),
+        Ok(None) | Error(..) => string.from(notes.main.LIVE_MODEL),
     }
     connect_provider(
         Host(
@@ -367,11 +373,15 @@ fn responses_session(data: Dir, scope: String) -> Result[(Dir, String, String), 
             }
             claim_responses(data, scope)?
         },
-        Error(_) => return Error("Could not read the Responses binding."),
+        Error(
+            std.file.Io(Denied | Exists | Closed | Other(..) | NoSpace) | std.file.NotUtf8,
+        ) => return Error("Could not read the Responses binding."),
     }
     match std.dir.create_dir(data, "session") {
         Ok(()) | Error(Exists) => {},
-        Error(_) => return Error("Could not create the session directory."),
+        Error(
+            NotFound | Denied | Closed | Other(..) | NoSpace,
+        ) => return Error("Could not create the session directory."),
     }
     let session = std.dir.narrow(data, "session") ?=> |_| "Could not open the session directory."
     Ok((session, string.from(project), string.from(model)))
@@ -515,7 +525,16 @@ fn submit_on_pin(
         Ok(runner.client.Replied(answer: Returned(Ok(Placed(_))), ..)) => Ok(proof.version),
         Ok(runner.client.Replied(answer: Returned(Ok(Queued(_))), ..)) => Ok(proof.version),
         Ok(runner.client.Replied(answer: Returned(Ok(Joined(_))), ..)) => Ok(proof.version),
-        _ => {
+        Ok(
+            Replied(
+                answer: runner.client.Returned(Ok(lash.Applied) | Error(..))
+                    | runner.client.Failed(..)
+                    | runner.client.Refused(..)
+                    | runner.client.Abandoned,
+                version: _,
+            ),
+        )
+            | Error(..) => {
             lash.gateway.unpin(d, id, pin_name(id)) ?=> |_| "Could not release the rejected pin."
             Error("Could not submit on the pinned fork base.")
         },
@@ -541,7 +560,25 @@ fn cache_diff(d: lash.gateway.Door, id: u64) -> Result[lash.CacheDiff, String] w
             Place(
                 PinMismatch(expected, actual),
             ) => "Expected fork base \(expected), found \(actual).",
-            _ => "Could not project the accepted fork base.",
+            lash.gateway.Unknown
+                | lash.gateway.CatalogFull
+                | lash.gateway.QuotaFull
+                | lash.gateway.Denied
+                | lash.gateway.Place(
+                    platform.local.Unknown
+                        | platform.local.Exists
+                        | platform.local.CatalogFull
+                        | platform.local.QuotaFull
+                        | platform.local.LocalCapacity
+                        | platform.local.Busy
+                        | platform.local.Retiring
+                        | platform.local.Denied
+                        | platform.local.NotCurrent
+                        | platform.local.Stopping
+                        | platform.local.OutcomeUnknown
+                        | platform.local.Configuration,
+                )
+                | lash.gateway.Stopping => "Could not project the accepted fork base.",
         }
     let codec: std.codec.Codec[lash.CacheDiff] = std.codec.of()
     let diff = std.codec.decode(codec, raw) ?=> |_| "Could not decode the cache diff."
@@ -666,7 +703,31 @@ fn clear_pin(d: lash.gateway.Door, id: u64) -> Result[(), String] waits {
     match lash.gateway.unpin(d, id, pin_name(id)) {
         Ok(()) => Ok(()),
         Error(Place(PinAbsent(_))) => Ok(()),
-        Error(_) => Error("Could not release the fork's base."),
+        Error(
+            lash.gateway.Unknown
+                | lash.gateway.CatalogFull
+                | lash.gateway.QuotaFull
+                | lash.gateway.Full
+                | lash.gateway.Asleep
+                | lash.gateway.Denied
+                | lash.gateway.Place(
+                    platform.local.Unknown
+                        | platform.local.Exists
+                        | platform.local.CatalogFull
+                        | platform.local.QuotaFull
+                        | platform.local.LocalCapacity
+                        | platform.local.Busy
+                        | platform.local.Retiring
+                        | platform.local.Denied
+                        | platform.local.NotCurrent
+                        | platform.local.Failed(..)
+                        | platform.local.Stopping
+                        | platform.local.OutcomeUnknown
+                        | platform.local.Configuration
+                        | platform.local.PinMismatch(..),
+                )
+                | lash.gateway.Stopping,
+        ) => Error("Could not release the fork's base."),
     }
 }
 

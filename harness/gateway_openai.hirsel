@@ -25,7 +25,7 @@ pub fn verified_openai(
         let mut keys: List[std.jwt.HmacKey] = list.new()
         list.push(mut keys, std.jwt.hmac_key(secret.share(jwt_key)))
         let rules = std.jwt.Rules(
-            allow: std.jwt.Allow(first: Hs256, rest: list.new()),
+            allow: std.jwt.allow(Hs256),
             now_secs: host.wall_ms(clock) / 1000u64,
             leeway_secs: 5u64,
             require_exp: true,
@@ -123,7 +123,7 @@ fn normalized_content(x: std.json.Json) -> Result[String, u16] {
             }
             Ok(take out)
         },
-        _ => Error(400u16),
+        std.json.False | std.json.True | std.json.Num(..) | std.json.Obj(..) => Error(400u16),
     }
 }
 
@@ -521,7 +521,26 @@ pub fn fold_rows(
             AssistantEvent(take text, take calls, take usage) => {
                 SettledAssistantEvent(take text, take calls, take usage, "")
             },
-            take other => take other,
+            SettledAssistantEvent(
+                take text,
+                take calls,
+                take usage,
+                take stop,
+            ) => SettledAssistantEvent(take text, take calls, take usage, take stop),
+            OrderedAssistantEvent(
+                take text,
+                take calls,
+                take usage,
+                take stop,
+            ) => OrderedAssistantEvent(take text, take calls, take usage, take stop),
+            ToolEvent(
+                take id,
+                take name,
+                take summary,
+                failed,
+            ) => ToolEvent(take id, take name, take summary, failed),
+            Status(take text) => Status(take text),
+            Line(take kind, take text) => Line(take kind, take text),
         }
         match current {
             Line("user", text) => if text == lash.view_text(chat.prompt) && turn.user_pos == None {
@@ -589,7 +608,7 @@ pub fn fold_rows(
                     return false
                 }
             },
-            _ => (),
+            Status(_) | Line(..) | AssistantEvent(..) => (),
         }
     }
     true

@@ -55,7 +55,8 @@ fn crash_kick(
     )
     match take crashed {
         Ok(Aborted(_)) => (),
-        _ => fail("present: the crash committed")
+        Ok(store.Committed(..) | store.Failed(..) | store.Refused(..) | store.Stopped(..))
+            | Error(..) => fail("present: the crash committed")
     }
     result.unwrap(store.close(take db))
     result.unwrap(store.open(tasks, dir, clock, random, runner.triggers.law_options()))
@@ -80,7 +81,23 @@ fn recorded_p(mut db: store.Db) -> bool waits {
         Some(
             ToolResult(id, Returned(Inline(b)), shown),
         ) => id == "c1" && b == string.into_bytes("7") && shown.text == "P saw c1" && !shown.error,
-        _ => false,
+        None
+            | Some(
+                lash.User(..)
+                    | lash.Inform(..)
+                    | lash.Assistant(..)
+                    | lash.ToolResult(
+                        _,
+                        lash.Returned(lash.Blob(..))
+                            | lash.Failed(..)
+                            | lash.Denied(..)
+                            | lash.InDoubt
+                            | lash.Gone,
+                        _,
+                    )
+                    | lash.System(..)
+                    | lash.Note(..),
+            ) => false,
     }
 }
 
@@ -209,7 +226,15 @@ fn has_system_wire(dialect: provider.Dialect, r: lash.Request, expected: String)
         }
         match std.json.pointer(obj, path) {
             Some(Str(system)) => text.as_string(system) == expected,
-            _ => false,
+            None
+                | Some(
+                    std.json.Null
+                        | std.json.False
+                        | std.json.True
+                        | std.json.Num(..)
+                        | std.json.Arr(..)
+                        | std.json.Obj(..),
+                ) => false,
         }
     }
 }

@@ -130,7 +130,27 @@ fn test_gateway_live_fork_cache_diff(
             Place(Failed(take message)) => take message,
             Full => "route capacity",
             Asleep => "route asleep",
-            _ => "route refused",
+            gateway.Unknown
+                | gateway.CatalogFull
+                | gateway.QuotaFull
+                | gateway.Denied
+                | gateway.Place(
+                    platform.local.Unknown
+                        | platform.local.Exists
+                        | platform.local.CatalogFull
+                        | platform.local.QuotaFull
+                        | platform.local.LocalCapacity
+                        | platform.local.Busy
+                        | platform.local.Retiring
+                        | platform.local.Denied
+                        | platform.local.NotCurrent
+                        | platform.local.Stopping
+                        | platform.local.OutcomeUnknown
+                        | platform.local.Configuration
+                        | platform.local.PinAbsent(..)
+                        | platform.local.PinMismatch(..),
+                )
+                | gateway.Stopping => "route refused",
         }
     let proof = lash.gateway.set_pin(door, id, "accepted-base") ?=> |_| "live pin"
     let read = platform.local.PinRead(arg: list.new(), read: code.describe(pin_projection))

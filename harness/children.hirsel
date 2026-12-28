@@ -199,6 +199,17 @@ fn child_run(tx: store.Tx, h: Handles, key: EffectKey) -> Result[Run, Refused] {
     Error(NotAllowed)
 }
 
+// None when access was denied. Any other refusal stops the caller.
+fn permitted[T](take r: Result[T, Refused]) -> Result[Option[T], Refused] {
+    if let Error(NotAllowed) = r {
+        return Ok(None)
+    }
+    match take r {
+        Ok(take v) => Ok(Some(take v)),
+        Error(take why) => Error(take why),
+    }
+}
+
 fn parent_live(mut tx: store.Tx, h: Handles, parent: EffectKey) -> Result[Effect, Refused] {
     let at = now(mut tx)
     parent_reachable(tx, h, parent, Some(at))
@@ -269,7 +280,13 @@ fn authorize_child_dispatch[G: send, App: inert + send](
     )
     match ran {
         Ok(Seen(store.Seen(value: Ok(true), ..))) => true,
-        _ => false,
+        Ok(
+            Seen(Seen(value: Ok(..) | Error(..), version: _, reads: _))
+                | store.Failed(..)
+                | store.Refused(..)
+                | store.Stopped(..),
+        )
+            | Error(..) => false,
     }
 }
 
@@ -576,10 +593,8 @@ fn admit_queued_child[G: send, App: inert + send](
     if !can_start_child(tx, tables, root)? {
         return Ok(false)
     }
-    let e = match parent_live(mut tx, h, parent) {
-        Ok(take live) => take live,
-        Error(NotAllowed) => return Ok(false),
-        Error(take why) => return Error(take why),
+    let Some(take e) = permitted(parent_live(mut tx, h, parent))? else {
+        return Ok(false)
     }
     let original = child_run(tx, h, key)?
     let given = Call(
@@ -592,7 +607,7 @@ fn admit_queued_child[G: send, App: inert + send](
         Some(
             take selected,
         ) if child_identity(selected) == owner.tool_identity => Some(take selected),
-        _ => None,
+        None | Some(_) => None,
     }
     let member = admit_member(
         mut tx,
@@ -623,7 +638,7 @@ fn approved_child(
     Ok(
         match decision {
             Some(Decided(saved, true)) => saved == expected,
-            _ => false,
+            None | Some(lash.Open(..) | lash.Decided(..) | lash.Expired | lash.Revoked) => false,
         },
     )
 }
@@ -671,7 +686,7 @@ fn check_child_policy[G: send, App: inert + send](
 fn same_args(a: Payload, b: Payload) -> bool {
     match (view a, view b) {
         (Inline(left), Inline(right)) => left == right,
-        _ => false,
+        (lash.Inline(..) | lash.Blob(..), lash.Inline(..) | lash.Blob(..)) => false,
     }
 }
 
@@ -686,11 +701,10 @@ fn child_grant[G: send, App: inert + send](
     let Some(owner) = owning_child(tx, h, key)? else {
         return Ok(true)
     }
-    match parent_live(mut tx, h, owner.parent) {
-        Ok(parent) => check_child_policy(tx, h, a, key, parent, member, owner, allow_hold),
-        Error(NotAllowed) => Ok(false),
-        Error(take why) => Error(take why),
+    let Some(take parent) = permitted(parent_live(mut tx, h, owner.parent))? else {
+        return Ok(false)
     }
+    check_child_policy(tx, h, a, key, parent, member, owner, allow_hold)
 }
 
 fn child_projection[G: send, App: inert + send](
@@ -711,7 +725,7 @@ fn child_projection[G: send, App: inert + send](
     )
     match take ran {
         BoundedOk(take p) => Some(take p),
-        _ => None,
+        lash.BoundedOutOfBytes(..) | lash.BoundedOutOfSteps(..) | lash.BoundedFaulted => None,
     }
 }
 
@@ -748,7 +762,7 @@ fn child_receipt[G: send, App: inert + send](
                     Presented(text: take shown, error: false),
                 ) if string.byte_len(shown) <= CHILD_WIRE_LIMIT => (Succeeded, take shown),
                 Some(p) if string.byte_len(p.text) > CHILD_WIRE_LIMIT => (WireLimit, string.new()),
-                _ => (Denied, string.from("Tool result was withheld.")),
+                None | Some(..) => (Denied, string.from("Tool result was withheld.")),
             }
         } else {
             (Revoked, string.new())
@@ -797,7 +811,7 @@ fn review_delivery[G: send, App: inert + send](
         Revoked => Error(NotAllowed),
         Succeeded => check_disclosure(mut tx, h, a, key, delivery),
         Failed => check_disclosure(mut tx, h, a, key, delivery),
-        _ => Ok(()),
+        lash.Denied | lash.Gone | lash.InDoubt | lash.WireLimit => Ok(()),
     }
 }
 
@@ -897,12 +911,7 @@ pub fn finish_children[G: send, App: inert + send](
     let root = scope_root(mut tx, h, scope)?
     let tables = child_tables(h)?
     let parent = scope.parent
-    let reviewed = parent_live(mut tx, h, parent)
-    let mut valid = match take reviewed {
-        Ok(_) => true,
-        Error(NotAllowed) => false,
-        Error(take why) => return Error(take why),
-    }
+    let mut valid = option.is_some(permitted(parent_live(mut tx, h, parent))?)
     if consumed > root.sequence {
         return Error(Conflict)
     }
@@ -912,12 +921,8 @@ pub fn finish_children[G: send, App: inert + send](
         }
         if let Some(delivery) = owner.delivery {
             if delivery.sequence <= consumed {
-                match review_delivery(mut tx, h, a, key, delivery) {
-                    Ok(()) => (),
-                    Error(NotAllowed) => {
-                        valid = false
-                    },
-                    Error(take why) => return Error(take why),
+                if option.is_none(permitted(review_delivery(mut tx, h, a, key, delivery))?) {
+                    valid = false
                 }
             }
         }

@@ -1459,7 +1459,7 @@ fn put_active_run(
 ) -> Result[(), store.Error] {
     let existing_deadline: Option[RunDeadline] = match fetch_active_run(tx, h)? {
         Some(a) if a.id == id => a.deadline,
-        _ => None,
+        None | Some(..) => None,
     }
     put_active_run_with_deadline(mut tx, h, s, id, r, existing_deadline)
 }
@@ -1718,7 +1718,7 @@ pub fn export(
                     }
                     open = take rest
                 },
-                _ => (),
+                User(..) | Inform(..) | System(..) | Note(..) => (),
             }
             list.push(mut log, portable(take e))
         }
@@ -1756,7 +1756,7 @@ pub fn export(
                 }
                 open = take rest
             },
-            _ => (),
+            User(..) | Inform(..) | System(..) | Note(..) => (),
         }
         list.push(mut log, portable(take e))
     }

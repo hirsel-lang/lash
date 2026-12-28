@@ -111,14 +111,14 @@ type Watching {
 fn open(live: Receiver[()]) -> bool {
     match channel.try_receive(live) {
         Error(Empty) => true,
-        _ => false
+        Ok(..) | Error(Closed) => false
     }
 }
 
 fn producer_open(live: Inbox[()]) -> bool {
     match conn.try_receive(live) {
         Error(Empty) => true,
-        _ => false,
+        Ok(..) | Error(Closed | Capacity(..)) => false,
     }
 }
 

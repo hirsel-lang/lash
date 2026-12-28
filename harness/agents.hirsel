@@ -339,7 +339,10 @@ fn last_said(tx: store.Tx, h: Handles, s: Session) -> Result[String, Refused] {
                 }
             },
             Some(User(_)) => break,
-            _ => (),
+            None
+                | Some(
+                    lash.Inform(..) | lash.ToolResult(..) | lash.System(..) | lash.Note(..),
+                ) => (),
         }
     }
     Ok(string.new())
@@ -484,7 +487,7 @@ fn deliver_reply[G: send, App: inert + send, F](
             match go(port, AgentReply(to: take to, finish: take why, text: take text)) {
                 Ok(()) => Delivered,
                 Error(Unavailable) => NotYet,
-                Error(_) => Undeliverable,
+                Error(lash.BadArgs(..) | lash.Refused(..) | lash.TooLarge) => Undeliverable,
             }
         },
     }

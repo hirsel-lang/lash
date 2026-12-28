@@ -1097,7 +1097,22 @@ fn open_response(
     match std.http_client.finish_request(mut c, p.bounds.body_bytes) {
         Ok(()) => (),
         Error(TooLarge) => return Error(Rejected("response body exceeds its bound")),
-        Error(_) => return Error(StreamDropped("provider did not send a complete response head")),
+        Error(
+            std.http_client.InvalidRequest
+                | std.http_client.State
+                | std.http_client.NoSpace
+                | std.http_client.Connect(..)
+                | std.http_client.Write(..)
+                | std.http_client.Receive(..)
+                | std.http_client.MalformedHead
+                | std.http_client.UnsupportedSwitch
+                | std.http_client.BodyFraming
+                | std.http_client.TargetTooLarge
+                | std.http_client.FieldsTooLarge
+                | std.http_client.Deadline
+                | std.http_client.Cancelled
+                | std.http_client.PrematureEof,
+        ) => return Error(StreamDropped("provider did not send a complete response head")),
     }
     let (status, events, delay) = {
         let head = std.http_client.head(c)
@@ -1119,7 +1134,20 @@ fn read_body(mut c: std.http_client.Connection, max: u64) -> Result[Bytes, lash.
             },
             Error(TooLarge) => return Error(Rejected("response body exceeds its bound")),
             Error(
-                _,
+                std.http_client.InvalidRequest
+                    | std.http_client.State
+                    | std.http_client.NoSpace
+                    | std.http_client.Connect(..)
+                    | std.http_client.Write(..)
+                    | std.http_client.Receive(..)
+                    | std.http_client.MalformedHead
+                    | std.http_client.UnsupportedSwitch
+                    | std.http_client.BodyFraming
+                    | std.http_client.TargetTooLarge
+                    | std.http_client.FieldsTooLarge
+                    | std.http_client.Deadline
+                    | std.http_client.Cancelled
+                    | std.http_client.PrematureEof,
             ) => return Error(StreamDropped("provider did not send a complete response body")),
         }
     }
@@ -1183,7 +1211,22 @@ fn stream_chunk(
     match std.http_client.read(mut c, mut chunk) {
         Ok(n) => Ok(n),
         Error(TooLarge) => Error(Rejected("response body exceeds its bound")),
-        Error(_) => Error(StreamDropped("provider interrupted the response stream")),
+        Error(
+            std.http_client.InvalidRequest
+                | std.http_client.State
+                | std.http_client.NoSpace
+                | std.http_client.Connect(..)
+                | std.http_client.Write(..)
+                | std.http_client.Receive(..)
+                | std.http_client.MalformedHead
+                | std.http_client.UnsupportedSwitch
+                | std.http_client.BodyFraming
+                | std.http_client.TargetTooLarge
+                | std.http_client.FieldsTooLarge
+                | std.http_client.Deadline
+                | std.http_client.Cancelled
+                | std.http_client.PrematureEof,
+        ) => Error(StreamDropped("provider interrupted the response stream")),
     }
 }
 

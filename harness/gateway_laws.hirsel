@@ -146,7 +146,7 @@ fn scripted_model(
                     text_out = ""
                 }
             },
-            _ => (),
+            lash.Inform(..) | lash.Assistant(..) | lash.System(..) | lash.Note(..) => (),
         }
     }
     if last_user == "truncate it" {
@@ -614,7 +614,15 @@ fn call_routed[A: codec, R: codec](
     let lease = match lash.gateway.route(door, id) {
         Ok(take l) => take l,
         Error(Place(_)) => return Error(101u64),
-        Error(_) => return Error(100u64)
+        Error(
+            gateway.Unknown
+                | gateway.CatalogFull
+                | gateway.QuotaFull
+                | gateway.Full
+                | gateway.Asleep
+                | gateway.Denied
+                | gateway.Stopping,
+        ) => return Error(100u64)
     }
     let Some(dialer) = platform.local.dialer(lease) else {
         return Error(102u64)
@@ -646,7 +654,7 @@ fn call_routed[A: codec, R: codec](
         Ok(runner.fixture.Replied(answer: Returned(take r), ..)) => Ok((take r, next)),
         Ok(runner.fixture.Replied(answer: Failed(_), ..)) => Error(105u64),
         Ok(runner.fixture.Replied(answer: Refused(_), ..)) => Error(106u64),
-        Ok(_) => Error(107u64),
+        Ok(Replied(answer: runner.fixture.Abandoned, version: _)) => Error(107u64),
         Error(_) => Error(108u64),
     }
 }
@@ -851,7 +859,7 @@ pub fn law_wake_resumes_transcript(
     ) {
         Ok((Ok(Placed(_)), take next)) => take next,
         Error(n) => return n,
-        _ => return 3u64,
+        Ok((Ok(lash.Queued(..) | lash.Joined(..) | lash.Applied) | Error(..), _)) => return 3u64,
     }
     if !stopped(door, root, clock, id, 0u64, true) {
         return 4u64
@@ -883,7 +891,7 @@ pub fn law_wake_resumes_transcript(
         net,
     ) {
         Ok((Ok(Approved), _)) => (),
-        Ok(_) => return 7u64,
+        Ok((Ok(lash.Declined | lash.Lapsed) | Error(..), _)) => return 7u64,
         Error(n) => return n + 100u64,
     }
     if !stopped(door, root, clock, id, 1u64, true) {
@@ -1135,7 +1143,9 @@ fn test_agent_created_once_across_a_crash(
     ) {
         Ok((Ok(Placed(_)), _)) => (),
         Error(n) => return Error(n),
-        _ => return Error(3u64),
+        Ok(
+            (Ok(lash.Queued(..) | lash.Joined(..) | lash.Applied) | Error(..), _),
+        ) => return Error(3u64),
     }
     let _ = channel.receive(was_created) ?=> |_| 4u64
     // The cut: a client left open on the place makes its stop end Forced at the grace
@@ -1168,7 +1178,17 @@ fn test_agent_created_once_across_a_crash(
             Error(
                 Closed,
             ) if host.mono_ns(clock) < seated_by => std.clock.sleep_ns(clock, 1000000u64),
-            Error(_) => return Error(8u64)
+            Error(
+                runner.fixture.Deadline(..)
+                    | runner.fixture.Closed
+                    | runner.fixture.Protocol(..)
+                    | runner.fixture.Decode(..)
+                    | runner.fixture.CallerChanged
+                    | runner.fixture.Full(..)
+                    | runner.fixture.Underfunded(..)
+                    | runner.fixture.WindowRefused(..)
+                    | runner.fixture.SubscriptionEnded(..),
+            ) => return Error(8u64)
         }
     }
     let lingering = option.unwrap(take seated)
@@ -1178,7 +1198,8 @@ fn test_agent_created_once_across_a_crash(
     match take unloaded {
         Ok(u) => match u.ended {
             Ok(Forced(_)) => (),
-            _ => return Error(9u64)
+            Ok(runner.Stopped(..) | runner.Unstarted | runner.Deposed(..))
+                | Error(..) => return Error(9u64)
         },
         Error(_) => return Error(10u64),
     }

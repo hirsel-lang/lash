@@ -98,7 +98,8 @@ fn answered_calls(
     )
     match take filled {
         Ok(Committed(_)) => (),
-        _ => fail("answered: fill did not commit")
+        Ok(store.Aborted(..) | store.Failed(..) | store.Refused(..) | store.Stopped(..))
+            | Error(..) => fail("answered: fill did not commit")
     }
     take db
 }
@@ -127,7 +128,8 @@ fn put_file(mut db: store.Db, take path: String, take text: String) -> () waits 
     )
     match take ran {
         Ok(Committed(_)) => (),
-        _ => fail("put_file: did not commit")
+        Ok(store.Aborted(..) | store.Failed(..) | store.Refused(..) | store.Stopped(..))
+            | Error(..) => fail("put_file: did not commit")
     }
 }
 
@@ -194,7 +196,17 @@ fn law_release_proposal_settles(
     kick(mut db2, a)
     let parked = match member(mut db2) {
         Parked(_) => true,
-        _ => false
+        lash.Pending
+            | lash.Held
+            | lash.Sealed
+            | lash.Dispatched(..)
+            | lash.Settled(..)
+            | lash.Doubted
+            | lash.ModelAt(..)
+            | lash.SummaryAt(..)
+            | lash.ToolAt(..)
+            | lash.Retrieving(..)
+            | lash.Cleaning(..) => false
     }
     let reopened = result.unwrap(store.bind_declaration(mut db2, Open, lash.declare_tables))
     let t2 = view reopened.source
@@ -251,16 +263,33 @@ fn law_release_proposal_settles(
     }
     let first = match release.publish_step(mut db2, h, a, w, id, target, fates) {
         Ok(Decided(Rejected(why))) => why == reason,
-        _ => false
+        Ok(
+            release.Idle
+                | release.Outstanding(..)
+                | release.Decided(release.Filed | release.Published(..)),
+        )
+            | Error(..) => false
     }
     let again = match release.publish_step(mut db2, h, a, w, id, target, fates) {
         Ok(Idle) => true,
-        _ => false
+        Ok(release.Outstanding(..) | release.Decided(..)) | Error(..) => false
     }
     let shown = match result
         .unwrap(lash.read_entry(result.unwrap(store.reader(db2)), store.snapshot(db2), h, 2u64)) {
         Some(ToolResult(c, Failed(why), _)) => c == "c1" && why == reason,
-        _ => false,
+        None
+            | Some(
+                lash.User(..)
+                    | lash.Inform(..)
+                    | lash.Assistant(..)
+                    | lash.ToolResult(
+                        _,
+                        lash.Returned(..) | lash.Denied(..) | lash.InDoubt | lash.Gone,
+                        _,
+                    )
+                    | lash.System(..)
+                    | lash.Note(..),
+            ) => false,
     }
     let none_left = list
         .len(result
@@ -337,7 +366,8 @@ fn projecting(mut db: store.Db, a: lash.Agent[Grants, ()]) -> lash.Projection wa
     )
     match take ran {
         Ok(Committed(store.Done(value: take p, ..))) => take p,
-        _ => fail("project: transaction failed")
+        Ok(store.Aborted(..) | store.Failed(..) | store.Refused(..) | store.Stopped(..))
+            | Error(..) => fail("project: transaction failed")
     }
 }
 
@@ -552,8 +582,9 @@ fn fork_projection_steps(mut db: store.Db) -> u64 waits {
             Ok(Error(Overran)) => {
                 low = mid + 1
             },
-            Ok(take got) => {
-                if !fork_diff_is(got, Some("s1"), sections) {
+            Ok(Error(Store(_) | Projection(_))) => fail("fork depth: cache diff failed"),
+            Ok(Ok(take got)) => {
+                if !fork_diff_is(Ok(take got), Some("s1"), sections) {
                     fail("fork depth: incorrect cache diff")
                 }
                 high = mid

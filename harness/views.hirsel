@@ -163,7 +163,11 @@ fn line(tx: store.Tx, h: Handles, at: u64, e: Entry) -> Result[Option[View], Ref
                         | Denied(_)
                         | InDoubt
                         | Gone if string.byte_len(shown.text) < 256u64 => clone(shown.text),
-                    _ => string.new(),
+                    lash.Returned(lash.Inline(..) | lash.Blob(..))
+                        | lash.Failed(..)
+                        | lash.Denied(..)
+                        | lash.InDoubt
+                        | lash.Gone => string.new(),
                 }
                 Some(ToolEvent(
                     clone(id),
@@ -172,7 +176,7 @@ fn line(tx: store.Tx, h: Handles, at: u64, e: Entry) -> Result[Option[View], Ref
                     shown.error,
                 ))
             },
-            _ => None,
+            lash.System(..) | lash.Note(..) => None,
         },
     )
 }
@@ -207,7 +211,10 @@ fn shown_tool_name(tx: store.Tx, h: Handles, at: u64, id: String) -> Result[Stri
                 break
             },
             Some(User(_)) => break,
-            _ => (),
+            None
+                | Some(
+                    lash.Inform(..) | lash.ToolResult(..) | lash.System(..) | lash.Note(..),
+                ) => (),
         }
     }
     Ok(string.new())
@@ -266,7 +273,8 @@ pub fn native_line(take v: View) -> View {
             take summary,
             error,
         ) => ToolEvent(take id, take name, take summary, error),
-        take other => take other,
+        Status(take text) => Status(take text),
+        Line(take kind, take text) => Line(take kind, take text),
     }
 }
 
@@ -296,7 +304,22 @@ fn session_status(tx: store.Tx, h: Handles) -> Result[String, store.Error] {
         }
         return match fetch_run(tx, h, s.next_run - 1u64)? {
             Some(Run(phase: Finished(why), ..)) => Ok(finish_status(why)),
-            _ => Ok("idle"),
+            None
+                | Some(
+                    Run(
+                        caller: _,
+                        phase: lash.Preparing
+                            | lash.Summarizing
+                            | lash.AwaitingModel(..)
+                            | lash.AnswerReady(..)
+                            | lash.AwaitingRound(..),
+                        round: _,
+                        rounds_left: _,
+                        stalled: _,
+                        restore_narrow: _,
+                        spend: _,
+                    ),
+                ) => Ok("idle"),
         }
     }
     let Some(run) = fetch_run(tx, h, id)? else {
@@ -338,7 +361,11 @@ fn session_status(tx: store.Tx, h: Handles) -> Result[String, store.Error] {
                         Held | Parked(_) => {
                             open = true
                         },
-                        _ => {
+                        lash.Pending
+                            | lash.Sealed
+                            | lash.Dispatched(..)
+                            | lash.Retrieving(..)
+                            | lash.Cleaning(..) => {
                             open = true
                             working = true
                         },
@@ -451,7 +478,7 @@ pub fn reader_allowed(tx: store.Tx, h: Handles, caller: store.Caller) -> Result[
     Ok(
         match store.fetch(tx, h.readers, key) {
             Ok(Some(true)) => true,
-            _ => false,
+            Ok(None | Some(..)) | Error(..) => false,
         },
     )
 }

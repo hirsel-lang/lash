@@ -23,7 +23,7 @@ fn read_request(mut r: ReadHalf, f: Front) -> Result[Request, u16] waits {
     let initial = match std.http.reader_framing(reader) {
         Empty => 0u64,
         ContentLength(n) => n,
-        _ => order.min(f.body_max, 8192u64),
+        std.http.Chunked | std.http.CloseDelimited => order.min(f.body_max, 8192u64),
     }
     let mut payload: Bytes = list.new()
     // The reader needs spare capacity even to report the framed end.

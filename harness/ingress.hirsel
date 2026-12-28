@@ -285,7 +285,7 @@ fn boundary[G: send, App: inert + send](
                 (clone(text), None)
             },
             NoTools(text) => (clone(text), Some(replace(mut s.tools_narrow, Only(list.new())))),
-            _ => continue,
+            lash.Command(..) => continue,
         }
         {
             let _ = kept(store.delete(mut tx, h.ingress, seq))?

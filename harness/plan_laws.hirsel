@@ -198,7 +198,17 @@ fn first_settlement(
     }
     let published = match e.phase {
         ModelAt(_) => true,
-        _ => false,
+        lash.Pending
+            | lash.Held
+            | lash.Parked(..)
+            | lash.Sealed
+            | lash.Dispatched(..)
+            | lash.Settled(..)
+            | lash.Doubted
+            | lash.SummaryAt(..)
+            | lash.ToolAt(..)
+            | lash.Retrieving(..)
+            | lash.Cleaning(..) => false,
     }
     let paused = match lash.plan_stop(tx, h, alice(), None)? {
         Some((stop, _, _)) => stop == k,
@@ -456,7 +466,8 @@ fn plan_round(
             match result1 {
                 Ok(Ok(Stopped(_))) => (),
                 Ok(Ok(Forced(_))) if interrupt_tool => (),
-                _ => return Error("plan Runner stop"),
+                Ok(Ok(runner.Unstarted | runner.Forced(..) | runner.Deposed(..)) | Error(..))
+                    | Error(..) => return Error("plan Runner stop"),
             }
             if observed != calls {
                 return Error("unexpected tool executions")

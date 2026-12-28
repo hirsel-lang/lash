@@ -191,7 +191,7 @@ fn unique_tool_members(x: std.json.Json) -> bool {
                 }
             }
         },
-        _ => (),
+        std.json.Null | std.json.False | std.json.True | std.json.Num(..) | std.json.Str(..) => (),
     }
     true
 }
