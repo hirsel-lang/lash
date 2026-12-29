@@ -906,6 +906,8 @@ fn race_advance(
 
 fn race_effect(
     g: Grants,
+    _reader: store.Reader,
+    _snapshot: store.Snapshot,
     caller: store.Caller,
     take key: lash.EffectKey,
 ) -> Result[lash.Worked, Capacity] waits {
@@ -2316,6 +2318,8 @@ fn tight_parallel_advance(
 
 fn tight_parallel_effect(
     g: Grants,
+    _reader: store.Reader,
+    _snapshot: store.Snapshot,
     caller: store.Caller,
     take key: lash.EffectKey,
 ) -> Result[lash.Worked, Capacity] waits {
@@ -2612,6 +2616,8 @@ fn gate_limit_advance(
 
 fn gate_limit_effect(
     g: Grants,
+    _reader: store.Reader,
+    _snapshot: store.Snapshot,
     caller: store.Caller,
     take key: lash.EffectKey,
 ) -> Result[lash.Worked, Capacity] waits {

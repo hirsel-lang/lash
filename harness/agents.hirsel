@@ -182,7 +182,7 @@ pub fn add_agent_tools[G: send, App: inert + send](
     )
 }
 
-fn agent_args[A: codec](raw: Bytes) -> Result[A, String] {
+fn agent_args[A: codec + buildable](raw: Bytes) -> Result[A, String] {
     let format: std.json.Format[A] = std.json.interop(RejectUnknown) ?=> |_| "agent tool format"
     let args = std.json.decode_typed(format, clone(raw), INLINE_LIMIT) ?=> |_| "invalid arguments"
     Ok(take args)

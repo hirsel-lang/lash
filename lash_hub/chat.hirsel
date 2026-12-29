@@ -386,6 +386,8 @@ fn route(job: ChatJob, mut binding: Chat) -> Result[bool, u16] waits {
             match lash.inspect_session(job.app.sessions, generation, root, Some(clone(expected))) {
                 Ok(_) => (),
                 Error(Gone) | Error(Conflict) | Error(Denied) => return Error(409u16),
+                Error(Unserved(..)) => return Error(503u16),
+                Error(HostFull) => return Error(503u16),
                 Error(
                     Full(..)
                         | Unavailable

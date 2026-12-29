@@ -1,4 +1,4 @@
-type NativeStatus: codec {
+type NativeStatus: codec + readable {
     status: String,
 }
 

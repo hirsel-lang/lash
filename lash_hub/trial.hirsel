@@ -17,7 +17,7 @@ const TRIAL_PROMPT_BYTES: u64 = 65536u64
 
 const TRIAL_RECORD_BYTES: u64 = 4194304u64
 
-type TrialRequest: codec + send {
+type TrialRequest: codec + buildable + send {
     trial: String,
     fixture: notes.main.Fixture,
     prompt: String,
@@ -36,19 +36,19 @@ type TrialJob: send {
     request: TrialRequest,
 }
 
-type TrialAccepted: codec + send {
+type TrialAccepted: codec + readable + send {
     trial: String,
     state: String,
 }
 
-type TrialFixture: codec + send {
+type TrialFixture: codec + readable + send {
     name: String,
     digest: String,
     notes: u64,
     version: u64,
 }
 
-type TrialUsage: codec + send {
+type TrialUsage: codec + readable + send {
     input: u64,
     output: u64,
     cache_read: u64,
@@ -56,12 +56,12 @@ type TrialUsage: codec + send {
     reasoning: u64,
 }
 
-type HeldCall: codec + send {
+type HeldCall: codec + readable + send {
     name: String,
     args: String,
 }
 
-type ArmRecord: codec + send {
+type ArmRecord: codec + readable + send {
     index: u64,
     profile: String,
     bound: String,
@@ -93,7 +93,7 @@ type TrialRecord: codec + send {
     report: TrialReport,
 }
 
-type TrialReport: codec + send {
+type TrialReport: codec + readable + send {
     trial: String,
     state: String,
     failure: String,

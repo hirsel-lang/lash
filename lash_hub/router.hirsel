@@ -31,7 +31,7 @@ type Chat: codec + send {
     branches: List[Branch],
 }
 
-type ForkEdge: codec + send {
+type ForkEdge: codec + readable + send {
     parent: String,
     cut: u64,
     child: String,

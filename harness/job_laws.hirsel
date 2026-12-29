@@ -229,6 +229,8 @@ fn bg_advance(
 
 fn bg_effect(
     g: Grants,
+    _reader: store.Reader,
+    _snapshot: store.Snapshot,
     caller: store.Caller,
     take key: lash.EffectKey,
 ) -> Result[lash.Worked, Capacity] waits {
@@ -281,6 +283,8 @@ fn late_advance(
 
 fn late_effect(
     g: Grants,
+    _reader: store.Reader,
+    _snapshot: store.Snapshot,
     caller: store.Caller,
     take key: lash.EffectKey,
 ) -> Result[lash.Worked, Capacity] waits {

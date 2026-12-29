@@ -67,7 +67,7 @@ fn scripted_downs(take watch: ScriptedWatch) -> () waits {
     }
 }
 
-type ScriptedControl: codec {
+type ScriptedControl: codec + buildable {
     action: String,
     credential: String
 }

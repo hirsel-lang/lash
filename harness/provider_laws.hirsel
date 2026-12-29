@@ -1027,6 +1027,8 @@ fn retry_model(
 
 fn retry_entry(
     clock: Clock,
+    _reader: store.Reader,
+    _snapshot: store.Snapshot,
     caller: store.Caller,
     take key: lash.EffectKey,
 ) -> Result[(), Capacity] waits {

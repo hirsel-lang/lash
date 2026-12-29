@@ -211,13 +211,13 @@ pub fn parse_chat(payload: Bytes) -> Result[ChatRequest, u16] {
     }
 }
 
-type OpenAiError: codec {
+type OpenAiError: codec + readable {
     message: String,
     type: String,
     code: String,
 }
 
-pub type ErrorReply: codec {
+pub type ErrorReply: codec + readable {
     error: OpenAiError
 }
 
@@ -354,27 +354,27 @@ pub fn new_turn(clock: Clock, random: Random, from: u64) -> OpenAiTurn waits {
     )
 }
 
-type Delta: codec {
+type Delta: codec + readable {
     role: Option[String],
     content: Option[String],
     reasoning_content: Option[String],
 }
 
-type ChunkChoice: codec {
+type ChunkChoice: codec + readable {
     index: u64,
     delta: Delta,
     finish_reason: Option[String],
 }
 
-type PromptDetails: codec + send {
+type PromptDetails: codec + readable + send {
     cached_tokens: u64
 }
 
-type CompletionDetails: codec + send {
+type CompletionDetails: codec + readable + send {
     reasoning_tokens: u64
 }
 
-type WireUsage: codec + send {
+type WireUsage: codec + readable + send {
     prompt_tokens: u64,
     completion_tokens: u64,
     total_tokens: u64,
@@ -382,7 +382,7 @@ type WireUsage: codec + send {
     completion_tokens_details: CompletionDetails,
 }
 
-type Chunk: codec {
+type Chunk: codec + readable {
     id: String,
     object: String,
     created: u64,
@@ -391,18 +391,18 @@ type Chunk: codec {
     usage: Option[WireUsage],
 }
 
-type WireMessage: codec + send {
+type WireMessage: codec + readable + send {
     role: String,
     content: String
 }
 
-type ChatChoice: codec + send {
+type ChatChoice: codec + readable + send {
     index: u64,
     message: WireMessage,
     finish_reason: String
 }
 
-pub type Completion: codec + send {
+pub type Completion: codec + readable + send {
     id: String,
     object: String,
     created: u64,

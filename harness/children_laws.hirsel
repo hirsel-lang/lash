@@ -139,6 +139,8 @@ fn composed_settle(
 
 fn composed_effect(
     g: Grants,
+    _reader: store.Reader,
+    _snapshot: store.Snapshot,
     caller: store.Caller,
     take key: lash.EffectKey,
 ) -> Result[lash.Worked, Capacity] waits {
@@ -229,6 +231,8 @@ fn same_child(d: lash.ChildDelivery, child: lash.ChildId) -> bool {
 
 fn composed_drive(
     g: Grants,
+    _reader: store.Reader,
+    _snapshot: store.Snapshot,
     caller: store.Caller,
     take key: lash.EffectKey,
 ) -> Result[lash.Worked, Capacity] waits {

@@ -460,6 +460,7 @@ fn publish_refusal(take why: places.PublishRefused) -> Progress {
             None => Outstanding(Publishing(Full(take limit))),
         },
         Gone => Outstanding(Publishing(Gone)),
+        BuildUnavailable(take text) => Outstanding(Publishing(BuildUnavailable(take text))),
         InDoubt => Outstanding(Publishing(InDoubt)),
         Busy => Outstanding(Publishing(Busy)),
         Unavailable => Outstanding(Publishing(Unavailable)),

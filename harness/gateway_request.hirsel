@@ -201,16 +201,21 @@ fn reply_wire(
     )
 }
 
-fn json_reply[V: codec](mut w: WriteHalf, f: Front, status: u16, v: V) -> () waits {
+fn json_reply[V: codec + readable](mut w: WriteHalf, f: Front, status: u16, v: V) -> () waits {
     json_reply_with(mut w, f, status, v, false)
 }
 
-fn committed_json_reply[V: codec](mut w: WriteHalf, f: Front, status: u16, v: V) -> () waits {
+fn committed_json_reply[V: codec + readable](
+    mut w: WriteHalf,
+    f: Front,
+    status: u16,
+    v: V,
+) -> () waits {
     json_reply_with(mut w, f, status, v, true)
 }
 
 // A value the JSON writer refuses still answers 500 with the attempt's commitment.
-fn json_reply_with[V: codec](
+fn json_reply_with[V: codec + readable](
     mut w: WriteHalf,
     f: Front,
     status: u16,
@@ -225,7 +230,7 @@ fn json_reply_with[V: codec](
     }
 }
 
-fn json_text[V: codec](v: V) -> Option[String] {
+fn json_text[V: codec + readable](v: V) -> Option[String] {
     let Ok(
         format,
     ) = (std.json.interop(IgnoreUnknown) : Result[std.json.Format[V], std.json.TypedError]) else {
@@ -238,7 +243,7 @@ fn json_text[V: codec](v: V) -> Option[String] {
     }
 }
 
-fn json_body[V: codec](req: Request, f: Front) -> Option[V] {
+fn json_body[V: codec + buildable](req: Request, f: Front) -> Option[V] {
     let Ok(
         format,
     ) = (std.json.interop(IgnoreUnknown) : Result[std.json.Format[V], std.json.TypedError]) else {

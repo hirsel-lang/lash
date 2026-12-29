@@ -28,7 +28,10 @@ fn connect(app: App) -> App {
     )
 }
 
-fn json[T: codec](status: u16, value: T) -> Result[std.http.Outcome, std.http.HandlerError] {
+fn json[T: codec + readable](
+    status: u16,
+    value: T,
+) -> Result[std.http.Outcome, std.http.HandlerError] {
     let codec: std.json.Format[T] = result.unwrap(std.json.interop(IgnoreUnknown))
     let response = std.http.response_typed(status, codec, value) ?=> |_| InvalidStream
     Ok(Reply(take response))
@@ -446,6 +449,7 @@ fn place_setup(
         random,
         stop: runner.Stop(lag_ms: 0u64, grace_ms: 2000u64),
         idle: None,
+        errors: None,
     ))
 }
 

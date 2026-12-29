@@ -66,10 +66,10 @@ pkg_v1.Package(
             Published(
                 package: "hirsel.ai/mcp",
                 major: 2,
-                root: "sha256:60c22c33b9c729b62cde27f074eef21d06802be9a3bc25f04b0898ac0e4ce4ae",
+                root: "sha256:d50fb64cc5fad07ee415779e488bc36e4a16c99ee4bdfeb3433126d80c3bbe67",
                 locator: Git(
                     url: "https://github.com/hirsel-lang/mcp",
-                    rev: "ef703c2417d40ab91369ad4c156ebb7fb65f5da8",
+                    rev: "96e4664bb56929cf09e41733ae52884c1795cf40",
                 ),
                 authority: [Dir, Net, Clock, Random, Stdout, Stderr, Stdin, Tasks, Args, Secret],
             ),
@@ -143,12 +143,26 @@ pkg_v1.Package(
             ("gateway_http_test.hirsel", "gateway_http"),
         ],
         root_limit: Some(335544320),
-        grants: [Clock, Random, Telemetry, Tasks, Env(["HIRSEL_TEST_SIM_SEED"]), Dir("."), Net(
-            Listen(cidr: "127.0.0.0/8", first_port: 0, last_port: 65535)), Net(
-            Connect(cidr: "127.0.0.0/8", first_port: 0, last_port: 65535))],
-        runs: [("hirsel.ai/lash@2/laws/test_place_session_meter", TestRun(
-            place_seed: Some(PlaceSeed(key: b"\x06tenant\x07session",
-                body: b"\x08\x00\x00\x00scripted\x00\x00\x00\x00\x01\x00\x00\x00\x00\x03\x00\x00\x00law\x00\x00\x00\x00\x20\x00\x00\x00\xe3\xb0\xc4B\x98\xfc\x1c\x14\x9a\xfb\xf4\xc8\x99o\xb9\x24\x27\xaeA\xe4d\x9b\x93L\xa4\x95\x99\x1bxR\xb8U\x00\x00\x00\x00")),
-        ))],
+        grants: [
+            Clock,
+            Random,
+            Telemetry,
+            Tasks,
+            Env(["HIRSEL_TEST_SIM_SEED"]),
+            Dir("."),
+            Net(Listen(cidr: "127.0.0.0/8", first_port: 0, last_port: 65535)),
+            Net(Connect(cidr: "127.0.0.0/8", first_port: 0, last_port: 65535)),
+        ],
+        runs: [
+            (
+                "hirsel.ai/lash@2/laws/test_place_session_meter",
+                TestRun(
+                    place_seed: Some(PlaceSeed(
+                        key: b"\x06tenant\x07session",
+                        body: b"\x08\x00\x00\x00scripted\x00\x00\x00\x00\x01\x00\x00\x00\x00\x03\x00\x00\x00law\x00\x00\x00\x00\x20\x00\x00\x00\xe3\xb0\xc4B\x98\xfc\x1c\x14\x9a\xfb\xf4\xc8\x99o\xb9\x24\x27\xaeA\xe4d\x9b\x93L\xa4\x95\x99\x1bxR\xb8U\x00\x00\x00\x00",
+                    )),
+                ),
+            ),
+        ],
     )),
 )

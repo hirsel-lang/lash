@@ -1,3 +1,11 @@
 pkg_v1.Workspace(
-    members: ["harness", "harness/serve", "harness/ts-client/gateway", "notes", "lash_session", "lash_hub"],
+    apps: [("app.hirsel", "lash")],
+    members: [
+        "harness",
+        "harness/serve",
+        "harness/ts-client/gateway",
+        "notes",
+        "lash_session",
+        "lash_hub",
+    ],
 )

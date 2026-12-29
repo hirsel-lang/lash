@@ -345,6 +345,8 @@ fn advance(
 
 fn effect(
     g: Grants,
+    _reader: store.Reader,
+    _snapshot: store.Snapshot,
     caller: store.Caller,
     take key: lash.EffectKey,
 ) -> Result[lash.Worked, Capacity] waits {

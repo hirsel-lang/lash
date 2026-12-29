@@ -249,6 +249,8 @@ fn advance(
 
 fn effect(
     g: Grants,
+    _reader: store.Reader,
+    _snapshot: store.Snapshot,
     caller: store.Caller,
     take key: lash.EffectKey,
 ) -> Result[lash.Worked, Capacity] waits {
@@ -2409,6 +2411,8 @@ fn matrix_action(
 
 fn matrix_effect(
     g: Grants,
+    _reader: store.Reader,
+    _snapshot: store.Snapshot,
     caller: store.Caller,
     take key: lash.EffectKey,
 ) -> Result[lash.Worked, Capacity] waits {
@@ -2838,7 +2842,8 @@ fn stored_blob(
                         | runner.triggers.Returned(..)
                         | runner.triggers.Gone
                         | runner.triggers.Cancelled
-                        | runner.triggers.ReplyMax(..),
+                        | runner.triggers.ReplyMax(..)
+                        | runner.triggers.ArgumentLimit(..),
                 ) => (),
         }
     }

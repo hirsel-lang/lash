@@ -1,13 +1,13 @@
 // A cell starts a bounded batch of scoped children, then evaluates a postfix
 // integer expression over their replies. Load indexes the submitted batch.
-type CellCall: codec + send {
+type CellCall: codec + readable + buildable + send {
     name: String,
     args: String
 }
 
-type CellOp: codec + send = Load(u64) | Const(i64) | Add | Sub | Mul
+type CellOp: codec + readable + buildable + send = Load(u64) | Const(i64) | Add | Sub | Mul
 
-type CellProgram: codec + send {
+type CellProgram: codec + readable + buildable + send {
     calls: List[CellCall],
     code: List[CellOp]
 }

@@ -983,7 +983,15 @@ pub fn wiring[H, G, R, E, W](
     advance_fn: StaticFn[
         fn(mut store.Tx, H, store.Caller, take runner.park.ParkId) -> Result[R, E],
     ],
-    effect_fn: StaticFn[fn(G, store.Caller, take EffectKey) -> Result[W, Capacity] waits],
+    effect_fn: StaticFn[
+        fn(
+            G,
+            store.Reader,
+            store.Snapshot,
+            store.Caller,
+            take EffectKey,
+        ) -> Result[W, Capacity] waits,
+    ],
 ) -> Result[Wiring, Refused] {
     let a = runner.triggers.transact(advance_fn) ?=> |_| Malformed("advance target")
     let e = runner.triggers.granted(effect_fn) ?=> |_| Malformed("effect target")

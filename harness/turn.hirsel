@@ -236,6 +236,7 @@ fn effect_interruption(
                     | runner.triggers.Gone
                     | runner.triggers.Cancelled
                     | runner.triggers.Cap
+                    | runner.triggers.ArgumentLimit(..)
                     | runner.triggers.ReplyMax(..),
             ) => Ok(Some(WorkerLost)),
     }
@@ -2631,7 +2632,15 @@ pub fn register_standard[G: send, H: shareable + inert + send](
     advance_entry: StaticFn[
         fn(mut store.Tx, H, store.Caller, take runner.park.ParkId) -> Result[(), Refused],
     ],
-    effect_entry: StaticFn[fn(G, store.Caller, take EffectKey) -> Result[Worked, Capacity] waits],
+    effect_entry: StaticFn[
+        fn(
+            G,
+            store.Reader,
+            store.Snapshot,
+            store.Caller,
+            take EffectKey,
+        ) -> Result[Worked, Capacity] waits,
+    ],
     settle_entry: StaticFn[
         fn(mut store.Tx, H, runner.triggers.Attempt, take Settle) -> Result[Filed, store.Error],
     ],

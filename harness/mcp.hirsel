@@ -189,7 +189,9 @@ fn with_session[T](
     peer: Peer,
     limit: u64,
     deadline: u64,
-    request: scoped fn(mcp.streamable_http.Session) -> Result[T, mcp.streamable_http.Error] waits,
+    request: scoped fn(
+        take mcp.streamable_http.Session,
+    ) -> Result[T, mcp.streamable_http.Error] waits,
 ) -> Result[T, mcp.streamable_http.Error] waits {
     let mut retried = false
     loop {
@@ -203,7 +205,7 @@ fn with_session[T](
             limit,
             deadline,
         ) {
-            Ok(session) => request(session),
+            Ok(session) => request(take session),
             Error(take issue) => Error(take issue),
         }
         if let Error(SessionExpired) = response {
@@ -218,10 +220,11 @@ fn with_session[T](
 
 fn discover_pages(
     peer: Peer,
-    session: mcp.streamable_http.Session,
+    take session: mcp.streamable_http.Session,
     limit: u64,
     deadline: u64,
 ) -> Result[List[String], mcp.streamable_http.Error] waits {
+    let mut session = take session
     let mut pages: List[String] = list.new()
     let mut cursors: Map[String, bool] = map.new()
     let mut params: mcp.rpc.Fields = map.new()
@@ -232,7 +235,7 @@ fn discover_pages(
             peer.net,
             peer.clock,
             peer.endpoint,
-            session,
+            mut session,
             None,
             IntegerId(take id),
             "tools/list",
@@ -276,9 +279,9 @@ pub fn discover(
         limit,
         deadline,
         scoped fn(
-            session: mcp.streamable_http.Session,
+            take session: mcp.streamable_http.Session,
         ) -> Result[List[String], mcp.streamable_http.Error] waits {
-            discover_pages(peer, session, limit, deadline)
+            discover_pages(peer, take session, limit, deadline)
         },
     ) {
         Ok(take pages) => take pages,
@@ -388,13 +391,14 @@ pub fn call(
             limit,
             deadline,
             scoped fn(
-                session: mcp.streamable_http.Session,
+                take session: mcp.streamable_http.Session,
             ) -> Result[mcp.streamable_http.Reply, mcp.streamable_http.Error] waits {
+                let mut session = take session
                 mcp.streamable_http.call_tool(
                     peer.net,
                     peer.clock,
                     peer.endpoint,
-                    session,
+                    mut session,
                     None,
                     TextId("call"),
                     tool,

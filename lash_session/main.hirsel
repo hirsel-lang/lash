@@ -32,6 +32,8 @@ fn initialize(
 
 fn read_preview(
     g: notes.main.Grants,
+    _reader: store.Reader,
+    _snapshot: store.Snapshot,
     caller: runner.Caller,
     take _arg: (),
 ) -> Result[Option[lash.preview.Draft], Capacity] waits {
@@ -292,6 +294,7 @@ fn config(
         random,
         stop: runner.Stop(lag_ms: 0u64, grace_ms: 2000u64),
         idle: Some(10000u64),
+        errors: None,
     ))
 }
 

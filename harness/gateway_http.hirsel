@@ -489,7 +489,7 @@ fn beat(mut w: WriteHalf, f: Front) -> bool waits {
     send_out(mut w, f, std.sse.into_bytes(take buffer))
 }
 
-pub fn event_of[V: codec](s: V, name: Option[String]) -> Option[Bytes] {
+pub fn event_of[V: codec + readable](s: V, name: Option[String]) -> Option[Bytes] {
     let Ok(
         format,
     ) = (std.json.interop(IgnoreUnknown) : Result[std.json.Format[V], std.json.TypedError]) else {

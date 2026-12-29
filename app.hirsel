@@ -1,16 +1,12 @@
-pub fn compose() -> app.App {
-    let hub = app.place("lash-hub", "lash_hub")
-    let sessions = app.place("sessions", "lash_session")
-
-    app.new(
-        "lash",
-        [
-            app.host(hub, app.Process),
-            app.memory(hub, 2147483648u64),
-            app.create(hub, sessions, 256u64),
-            app.manage(hub, sessions, [app.List, app.Fork, app.Remove]),
-            app.rooms(sessions, [app.Process]),
-            app.memory(sessions, 1073741824u64),
-        ],
-    )
+pub fn compose() -> List[app.Decl] {
+    let hub = app.program("lash-hub", "lash_hub")
+    let sessions = app.program("sessions", "lash_session")
+    [
+        app.host(hub),
+        app.memory(hub, 2147483648u64),
+        app.create(hub, sessions, 256u64),
+        app.manage(hub, sessions, [app.List, app.Fork, app.Remove]),
+        app.rooms(sessions, [app.Process]),
+        app.memory(sessions, 1073741824u64),
+    ]
 }

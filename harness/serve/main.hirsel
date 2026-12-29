@@ -9,7 +9,7 @@ const PROJECTION_BYTES: u64 = 1048576u64
 
 const PROJECTION_STEPS: u64 = 1048576u64
 
-type PinSubmit: codec {
+type PinSubmit: codec + buildable {
     session: u64,
     bearer: String,
     text: String,
@@ -374,7 +374,9 @@ fn responses_session(data: Dir, scope: String) -> Result[(Dir, String, String), 
             claim_responses(data, scope)?
         },
         Error(
-            std.file.Io(Denied | Exists | Closed | Other(..) | NoSpace) | std.file.NotUtf8,
+            std.file.Io(Denied | Exists | Closed | Other(..) | NoSpace)
+                | std.file.NotUtf8
+                | WrongKind(_),
         ) => return Error("Could not read the Responses binding."),
     }
     match std.dir.create_dir(data, "session") {
