@@ -266,7 +266,7 @@ fn start_chat(
 }
 
 fn store_caller() -> store.Caller {
-    store.Caller(issuer: 2u8, subject: b"lash-hub-store")
+    store.Caller(issuer: 6u8, subject: b"lash-hub-store")
 }
 
 fn store_token(raw: Bytes) -> Option[runner.credential.Issued] {

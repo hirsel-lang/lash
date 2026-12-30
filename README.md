@@ -88,8 +88,9 @@ session=$(hirsel build lash_session --frozen --emit recipe --code-store OUT/code
 ```
 
 Each package declares its grants and build root limit in `hirsel.hdata`.
-`app.create` gives the Hub its `sessions` handle and `app.manage` the rights to
-list, fork and remove what it created. Deploy checks each package’s grants
+`app.create` gives the Hub its `sessions` handle. `app.manage` lets it list,
+inspect, fork and remove sessions and open private Wire links to them.
+Each session checks the Hub’s credential on that link. Deploy checks each package’s grants
 against its recipe. The sealed secret names are
 `lash_gateway_token` and `lash_jwt` for the Hub and `lash_api_key` for the
 sessions.

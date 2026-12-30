@@ -46,21 +46,24 @@ pub type GatewayConfig[T: cross]: send {
 
 pub opaque type Gateway {
     host: platform.local.Local,
-    schema: Schema
+    creates: Sender[Creation],
+    worker: Task[()]
 }
 
 type Schema = fn(mut store.Declare) -> Result[lash.Handles, store.Error]
 
 pub opaque type Door: send {
     host: platform.local.Door,
-    schema: Schema
+    creates: Sender[Creation]
 }
 
 // A gateway's inbox, made before the gateway so that its seed can hold a door to it
 // (a session's agent tools reach the other sessions through that door).
 pub opaque type Doorway: send {
     way: platform.local.Doorway,
-    schema: Schema
+    schema: Schema,
+    creates: Sender[Creation],
+    inbox: Receiver[Creation]
 }
 
 fn refused(take r: platform.local.Refused) -> Refused {
@@ -91,6 +94,68 @@ fn mapped[A](take r: Result[A, platform.local.Refused]) -> Result[A, Refused] {
 }
 
 type Genesis: send = Ordinary(Seeding, Option[store.Caller]) | Account(lash.PlanSeed)
+
+type Creation: send = Create(Bytes, Genesis, Sender[Result[u64, Refused]]) | Halt
+
+type Admissions: send {
+    host: platform.local.Door,
+    schema: Schema,
+    limit: u64,
+    inbox: Receiver[Creation]
+}
+
+// Local limits running Places and catalog bytes. Lash also limits retained
+// keys. Serialize creations across all doors, including the ones held by agents.
+// A concurrent deletion can only free space.
+fn admit(take a: Admissions) waits {
+    let mut free = 0u64
+    while let Ok(Create(take key, take genesis, take to)) = channel.receive(a.inbox) {
+        // Successful retries may spend this estimate too. Count again only
+        // when it runs out, so a replay or a deletion never consumes a slot.
+        if free == 0u64 {
+            match platform.local.listing(a.host) {
+                Ok(ids) => {
+                    free = int.saturating_sub(a.limit, list.len(ids))
+                },
+                Error(take why) => {
+                    let _ = channel.send(to, Error(refused(take why)))
+                    continue
+                },
+            }
+        }
+        let answer = if free > 0u64 {
+            free -= 1u64
+            mapped(platform.local.create(a.host, take key, seeder(a.schema, take genesis)))
+        } else {
+            // Local looks up the key before invoking its initializer. At the
+            // limit an existing key still returns its ID, with no second index.
+            let retry = platform.local.create(a.host, take key, refuse_new_session)
+            if let Error(Failed(why)) = retry {
+                if why == RETAINED_LIMIT {
+                    let _ = channel.send(to, Error(CatalogFull))
+                    continue
+                }
+            }
+            mapped(take retry)
+        }
+        let _ = channel.send(to, take answer)
+    }
+}
+
+const RETAINED_LIMIT: String = "Lash retained session limit"
+
+fn refuse_new_session(mut _db: store.Db) -> Result[(), String] waits {
+    Error(RETAINED_LIMIT)
+}
+
+fn enroll(d: Door, take key: Bytes, take genesis: Genesis) -> Result[u64, Refused] waits {
+    let (
+        to,
+        from,
+    ): (Sender[Result[u64, Refused]], Receiver[Result[u64, Refused]]) = channel.new(1u64)
+    channel.send(d.creates, Create(take key, take genesis, take to)) ?=> |_| Stopping
+    channel.receive(from) ?=> |_| Place(OutcomeUnknown)
+}
 
 // Seeds a session's store with its harness session and, for a visible one, its reader.
 fn seeder(schema: Schema, take genesis: Genesis) -> platform.local.Seed {
@@ -145,15 +210,16 @@ fn seeder(schema: Schema, take genesis: Genesis) -> platform.local.Seed {
 
 // ---- the API ----
 pub fn doorway(schema: Schema) -> Doorway {
-    Doorway(way: platform.local.doorway(), schema: schema)
+    let (creates, inbox): (Sender[Creation], Receiver[Creation]) = channel.new(1u64)
+    Doorway(way: platform.local.doorway(), schema, creates: take creates, inbox: take inbox)
 }
 
 pub fn door_of(w: Doorway) -> Door {
-    Door(host: platform.local.door_of(w.way), schema: w.schema)
+    Door(host: platform.local.door_of(w.way), creates: channel.sender(w.creates))
 }
 
 pub fn copy_door(d: Door) -> Door {
-    Door(host: platform.local.copy_door(d.host), schema: d.schema)
+    Door(host: platform.local.copy_door(d.host), creates: channel.sender(d.creates))
 }
 
 /// Pass these settings to platform.local.host_bytes with the same store opening as gateway.
@@ -236,15 +302,25 @@ pub fn gateway[T: cross](
         net: net,
         telemetry: telemetry,
     )
-    let Doorway(way: take w, schema: schema) = take way
-    match platform.local.local(take w, take input, take lconfig) {
-        Ok(take host) => Ok(Gateway(host: take host, schema: schema)),
-        Error(take why) => Error(refused(take why))
+    let Doorway(way: take w, schema, creates: take creates, inbox: take inbox) = take way
+    let host = mapped(platform.local.local(take w, take input, take lconfig))?
+    let admissions = Admissions(
+        host: platform.local.door(host),
+        schema,
+        limit: max_sessions,
+        inbox: take inbox,
+    )
+    match task.try_spawn(tasks, bytes 65536u64, take admissions, admit) {
+        Ok(take worker) => Ok(Gateway(host: take host, creates: take creates, worker: take worker)),
+        Error(_) => {
+            let _ = platform.local.stop(take host)
+            Error(Full)
+        },
     }
 }
 
 pub fn door(g: Gateway) -> Door {
-    Door(host: platform.local.door(g.host), schema: g.schema)
+    Door(host: platform.local.door(g.host), creates: channel.sender(g.creates))
 }
 
 pub fn create(d: Door, take key: Bytes, take seeding: Seeding) -> Result[u64, Refused] waits {
@@ -265,7 +341,7 @@ pub fn create_plan[G: send](
         take scoped_key,
         take seed,
     ) = lash.plan_seed(key, identity, backend, narrow, reader) ?=> |_| Denied
-    mapped(platform.local.create(d.host, take scoped_key, seeder(d.schema, Account(take seed))))
+    enroll(d, take scoped_key, Account(take seed))
 }
 
 // Seeds a private session and its initial reader before listing it.
@@ -289,11 +365,7 @@ fn create_with(
     take seeding: Seeding,
     take reader: Option[store.Caller],
 ) -> Result[u64, Refused] waits {
-    mapped(platform.local.create(
-        d.host,
-        take key,
-        seeder(d.schema, Ordinary(take seeding, take reader)),
-    ))
+    enroll(d, take key, Ordinary(take seeding, take reader))
 }
 
 // Cold navigation reads check the ACL and the immutable parent in one snapshot.
@@ -490,7 +562,9 @@ pub fn await_down(d: Door, id: u64, after: u64) -> Result[u64, Refused] waits {
 
 // Stops every live session through its graceful stop and answers how each ended.
 pub fn stop(take g: Gateway) -> List[platform.local.Unloaded] waits {
-    let Gateway(host: take host, schema: schema) = take g
+    let Gateway(host: take host, creates: take creates, worker: take worker) = take g
+    let _ = channel.send(creates, Halt)
+    let _ = task.join(take worker)
     match platform.local.stop(take host) {
         Ok(take ended) => take ended,
         Error(_) => list.new(),
@@ -544,7 +618,7 @@ pub fn local_identity(credential: Bytes) -> Result[store.Caller, runner.BindRefu
     for i in 0u64 .. 16u64 {
         list.push(mut subject, digest[i])
     }
-    Ok(store.Caller(issuer: 2u8, subject: take subject))
+    Ok(store.Caller(issuer: 5u8, subject: take subject))
 }
 
 pub fn local_credential(random: Random) -> Bytes {

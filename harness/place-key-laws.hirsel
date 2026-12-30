@@ -42,7 +42,7 @@ fn branch_opening(child: bool) -> SessionOpening {
             } else {
                 Only(["read"])
             },
-            reader: store.Caller(issuer: 1u8, subject: b"reader"),
+            reader: result.unwrap(lash.gateway.local_identity(b"session-reader-1")),
             profile: "law",
         ),
         context: SessionContext(
@@ -58,6 +58,47 @@ fn branch_opening(child: bool) -> SessionOpening {
             },
         ),
     )
+}
+
+fn bind_opening(
+    tasks: Tasks,
+    clock: Clock,
+    random: Random,
+    child: PlaceSession,
+    take supplied: Bytes,
+) -> Result[runner.BoundCaller, runner.BindRefusal] waits {
+    runner.bind_credential(
+        tasks,
+        clock,
+        random,
+        clone(child),
+        code.describe(bind_session),
+        take supplied,
+        16384u64,
+        runner.DEFAULT_STEPS,
+    )
+}
+
+@test
+fn test_session_wire_callers(tasks: Tasks, clock: Clock, random: Random) waits {
+    let opening = branch_opening(false)
+    let child = PlaceSession(
+        identity: clone(opening.identity),
+        enrollment: enrollment(opening.seed, opening.context),
+    )
+    let raw = b"session-reader-1"
+    let reader = result
+        .unwrap(bind_opening(tasks, clock, random, child, lash.gateway.bearer_header(raw)))
+    assert(reader.caller == opening.seed.reader)
+    let mut init = b"Bearer init."
+    list.append(mut init, lash.gateway.bearer_token(raw))
+    let launcher = result.unwrap(bind_opening(tasks, clock, random, child, take init))
+    assert(launcher.caller == result.unwrap(opening_caller(child.identity, child.enrollment)))
+    assert(launcher.caller != reader.caller)
+    let other = lash.gateway.bearer_header(b"session-reader-2")
+    let Error(Rejected) = bind_opening(tasks, clock, random, child, take other) else {
+        fail("session accepted another reader")
+    }
 }
 
 fn initialize_branch(

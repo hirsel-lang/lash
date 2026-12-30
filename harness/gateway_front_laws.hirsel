@@ -887,6 +887,25 @@ fn test_gateway_retained_sessions(
     Ok(())
 }
 
+fn require_catalog_full(
+    action: String,
+    answer: Result[u64, lash.gateway.Refused],
+) -> Result[(), String] {
+    let why = match answer {
+        Error(CatalogFull) => return Ok(()),
+        Ok(id) => return Error("\(action) returned session \(id) at the catalog limit"),
+        Error(Unknown) => "Unknown",
+        Error(QuotaFull) => "QuotaFull",
+        Error(Full) => "Full",
+        Error(Asleep) => "Asleep",
+        Error(Denied) => "Denied",
+        Error(Stopping) => "Stopping",
+        Error(gateway.Place(Failed(message))) => return Error("\(action) failed: \(message)"),
+        Error(gateway.Place(..)) => "Place",
+    }
+    Error("\(action) returned \(why) at the catalog limit")
+}
+
 fn catalog_requests(
     door: lash.gateway.Door,
     f: lash.gateway_http.Front,
@@ -924,16 +943,14 @@ fn catalog_requests(
         return Error("fork or retry returned \(forked)")
     }
     let caller = result.unwrap(lash.gateway.local_identity(me))
-    let Error(
-        CatalogFull,
-    ) = lash.gateway.create_visible(door, b"extra", Fresh("scripted", All), clone(caller)) else {
-        return Error("expected CatalogFull for a new key at the catalog limit")
-    }
-    let Error(
-        CatalogFull,
-    ) = lash.gateway.fork(door, 0u64, 0u64, b"extra-fork", clone(caller)) else {
-        return Error("expected CatalogFull for a new fork at the catalog limit")
-    }
+    require_catalog_full(
+        "new key",
+        lash.gateway.create_visible(door, b"extra", Fresh("scripted", All), clone(caller)),
+    )?
+    require_catalog_full(
+        "new fork",
+        lash.gateway.fork(door, 0u64, 0u64, b"extra-fork", clone(caller)),
+    )?
     let (created, reason) = http(n, c, port, "POST", "/sessions", person(me), b"extra")
     let (
         branched,
@@ -979,6 +996,47 @@ fn catalog_requests(
         }
     }
     Ok(())
+}
+
+fn create_competing(
+    take job: (lash.gateway.Door, Bytes),
+) -> Result[u64, lash.gateway.Refused] waits {
+    let (take door, take key) = take job
+    lash.gateway.create(door, take key, Fresh("scripted", All))
+}
+
+@test
+fn test_retained_limit_is_shared_across_doors(
+    parent: Dir,
+    clock: Clock,
+    random: Random,
+    tasks: Tasks,
+    net: Net,
+    telemetry: Telemetry,
+) -> Result[(), String] waits {
+    let mut name = string.with_capacity(32u64)
+    let root = result.unwrap(host.mkdtemp(parent, mut name))
+    let way = lash.gateway.doorway(lash.declare_tables)
+    let first = lash.gateway.door_of(way)
+    let config = catalog_config(root, clock, random, tasks, net, telemetry, 1u64)
+    let g = result.unwrap(lash.gateway.gateway(take way, take config))
+    let other = lash.gateway.door(g)
+    let pending = task.spawn(tasks, bytes 65536u64, (take first, b"one"), create_competing)
+    let two = lash.gateway.create(other, b"two", Fresh("scripted", All))
+    let one = result.unwrap(task.join(take pending))
+    let won = lash.gateway.listing(other)
+    let removed = lash.gateway.delete(other, 0u64)
+    let next = lash.gateway.create(other, b"three", Fresh("scripted", All))
+    let _ = lash.gateway.stop(take g)
+    result.unwrap(std.dir.remove_all(parent, name))
+    if let (Ok(0u64), Error(CatalogFull)) | (Error(CatalogFull), Ok(0u64)) = (take one, take two) {
+        if won == [0u64] && result.is_ok(removed) {
+            if let Ok(1u64) = next {
+                return Ok(())
+            }
+        }
+    }
+    Error("competing creates did not share one slot or deletion did not release it")
 }
 
 @test
@@ -2978,12 +3036,8 @@ fn test_gateway_plan_enrollment(
         let Ok(0u64) = replayed else {
             return Error("repeated create")
         }
-        let Error(CatalogFull) = rebound else {
-            return Error("different account reused session")
-        }
-        let Error(CatalogFull) = ordinary else {
-            return Error("ordinary create reused session")
-        }
+        require_catalog_full("different account", rebound)?
+        require_catalog_full("ordinary create", ordinary)?
         let Ok(None) = read else {
             return Error("missing reader")
         }

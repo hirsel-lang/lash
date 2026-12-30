@@ -109,13 +109,27 @@ class LocalFleet:
         create = root["create"]
         require(create["listen"] == self.http and create["args"] == ["--origin", "{origin}", "--model", "scripted"],
                 "offline App plan changed the scripted Hub listener or arguments")
-        child, = create["places"]
-        require(child["param"] == "sessions" and child["code"] == {"pinned": recipes["sessions"]}
-                and child["room"] == "Process" and child["fork"] is True,
-                "offline App plan lost the session recipe, process isolation or fork permission")
-        require(create["memory_bytes"] == str(2 << 30) and child["memory_bytes"] == str(1 << 30)
-                and child["children"] == "256" and child["retire"] == "keep",
-                "offline App plan changed the memory, session count or retirement policy")
+        app = result["app"]
+        release = app["release"]
+        require(result["recipe_resolved"] and not result["recipe_unresolved"]
+                and release["recipes"] == recipes and release["created"] == ["sessions"],
+                "offline App plan did not resolve the session recipe")
+        require('Places(parameter: "sessions", class: "sessions")' in app["effective_grants"]["lash-hub"],
+                "offline App plan lost the Hub's sessions handle")
+        declarations = {(row["member"]["key"], kind): detail
+                        for item in release["configuration"] for row in [item["Owned"]]
+                        for kind, detail in row["detail"].items()}
+        session = {"key": "sessions", "package": "lash_session"}
+        birth = declarations["lash-hub", "Create"]
+        manage = declarations["lash-hub", "Manage"]
+        require(birth["configuration"] == manage["configuration"] == session and birth["limit"] == 256
+                and set(manage["rights"]) == {"List", "Link", "Fork", "Remove"},
+                "offline App plan changed session capacity or the Hub's rights")
+        require(declarations["sessions", "Rooms"]["allowed"] == ["Process"] and not release["sites"],
+                "sessions must be process-isolated and reached only by private link")
+        require(create["memory_bytes"] == str(2 << 30)
+                and declarations["sessions", "Memory"]["bytes"] == 1 << 30,
+                "offline App plan changed the Hub or session memory")
         return deployment
 
     def seal(self):

@@ -5,7 +5,7 @@ pub fn compose() -> List[app.Decl] {
         app.host(hub),
         app.memory(hub, 2147483648u64),
         app.create(hub, sessions, 256u64),
-        app.manage(hub, sessions, [app.List, app.Fork, app.Remove]),
+        app.manage(hub, sessions, [app.List, app.Link, app.Fork, app.Remove]),
         app.rooms(sessions, [app.Process]),
         app.memory(sessions, 1073741824u64),
     ]

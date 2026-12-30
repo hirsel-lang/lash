@@ -77,14 +77,7 @@ fn models(
 fn wire(app: App, reach: places.Reach, token: Bytes) -> Result[runner.client.Client, u16] waits {
     let source = runner.credential.fixed(clone(token))
     let keys = runner.client.entry_keys(code.describe(session.main.place)) ?=> |_| 503u16
-    let route = runner.wire_client.place_route(
-        app.sessions,
-        app.net,
-        reach,
-        System,
-        PublicWeb1,
-        places.wire,
-    )
+    let route = runner.wire_client.private_route(app.sessions, app.net, reach)
     Ok(
         runner.client.open(
             app.tasks,
@@ -376,11 +369,12 @@ fn startup() -> FrozenBytes {
             operations: [
                 "ensure",
                 "ensure_from",
+                "generation",
                 "inspect",
                 "list",
                 "remove",
-                "resolve",
                 "resolve_cut",
+                "wire",
                 "within",
             ],
         ),
