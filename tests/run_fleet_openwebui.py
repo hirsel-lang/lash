@@ -24,7 +24,7 @@ HUB_PLACE = 1
 
 def addresses():
     with ExitStack() as stack:
-        sockets = [stack.enter_context(socket.socket()) for _ in range(2)]
+        sockets = [stack.enter_context(socket.socket()) for _ in range(3)]
         for sock in sockets:
             sock.bind(("127.0.0.1", 0))
         return [f"127.0.0.1:{sock.getsockname()[1]}" for sock in sockets]
@@ -37,12 +37,17 @@ class LocalFleet:
         self.code = ".hirsel/fleet-code"
         self.hirsel = args.hirsel
         self.package_store = args.package_store
-        self.control, self.http = addresses()
+        self.control, self.http, self.edge = addresses()
         runtime = work if runtime is None else runtime
         self.state = runtime / "host"
         self.process = None
+        self.controller = None
+        self.bucket = None
         self.state.mkdir(mode=0o700)
-        self.env = dict(os.environ, HIRSEL=args.hirsel, XDG_CONFIG_HOME=str(runtime / "config"))
+        self.env = dict(os.environ, HIRSEL=args.hirsel, XDG_CONFIG_HOME=str(runtime / "config"),
+                        XDG_STATE_HOME=str(runtime / "data"), XDG_RUNTIME_DIR=str(runtime / "run"))
+        for directory in ("config", "data", "run"):
+            (runtime / directory).mkdir(mode=0o700)
         self.credentials = {
             "LASH_GATEWAY_TOKEN": secrets.token_hex(32),
             "LASH_OPENWEBUI_JWT_SECRET": secrets.token_hex(32),
@@ -50,18 +55,23 @@ class LocalFleet:
         for key in (*self.credentials, "OPENROUTER_API_KEY"):
             self.env.pop(key, None)
 
-    def command(self, *args, data=None, codes=(0,), timeout=30, receipt=None):
+    def command(self, *args, data=None, timeout=30, receipt=None):
         run = subprocess.run([self.hirsel, *map(str, args)], env=self.env, cwd=ROOT,
                              input=data, capture_output=True, timeout=timeout, check=False)
         if receipt is not None:
             receipt.write_text(self.redact(run.stdout.decode(errors="replace")))
-        if run.returncode not in codes:
+        if run.returncode != 0:
             detail = self.redact((run.stdout + run.stderr).decode(errors="replace"))
+            if receipt is not None and run.stdout:
+                try:
+                    detail = self.redact(json.loads(run.stdout)["error"]["message"])
+                except (KeyError, TypeError, ValueError):
+                    pass
             raise RuntimeError(f"hirsel {' '.join(map(str, args[:2]))} exited {run.returncode}\n{detail}")
         return run.stdout
 
-    def receipt(self, name, *args, data=None, codes=(0,)):
-        raw = self.command(*args, "--json", data=data, codes=codes, timeout=ADMISSION_SECONDS + 60,
+    def receipt(self, name, *args):
+        raw = self.command(*args, "--json", timeout=ADMISSION_SECONDS + 60,
                            receipt=self.work / f"{name}.json")
         return json.loads(raw)
 
@@ -90,14 +100,14 @@ class LocalFleet:
             "--recipe", f"lash-hub={recipes['lash-hub']}",
             "--recipe", f"sessions={recipes['sessions']}",
             "--set", "deploy.trusted.lash-hub=true",
+            "--set", "deploy.tenant.lash-hub=lash-hub",
             "--set", f"deploy.listen.lash-hub={self.http}",
             "--set", 'deploy.arguments.lash-hub=["--model","scripted"]',
-            "--plan",
         ]
 
     def check_plan(self, recipes):
         deployment = self.deployment(recipes)
-        plan = self.receipt("offline-plan", *deployment, "--offline")
+        plan = self.receipt("offline-plan", *deployment, "--plan", "--offline")
         result = plan["result"]
         require(plan["outcome"]["kind"] == "Planned" and result["mode"] == "offline"
                 and result["unchecked"] == [] and result["unresolved"] == [],
@@ -132,99 +142,88 @@ class LocalFleet:
                 "offline App plan changed the Hub or session memory")
         return deployment
 
-    def seal(self):
-        recipient = self.command("secret", "recovery-public", data=secrets.token_bytes(32)).decode().strip()
-        self.command("secret", "init", "--state", self.state, "--recovery-recipient", recipient)
-        for name, value in (
-            ("lash_api_key", "local-scripted-fixture-no-provider"),
-            ("lash_gateway_token", self.credentials["LASH_GATEWAY_TOKEN"]),
-            ("lash_jwt", self.credentials["LASH_OPENWEBUI_JWT_SECRET"]),
-        ):
-            self.command("secret", "set", name, "--state", self.state, data=value.encode())
-        self.receipt("custody", "store", "custody-init", "--state", self.state,
-                     "--deployment", "dep/lash-openwebui", "--tenant", "lash-hub")
+    def launch(self, *args):
+        with (self.work / "launcher.log").open("ab") as log:
+            return subprocess.Popen([self.hirsel, *map(str, args)], cwd=ROOT, env=self.env,
+                                    stdin=subprocess.DEVNULL, stdout=log, stderr=log)
+
+    def founder(self):
+        (self.state / "bucket").mkdir(mode=0o700)
+        recipient = self.command("secret", "recovery-public", data=secrets.token_bytes(32))
+        path = self.state / "recovery.recipient"
+        path.write_bytes(recipient)
+        path.chmod(0o600)
+        self.bucket = self.launch("fleet", "bucket", "--state", self.state)
+        self.command("host", "ready", "--state", self.state, "--bucket-only", timeout=60)
+        self.controller = self.launch("fleet", "control", "--state", self.state,
+                                      "--listen", self.control, "--founder")
+        self.command("host", "ready", "--state", self.state, "--fleet-only", timeout=60)
 
     def start(self):
-        with (self.work / "launcher.log").open("ab") as log:
-            self.process = subprocess.Popen([
-                self.hirsel, "dev", "launcher", "--control", str(self.state / "launcher.sock"),
-                "--state", str(self.state), "--operator-listen", str(self.state / "operator.sock"),
-                "--set", f"host.control_listen={self.control}",
-                "--set", "host.idle_ms=10000",
-                "--set", f"host.operator.admission_ms={ADMISSION_SECONDS * 1000}",
-            ], cwd=ROOT, env=self.env, stdin=subprocess.DEVNULL, stdout=log, stderr=log)
+        self.process = self.launch(
+            "host", "run", "--state", self.state, "--ports", self.edge.rsplit(":", 1)[1],
+            "--external-controller", "--set", "host.bucket.cred=sealed:fleet_bucket",
+            "--set", "host.edge.tls=proxy", "--set", "host.idle_ms=10000",
+            "--set", f"host.operator.admission_ms={ADMISSION_SECONDS * 1000}",
+        )
         self.command("host", "ready", "--state", self.state, timeout=60)
         self.command("login", self.state, "--local")
 
-    def stop(self):
-        proc = self.process
+    def stop_process(self, proc, expected):
         if proc is None or proc.poll() is not None:
             return
-        for stop_signal, timeout in [(signal.SIGTERM, 15), (signal.SIGKILL, 5)]:
+        for stop_signal, timeout in [(signal.SIGTERM, 30), (signal.SIGKILL, 5)]:
             comm = subprocess.run(["ps", "-o", "comm=", "-p", str(proc.pid)],
                                   capture_output=True, text=True, check=False).stdout.strip()
             if proc.poll() is not None:
                 return
-            require(comm == "hirsel", f"owned launcher PID {proc.pid} now belongs to {comm!r}")
+            require(comm in {"hirsel", expected}, f"owned {expected} PID {proc.pid} now belongs to {comm!r}")
             proc.send_signal(stop_signal)
             try:
                 proc.wait(timeout=timeout)
                 return
             except subprocess.TimeoutExpired:
                 continue
-        raise RuntimeError("could not reap the owned fixture launcher")
+        raise RuntimeError(f"could not reap the owned {expected}")
+
+    def stop(self):
+        with ExitStack() as cleanup:
+            cleanup.callback(self.stop_process, self.bucket, "local_bucket")
+            cleanup.callback(self.stop_process, self.controller, "fleet_control")
+            cleanup.callback(self.stop_process, self.process, "host-run")
 
     def deploy(self, deployment):
         print("Deploying the scripted Hub and process-isolated sessions", flush=True)
+        for name, value in (
+            ("lash_api_key", "local-scripted-fixture-no-provider"),
+            ("lash_gateway_token", self.credentials["LASH_GATEWAY_TOKEN"]),
+            ("lash_jwt", self.credentials["LASH_OPENWEBUI_JWT_SECRET"]),
+        ):
+            self.command("secret", "set", name, "--context", "local", data=value.encode())
         self.receipt(
-            "quota", "host", "quota", "set", "lash-hub", "--groups", 257, "--live", 257,
-            "--fork-capture-bytes", FORK_JOB_BYTES, "--fork-reseal-bytes", FORK_JOB_BYTES,
-            "--fork-job-capture-bytes", FORK_JOB_BYTES, "--fork-job-reseal-bytes", FORK_JOB_BYTES,
-            "--fork-workers", 1,
+            "quota", "host", "quota", "lash-hub", "--context", "local", "--groups", 257, "--live", 257,
+            "--forks", 1, "--fork-capture-bytes", FORK_JOB_BYTES, "--fork-reseal-bytes", FORK_JOB_BYTES,
         )
-        wait = f"--wait={ADMISSION_SECONDS + 30}s"
-        plan = self.receipt("app-plan", *deployment, wait)
-        root, = plan["result"]["roots"]
-        require(root["group"] == "lash-hub", "scripted App plan targets a different root")
-        operation = root["operation"]
-        for stage in ("creation", "admission"):
-            observed = self.receipt(f"{stage}-plan", "op", "get", operation, wait, codes=(0, 75))
-            facts = observed["result"]
-            require(facts.get("facts", {}).get("stage") == stage,
-                    f"expected the {stage} plan, got {facts.get('detail') or facts.get('phase')}")
-            digest = json.dumps(facts["plan_digest"])
-            decision = f"host_v1.Decision(plan_digest: {digest}, verdict: Approve, entries: [])"
-            options = [wait] if stage == "creation" else []
-            self.receipt(f"{stage}-approval", "op", "decide", operation,
-                         "--decision", "-", *options, data=decision.encode(), codes=(0, 75))
-
-        deadline = time.monotonic() + ADMISSION_SECONDS + 30
-        while time.monotonic() < deadline:
-            observed = self.receipt("store-acceptance", "op", "get", operation)
-            if observed["outcome"].get("effect") == "awaiting_store":
-                break
-            phase = observed["result"].get("phase")
-            if phase in {"failed", "installed", "retired"}:
-                detail = observed["result"].get("detail") or observed["outcome"]["kind"]
-                raise RuntimeError(f"Hub admission reached {phase} before Store acceptance ({detail})")
-            time.sleep(1)
-        else:
-            raise RuntimeError("Hub admission did not reach Store acceptance")
-
-        request = secrets.token_hex(16)
-        place = ["fleet", "place", "--group", "lash-hub", "--place", HUB_PLACE, "--node", 1,
-                 "--request-id", request, "--context", "local"]
-        placed = self.receipt("placement", *place)["result"]
-        require(placed["request_id"] == request, "placement returned another request")
-        require((placed["group"], int(placed["place"]), int(placed["node"])) == ("lash-hub", HUB_PLACE, 1),
-                f"operator Placement assigned {placed}")
-        resent = self.receipt("placement-resend", *place)["result"]
-        require(resent == placed, f"resent Placement {request} answered {resent}, committed {placed}")
-        approved = self.receipt("installation", "op", "get", operation, wait, codes=(0, 75))
-        require(approved["result"]["phase"] == "installed", "scripted Hub approval lacked an installed receipt")
-        installed = approved["target"]
-        require(approved["operation"]["id"] == operation and installed["group"] == "lash-hub",
-                "installed operation does not name this Hub")
+        request = [*deployment, "--context", "local", "--request-id", secrets.token_hex(16)]
+        reviewed = self.receipt("app-plan", *request, "--plan")
+        planned, = reviewed["result"]["members"]
+        require(reviewed["outcome"]["kind"] == "Planned" and reviewed["outcome"]["effect"] == "none"
+                and planned["member"] == "lash-hub" and planned["state"] == "planned",
+                "expected a read-only plan for the scripted Hub")
+        request.extend(["--node", 1, "--place", HUB_PLACE, f"--wait={ADMISSION_SECONDS + 30}s"])
+        installed = self.receipt("installation", *request)["result"]
+        member, = installed["members"]
+        require(member["member"] == "lash-hub" and member["state"] == "installed"
+                and installed["revision"] == reviewed["result"]["revision"]
+                and member["operation"] and member["request"] == planned["request"],
+                "scripted Hub did not install the reviewed release")
+        replay = self.receipt("installation-resend", *request)["result"]
+        require(replay["revision"] == installed["revision"] and replay["members"] == installed["members"],
+                "repeating the deployment changed its revision or operation")
+        host = self.receipt("placement", "host", "show", "--context", "local")["result"]
+        seat, = [item for item in host["assignments"] if item["group"] == "lash-hub" and item["current"]]
+        require(int(seat["place"]) == HUB_PLACE and int(host["node"]) == 1,
+                f"the Hub occupies the wrong Fleet seat {seat}")
 
     def ready(self, fleet):
         deadline = time.monotonic() + 30
@@ -248,12 +247,12 @@ class LocalFleet:
 
     def run(self, args):
         deployment = self.check_plan(self.build())
-        self.seal()
+        self.founder()
         self.start()
         self.deploy(deployment)
 
         def restart():
-            self.stop()
+            self.stop_process(self.process, "host-run")
             self.start()
             self.ready(fleet)
 
@@ -264,6 +263,7 @@ class LocalFleet:
 
 
 def main():
+    os.umask(0o077)
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--hirsel", default=os.environ.get("HIRSEL", "hirsel"))
     parser.add_argument("--package-store", type=Path, help="resolve locked dependencies from this package store")

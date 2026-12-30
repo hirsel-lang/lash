@@ -16,10 +16,11 @@ Run the commands below from the workspace root.
 
 ## The Hirsel toolchain
 
-Use the Hirsel main commit in [hirsel.rev](hirsel.rev). The workspace requires
-the 0.6.0 package format and Runner protocol `hirsel.17`. The
-[CI setup](.github/actions/setup-hirsel/action.yml) installs the organization's
-checksum-pinned toolchain. To use your own kit, put its directory on PATH.
+Use the full Hirsel kit built from [hirsel.rev](hirsel.rev) for the CLI, Host,
+controller and both recipes. Put its directory on PATH. The workspace requires
+the 0.6.0 package format and Runner protocol `hirsel.17`. The published bootstrap
+seed used by [CI](.github/actions/setup-hirsel/action.yml) predates the App API
+used here.
 
 Fetch the locked dependencies once per cache from the workspace root.
 Keep `HIRSEL_CACHE_DIR` set for frozen checks, audits, and builds.
@@ -72,12 +73,18 @@ The [Responses gateway](harness/README.md#recovering-an-accepted-model-request)
 can resume accepted background jobs under an explicitly bound OpenAI project.
 
 The same commands take `notes`, `harness/serve`, `harness/ts-client/gateway`,
-`lash_hub`, and `lash_session`. To exercise both Places on a local Fleet with the
-scripted notes model, run the Fleet suite.
+`lash_hub`, and `lash_session`. The Fleet suite starts its own disposable bucket,
+controller and Host and uses the scripted notes model. Run it on an isolated
+Linux machine or inside a network namespace with only loopback.
 
 ```sh
-python3 tests/run_fleet_openwebui.py
+python3 -B tests/run_fleet_openwebui.py --law law_openwebui_default_tools_accepted
 ```
+
+Omit `--law` to run the full suite. On Hirsel `d9f330d513ee` both recipes
+resolve, but installation stops at `unsupported SeedRead in a dedicated shell`.
+The session reads its identity from the launch seed and uses a sealed provider
+key, which requires a dedicated process. Its 1 GiB limit applies per session.
 
 [app.hirsel](app.hirsel) declares the Hub and up to 256 process-isolated
 session Places that may fork. Build both recipes into one code store.
@@ -95,42 +102,45 @@ against its recipe. The sealed secret names are
 `lash_gateway_token` and `lash_jwt` for the Hub and `lash_api_key` for the
 sessions.
 
-Initialize custody after creating the host seal and before starting the launcher.
+For manual deployment, follow Hirsel’s [loopback founder instructions](https://github.com/hirsel-lang/hirsel/blob/d9f330d513ee90c3343a4956a41daa98dce1abff/docs/spec/cli.md#run-a-loopback-founder).
+Add `--set host.idle_ms=10000` to `hirsel host run` so idle sessions sleep
+after ten seconds. Log in to the local Host and supply each secret on stdin.
+The following example uses three files and reserves capacity for one Hub,
+256 sessions and one fork with 256 MiB each for capture and reseal.
 
 ```sh
-hirsel store custody-init --state FLEET_STATE --deployment dep/lash-openwebui --tenant lash-hub
+hirsel login /job/state --local
+hirsel secret set lash_gateway_token --context local <gateway-token
+hirsel secret set lash_jwt --context local <jwt-secret
+hirsel secret set lash_api_key --context local <api-key
+hirsel host quota lash-hub --context local --groups 257 --live 257 --forks 1 \
+  --fork-capture-bytes 268435456 --fork-reseal-bytes 268435456
 ```
 
-Pass `--set host.idle_ms=10000` to the Lash Fleet launcher. The host setting
-takes precedence over the session package’s idle setting.
-Allow the `lash-hub` tenant to fork by allocating capture and reseal bytes, a
-per-job capture and reseal quota, and at least one fork worker. The scripted
-Fleet allocates 256 MiB for each physical allowance. Forks charge the recipe’s
-code objects and restore workspace as well as Store data. Set the Hub’s listen
-address when planning the deployment.
+Review the two recipes before setting the trust flag. In Bash, keep their
+digests and the listener fixed between planning and submission.
 
-```sh
-hirsel deploy app.hirsel --code-store OUT/code --plan \
-  --recipe "lash-hub=$hub" --recipe "sessions=$session" \
-  --set deploy.trusted.lash-hub=true \
+```bash
+deployment=(deploy app.hirsel --code-store OUT/code
+  --recipe "lash-hub=$hub" --recipe "sessions=$session"
+  --set deploy.trusted.lash-hub=true
+  --set deploy.tenant.lash-hub=lash-hub
   --set deploy.listen.lash-hub=127.0.0.1:18083
+)
+hirsel "${deployment[@]}" --plan --offline --json
+request=$(openssl rand -hex 16)
+deployment+=(--context local --request-id "$request")
+hirsel "${deployment[@]}" --plan
 ```
 
-For a local check before submitting, add `--offline --json`. Verify that
-`result.unchecked` and `result.unresolved` are empty. The nested
-`result.app.unresolved` can still list bound recipes as unverified until
-the host checks them. Set the Hub’s trust flag only for recipes you have
-reviewed.
+The offline plan should have empty `result.unchecked` and `result.unresolved`.
+Check both digests in `result.app.release.recipes` and the session rights,
+room and memory in `result.app.release.configuration`. On a fresh founder,
+submit the Hub to node 1, Place 1. If the reply is lost, repeat the deploy
+command with the same request ID.
 
-Approve the creation and admission plans through the pinned operator context.
-Submit the admission approval in the command’s default nonblocking mode. When
-`hirsel op get` reports `awaiting_store`, place the Hub on a free Fleet Place,
-such as 1 on a fresh Fleet. If the placement answer is lost, resend the command
-it prints, which carries the same `--request-id`.
-
-```sh
-hirsel fleet place --group lash-hub --place 1 --context local
-hirsel op get DEPLOY_OPERATION --context local --wait
+```bash
+hirsel "${deployment[@]}" --node 1 --place 1 --wait
 ```
 
 OpenWebUI connects to the Hub’s loopback listener at `/v1`.
