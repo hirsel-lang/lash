@@ -1,7 +1,7 @@
 pkg_v1.Package(
     name: "hirsel.ai/lash",
     version: "2.0.0",
-    min_hirsel: "0.6.0",
+    min_hirsel: "0.7.0",
     description: Some("Durable agent sessions, tools, approvals, and model execution."),
     topics: Some(["ai", "agents", "llm", "sessions", "harness"]),
     charge: ChargeV1,
@@ -52,10 +52,10 @@ pkg_v1.Package(
             Published(
                 package: "hirsel.ai/jsonschema",
                 major: 1,
-                root: "sha256:b597eb4896b65944d40dd07f2fcab60d65615ab2d43c807d1e49ffffa126a960",
+                root: "sha256:5030455412f8fed6958f7b241e5e2a08300ccd5f77f8ef29233bcc17daab2363",
                 locator: Git(
                     url: "https://github.com/hirsel-lang/jsonschema",
-                    rev: "82e3ab1c864ce0385d82c9b40dd850e4ac4396fe",
+                    rev: "627b987163e2433ffd5fc3945174baccfa72b32c",
                 ),
                 authority: [],
             ),

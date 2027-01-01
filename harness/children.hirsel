@@ -37,7 +37,7 @@ pub type ChildReceive: codec + send = Ready(ChildDelivery) | Waiting
 
 pub type InsideBody[
     App: inert + send,
-] = fn(mut store.Tx, Handles, App, Invoke) -> Result[Reply, Fault]
+] = fn(mut store.Tx, Handles, App, Invoke) -> Result[Reply, Fault] nowait
 
 pub opaque type Invocation: send {
     parent: EffectKey,
@@ -906,7 +906,7 @@ pub fn finish_children[G: send, App: inert + send](
     consumed: u64,
     steps: u64,
     take outcome: Outcome,
-    revoked: StaticFn[fn() -> Outcome],
+    revoked: StaticFn[fn() -> Outcome nowait],
 ) -> Result[Filed, Refused] {
     let root = scope_root(mut tx, h, scope)?
     let tables = child_tables(h)?

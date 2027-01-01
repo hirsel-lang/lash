@@ -288,9 +288,9 @@ fn composed_place(
                     lash.Handles,
                     runner.triggers.Attempt,
                     take lash.EffectKey,
-                ) -> Result[bool, store.Error],
+                ) -> Result[bool, store.Error] nowait,
             ],
-        ) -> Result[bool, store.Error] {
+        ) -> Result[bool, store.Error] nowait {
             (code.callable(body))(mut tx, h, attempt, take arg)
         },
         BYTES,

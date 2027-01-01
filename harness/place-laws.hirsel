@@ -273,7 +273,6 @@ fn test_place_session_pages(sessions: places.Places) -> Result[(), String] {
             id,
             seed,
             lash.SessionContext(system: "", parent: None),
-            Packed,
             None,
             intent,
         )

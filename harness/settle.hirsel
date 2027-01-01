@@ -66,7 +66,7 @@ pub fn settle[G: send, App: inert + send](
     w: Wiring,
     attempt: runner.triggers.Attempt,
     take m: Settle,
-) -> Result[Filed, store.Error] {
+) -> Result[Filed, store.Error] nowait {
     let worked: Worked = match m.report {
         Unknown if m.key.kind != CELL_DRIVER => Doubted,
         lash.Unknown | lash.Got(..) | lash.FromJob(..) | lash.Told(..) => Sent,

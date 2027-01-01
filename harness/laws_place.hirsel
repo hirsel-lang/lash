@@ -11,7 +11,7 @@ fn live(take life: Life) -> Result[runner.Ended, runner.StartError] {
 }
 
 type Registered = StaticFn[
-    fn(mut runner.Registry[Grants, lash.Handles]) -> Result[(), runner.RegisterError],
+    fn(mut runner.Registry[Grants, lash.Handles]) -> Result[(), runner.RegisterError] nowait,
 ]
 
 fn settings(

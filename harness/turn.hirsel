@@ -48,7 +48,7 @@ fn reacted[App: inert + send](
     let ran = store.rollback_writes_on_overrun(
         mut tx,
         l.inside_steps,
-        scoped fn(mut t: store.Tx) -> Result[(), Fault] {
+        scoped fn(mut t: store.Tx) -> Result[(), Fault] nowait {
             let bounded = bound bytes l.inside_bytes {
                 go(mut t, h, app, at, e)
             }
@@ -515,10 +515,10 @@ fn causes_capacity(cs: Causes) -> bool {
 
 fn run_bounded_once[T](
     limit_bytes: u64,
-    body: scoped[view] fn() -> T,
+    body: scoped[view] fn() -> T nowait,
 ) -> Result[Result[Result[T, Capacity], Causes], Capacity] {
     isolate(
-        scoped fn() -> Result[T, Capacity] {
+        scoped fn() -> Result[T, Capacity] nowait {
             bound bytes limit_bytes {
                 body()
             }
@@ -534,7 +534,7 @@ fn run_bounded_once[T](
 fn run_bounded[T](
     limit_bytes: u64,
     limit_steps: u64,
-    body: scoped[view] fn() -> T,
+    body: scoped[view] fn() -> T nowait,
 ) -> BoundedRun[T] {
     let stepped = bound steps limit_steps {
         match run_bounded_once(limit_bytes, body) {
@@ -645,7 +645,7 @@ fn checked_arguments[G: send, App: inert + send](
     }
 }
 
-fn schema_arguments(schema: String, raw: Bytes) -> Result[(), String] {
+fn schema_arguments(schema: String, raw: Bytes) -> Result[(), String] nowait {
     let Some(text) = string.view_utf8(raw) else {
         return Error("tool arguments must be UTF-8")
     }
@@ -1935,7 +1935,7 @@ fn run_inside[App: inert + send](
     mut tx: store.Tx,
     h: Handles,
     app: App,
-    f: StaticFn[fn(mut store.Tx, Handles, App, Invoke) -> Result[Reply, Fault]],
+    f: StaticFn[fn(mut store.Tx, Handles, App, Invoke) -> Result[Reply, Fault] nowait],
     key: EffectKey,
     args: Payload,
     l: Limits,
@@ -1953,7 +1953,7 @@ fn run_inside[App: inert + send](
     let ran = store.rollback_writes_on_overrun(
         mut tx,
         l.inside_steps,
-        scoped fn(mut t: store.Tx) -> Result[Reply, Fault] {
+        scoped fn(mut t: store.Tx) -> Result[Reply, Fault] nowait {
             let bounded = bound bytes l.inside_bytes {
                 go(mut t, h, app, given)
             }
@@ -2276,7 +2276,7 @@ fn model_closed(
 // ---- the effect protocol: begin and settle are fenced attempt entries ----
 pub type Permit: codec + send = Go(u64) | Doubt | Shut
 
-fn active(tx: store.Tx, h: Handles, run: u64) -> Result[bool, store.Error] {
+fn active(tx: store.Tx, h: Handles, run: u64) -> Result[bool, store.Error] nowait {
     if let Some(a) = fetch_active_run(tx, h)? {
         return Ok(a.id == run)
     }
@@ -2322,7 +2322,7 @@ fn begin(
     h: Handles,
     attempt: runner.triggers.Attempt,
     take key: EffectKey,
-) -> Result[Permit, store.Error] {
+) -> Result[Permit, store.Error] nowait {
     let Some(take found) = fetch_effect(tx, h, key)? else {
         return Ok(Shut)
     }
@@ -2411,7 +2411,7 @@ pub fn job_gate(
     h: Handles,
     attempt: runner.triggers.Attempt,
     take ask: JobAsk,
-) -> Result[Permit, store.Error] {
+) -> Result[Permit, store.Error] nowait {
     let Some(take found) = fetch_effect(tx, h, ask.key)? else {
         return Ok(Shut)
     }
@@ -2519,7 +2519,7 @@ fn hedge_attempt(
     h: Handles,
     attempt: runner.triggers.Attempt,
     take ask: (EffectKey, u64),
-) -> Result[bool, store.Error] {
+) -> Result[bool, store.Error] nowait {
     let (key, dispatches) = take ask
     if key.kind != MODEL {
         return Ok(false)
@@ -2572,7 +2572,7 @@ pub fn select_handles(h: Handles) -> Handles {
 
 fn register[G: send, H: shareable + inert + send](
     mut r: runner.Registry[G, H],
-    select: fn(H) -> Handles,
+    select: fn(H) -> Handles nowait,
     n: u64,
     steps: u64,
 ) -> Result[(), runner.RegisterError] {
@@ -2585,8 +2585,8 @@ fn register[G: send, H: shareable + inert + send](
             h: H,
             a: runner.triggers.Attempt,
             take key: EffectKey,
-            pick: fn(H) -> Handles,
-        ) -> Result[Permit, store.Error] {
+            pick: fn(H) -> Handles nowait,
+        ) -> Result[Permit, store.Error] nowait {
             begin(mut tx, pick(h), a, take key)
         },
         n,
@@ -2601,8 +2601,8 @@ fn register[G: send, H: shareable + inert + send](
             h: H,
             a: runner.triggers.Attempt,
             take ask: JobAsk,
-            pick: fn(H) -> Handles,
-        ) -> Result[Permit, store.Error] {
+            pick: fn(H) -> Handles nowait,
+        ) -> Result[Permit, store.Error] nowait {
             job_gate(mut tx, pick(h), a, take ask)
         },
         n,
@@ -2617,8 +2617,8 @@ fn register[G: send, H: shareable + inert + send](
             h: H,
             a: runner.triggers.Attempt,
             take asked: (EffectKey, u64),
-            pick: fn(H) -> Handles,
-        ) -> Result[bool, store.Error] {
+            pick: fn(H) -> Handles nowait,
+        ) -> Result[bool, store.Error] nowait {
             hedge_attempt(mut tx, pick(h), a, take asked)
         },
         n,
@@ -2630,7 +2630,7 @@ fn register[G: send, H: shareable + inert + send](
 pub fn register_standard[G: send, H: shareable + inert + send](
     mut r: runner.Registry[G, H],
     advance_entry: StaticFn[
-        fn(mut store.Tx, H, store.Caller, take runner.park.ParkId) -> Result[(), Refused],
+        fn(mut store.Tx, H, store.Caller, take runner.park.ParkId) -> Result[(), Refused] nowait,
     ],
     effect_entry: StaticFn[
         fn(
@@ -2642,14 +2642,19 @@ pub fn register_standard[G: send, H: shareable + inert + send](
         ) -> Result[Worked, Capacity],
     ],
     settle_entry: StaticFn[
-        fn(mut store.Tx, H, runner.triggers.Attempt, take Settle) -> Result[Filed, store.Error],
+        fn(
+            mut store.Tx,
+            H,
+            runner.triggers.Attempt,
+            take Settle,
+        ) -> Result[Filed, store.Error] nowait,
     ],
-    select: fn(H) -> Handles,
+    select: fn(H) -> Handles nowait,
     n: u64,
     effect_n: u64,
 ) -> Result[(), runner.RegisterError] {
     let steps = runner.DEFAULT_STEPS
-    let choose = fn(h: H) -> runner.triggers.Tables {
+    let choose = fn(h: H) -> runner.triggers.Tables nowait {
         let handles = select(h)
         clone(handles.triggers)
     }
@@ -2672,9 +2677,9 @@ pub fn register_standard[G: send, H: shareable + inert + send](
                     H,
                     runner.triggers.Attempt,
                     take Settle,
-                ) -> Result[Filed, store.Error],
+                ) -> Result[Filed, store.Error] nowait,
             ],
-        ) -> Result[Filed, store.Error] {
+        ) -> Result[Filed, store.Error] nowait {
             code.callable(body)(mut tx, h, a, take asked)
         },
         n,
