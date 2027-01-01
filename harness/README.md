@@ -567,6 +567,15 @@ The app must verify the token belongs to the account. Lash compares the
 account names and never decodes a token. The shipped notes gateway has no
 OAuth resolver and refuses plan enrollment.
 
+For a separate credential service, use `lash.hosted_chatgpt(choice, deliver, tools_only)`.
+Lash checks the attempt boundary and passes `deliver` a codec-encoded
+`lash.PlanRequest` containing the selection, session identity, effect key,
+absolute deadline and bounded body. Authenticate the sending session, recheck
+the registration and model, and claim the effect durably before calling
+`lash.provider.deliver_plan` in the service. Resolve the catalog there with
+`lash.provider.models`. Only the service needs credentials. Treat a missing
+reply as unresolved. A tool result in doubt stops dispatch until fresh user input.
+
 The backend uses only GET /v1/models and POST /v1/responses on the verified
 public origin. It always streams with `store: false`. Only a completed response
 with all items finalized can publish an answer or start tools. The private

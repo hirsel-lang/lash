@@ -438,7 +438,7 @@ fn perform[G: send, App: inert + send, F](
             Answer,
             ModelFault,
         ] = match (view a.backend.delivery, view stored.binding) {
-            (Direct(Subscriber(choice, authorize, _)), Some(binding)) => {
+            (Direct(Subscriber(choice, service, _)), Some(binding)) => {
                 let Ok(Some(run)) = read_run(read_handle, snap, h, key.run) else {
                     return Ok(Lost)
                 }
@@ -459,7 +459,7 @@ fn perform[G: send, App: inert + send, F](
                         ) => generate(
                             ctx,
                             port,
-                            authorize,
+                            service,
                             binding,
                             tid,
                             key,

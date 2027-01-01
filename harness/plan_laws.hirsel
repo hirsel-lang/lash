@@ -115,6 +115,19 @@ fn plan_advance(
     lash.advance_park(mut tx, h, plan_agent(), plan_wiring()?, wake)
 }
 
+fn host_post(g: Grants, take send: lash.PlanRequest) -> Result[lash.Answer, lash.ModelFault] {
+    let Some(mock) = view g.blobs else {
+        return Error(Rejected("no service"))
+    }
+    let wire: std.codec.Codec[lash.PlanRequest] = std.codec.of()
+    let mut raw: Bytes = []
+    result.unwrap(std.codec.encode(wire, mut raw, send))
+    let request = result.unwrap(std.codec.decode(wire, raw))
+    assert(request.identity == plan_identity() && request.key.kind == lash.MODEL)
+    let token = result.unwrap(secret.seal(b"synthetic-grant-law", "tls_send(api.openai.com)"))
+    lash.provider.deliver_plan(mock.net, mock.clock, take token, account_choice(), take request)
+}
+
 fn plan_effect(
     g: Grants,
     _reader: store.Reader,
@@ -125,7 +138,17 @@ fn plan_effect(
     let Some(ctx) = view g.context else {
         fail("no plan attempt")
     }
-    lash.effect(ctx, g.handles, g, take key, plan_agent(), code.describe(plan_settle), None)
+    let mut agent = plan_agent()
+    if key.run == 0u64 {
+        agent
+            .backend = result
+            .unwrap(lash.hosted_chatgpt(
+            account_choice(),
+            code.describe(host_post),
+            code.describe(tool_grants),
+        ))
+    }
+    lash.effect(ctx, g.handles, g, take key, agent, code.describe(plan_settle), None)
 }
 
 fn plan_settle(

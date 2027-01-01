@@ -100,6 +100,32 @@ pub fn plan_send(
     plan_post(take line, take body, plan_limits(), mut sink)
 }
 
+// The service has claimed this effect durably. A failed or lost response
+// must never cause another delivery of the same request.
+pub fn deliver_plan(
+    net: Net,
+    clock: Clock,
+    take token: Secret[Bytes],
+    approved: Choice,
+    take request: lash.PlanRequest,
+) -> Result[lash.Answer, lash.ModelFault] {
+    check_body(request.body)?
+    let head = build_head(approved.slug, [], [], false, PLAN_BODY_LIMIT)?
+    if approved.account != request.selection.account
+        || approved.slug != request.selection.slug
+        || approved.tools != request.selection.tools
+        || approved.slug != request.body.model
+        || !valid_plan_model(approved.slug)
+        || !list.starts_with(request.body.chunks[0u64], head) {
+        return Error(unsent("selection", CheckAccount))
+    }
+    let left = int.saturating_sub(request.deadline, host.wall_ms(clock))
+    let line = plan_line(net, clock, take token, left)?
+    let lash.PlanRequest(body: take body, ..) = take request
+    let mut sink: Option[preview.Source] = None
+    plan_post(take line, take body, plan_limits(), mut sink)
+}
+
 // ---- faults ----
 // Nothing left: no spend, and the same request may be tried as new work.
 fn unsent(code: String, recovery: lash.Recovery) -> lash.ModelFault {
@@ -177,7 +203,7 @@ fn check_body(body: PlanBody) -> Result[(), lash.ModelFault] {
         }
         sum = more
     }
-    if sum != body.size || sum == 0u64 {
+    if sum != body.size || sum == 0u64 || sum > PLAN_BODY_LIMIT {
         return Error(unsent("body_size", ChangeRequest))
     }
     Ok(())
@@ -346,10 +372,7 @@ fn event_media(head: std.http_client.ResponseHead) -> bool {
     true
 }
 
-fn read_all(
-    mut c: std.http_client.Connection,
-    max: u64,
-) -> Result[Bytes, std.http_client.Error] {
+fn read_all(mut c: std.http_client.Connection, max: u64) -> Result[Bytes, std.http_client.Error] {
     let mut raw: Bytes = list.new()
     loop {
         let room = max - list.len(raw)

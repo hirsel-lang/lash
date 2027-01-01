@@ -1,5 +1,21 @@
 // A route owns its renderer and dispatch policy. Only the explicit
 // project constructors below can authorize repeated bodies or idle work.
+// Only the typed delivery crosses a service boundary. The owner resolves
+// credentials in its own process after rechecking consent.
+pub type PlanRequest: codec + send {
+    selection: provider.Choice,
+    identity: SessionIdentity,
+    key: EffectKey,
+    deadline: u64,
+    body: provider.PlanBody
+}
+
+type PlanService[
+    G: send,
+]: send =
+    LocalGrant(StaticFn[fn(G, AccessRequest) -> Result[Access, AccessFault]])
+    | HostDelivery(StaticFn[fn(G, take PlanRequest) -> Result[Answer, ModelFault]])
+
 type Renderer[
     G: send,
 ]: send =
@@ -12,11 +28,7 @@ type Renderer[
             fn(G, take provider.Prepared, mut Option[preview.Source]) -> Result[Answer, ModelFault],
         ],
     )
-    | Subscriber(
-        provider.Choice,
-        StaticFn[fn(G, AccessRequest) -> Result[Access, AccessFault]],
-        StaticFn[fn(G) -> G],
-    )
+    | Subscriber(provider.Choice, PlanService[G], StaticFn[fn(G) -> G])
 
 type Delivery[G: send]: send = Direct(Renderer[G]) | Ticketed(Background[G])
 
@@ -153,6 +165,22 @@ pub fn chatgpt[G: send](
     authorize: StaticFn[fn(G, AccessRequest) -> Result[Access, AccessFault]],
     tools_only: StaticFn[fn(G) -> G],
 ) -> Result[Backend[G], Refused] {
+    subscriber(take choice, LocalGrant(authorize), tools_only)
+}
+
+pub fn hosted_chatgpt[G: send](
+    take choice: provider.Choice,
+    deliver: StaticFn[fn(G, take PlanRequest) -> Result[Answer, ModelFault]],
+    tools_only: StaticFn[fn(G) -> G],
+) -> Result[Backend[G], Refused] {
+    subscriber(take choice, HostDelivery(deliver), tools_only)
+}
+
+fn subscriber[G: send](
+    take choice: provider.Choice,
+    take service: PlanService[G],
+    tools_only: StaticFn[fn(G) -> G],
+) -> Result[Backend[G], Refused] {
     let mut selected = take choice
     selected.label = ""
     if !valid_choice(selected) {
@@ -162,7 +190,7 @@ pub fn chatgpt[G: send](
     if route == "" {
         return Error(Malformed("ChatGPT route"))
     }
-    Ok(direct(take route, Subscriber(take selected, authorize, tools_only)))
+    Ok(direct(take route, Subscriber(take selected, take service, tools_only)))
 }
 
 fn access_fault(f: AccessFault) -> ModelFault {
@@ -388,7 +416,7 @@ fn dispatch_allowed(
     false
 }
 
-fn generate[G: send](
+fn generate_local[G: send](
     ctx: runner.TriggerContext,
     port: G,
     authorize: StaticFn[fn(G, AccessRequest) -> Result[Access, AccessFault]],
@@ -397,7 +425,6 @@ fn generate[G: send](
     k: EffectKey,
     deadline: u64,
     take body: provider.PlanBody,
-    take prefix: Bytes,
     mut sink: Option[preview.Source],
 ) -> Result[Answer, ModelFault] {
     let resolve = code.callable(authorize)
@@ -414,7 +441,40 @@ fn generate[G: send](
         return Error(access_fault(Unavailable))
     }
     let Access(net: net, clock: clock, token: take token, ..) = take grant
-    let mut answer = provider.plan_send(net, clock, take token, take body, left, ctx, mut sink)?
+    provider.plan_send(net, clock, take token, take body, left, ctx, mut sink)
+}
+
+fn generate[G: send](
+    ctx: runner.TriggerContext,
+    port: G,
+    service: PlanService[G],
+    b: PlanBinding,
+    id: runner.triggers.Id,
+    k: EffectKey,
+    deadline: u64,
+    take body: provider.PlanBody,
+    take prefix: Bytes,
+    mut sink: Option[preview.Source],
+) -> Result[Answer, ModelFault] {
+    let mut answer = match view service {
+        LocalGrant(
+            authorize,
+        ) => generate_local(ctx, port, authorize, b, id, k, deadline, take body, mut sink)?,
+        HostDelivery(deliver) => {
+            let send = code.callable(deliver)
+            let request = PlanRequest(
+                selection: clone(b.selection),
+                identity: clone(b.identity),
+                key: clone(k),
+                deadline,
+                body: take body,
+            )
+            if let Error(_) = runner.trigger_boundary(ctx) {
+                return Error(access_fault(Unavailable))
+            }
+            send(port, take request)?
+        },
+    }
     if !publishable(answer) {
         let charge: Charge = if answer.usage.known {
             Report(clone(answer.usage))

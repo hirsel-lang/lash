@@ -11,7 +11,7 @@ pub type Choice: codec + key + send {
     tools: bool
 }
 
-pub opaque type PlanBody: send {
+pub opaque type PlanBody: codec + send {
     chunks: List[Bytes],
     size: u64,
     model: String

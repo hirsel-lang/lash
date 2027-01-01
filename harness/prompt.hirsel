@@ -547,6 +547,7 @@ fn plan_body(
     }
     let mut next = 0u64
     let mut enc = provider.plan_encoder()
+    let mut uncertain = false
     let (texts, tools) = scan_prompt(
         reader,
         snap,
@@ -554,6 +555,12 @@ fn plan_body(
         key,
         e,
         fn(pos: u64, take msg: Entry) {
+            if let User(_) = view msg {
+                uncertain = false
+            }
+            if let ToolResult(_, InDoubt, _) = view msg {
+                uncertain = true
+            }
             let mut strip = false
             if let Assistant(a) = view msg {
                 while next < list.len(dropped) && dropped[next] < pos {
@@ -571,6 +578,9 @@ fn plan_body(
             }
         },
     )?
+    if uncertain {
+        return Ok((Error(Rejected("tool result in doubt, review before continuing")), take prefix))
+    }
     Ok((
         provider.plan_finish(take enc, b.selection.slug, b.selection.tools, texts, tools),
         take prefix,
