@@ -3,13 +3,13 @@
 //
 // Builds the JSON request body in one ordered scan of history entries into
 // bounded byte chunks without keeping a second copy of the history. Enforces:
-//   - Approved top-level allowlist only: `model`, optional `instructions`,
+//   - Approved top-level allowlist only: `model`,
 //     `input` (array), `stream: true`, `store: false`. No bare top-level
 //     `tools`, no `max_output_tokens`, `temperature`, `top_p`, `background`,
 //     `previous_response_id`, `metadata`, `user`, `include`, etc.
 //   - Tool definitions are sent only when `tools_supported` is true, as one
 //     leading `{"type":"additional_tools","role":"developer","tools":[...]}`
-//     input item containing the complete current set of function definitions.
+//     input item containing the complete current set of tool definitions.
 //     If `tools` is non-empty while `tools_supported` is false, encoding fails.
 //   - Exact assistant item order from `Answer.layout` (commentary/final_answer
 //     messages with `id`/`phase`/`output_text` parts, `function_call` items
@@ -50,6 +50,7 @@ pub opaque type PlanEncoder: send {
     first: bool,
     // Each id appears once. Its value changes from pending to answered.
     answered: Map[String, bool],
+    patches: Map[String, bool],
     pending: u64,
     // First local validation refusal in scan order.
     fault: Option[lash.ModelFault],
@@ -63,6 +64,7 @@ pub fn plan_encoder() -> PlanEncoder {
         items: 0u64,
         first: true,
         answered: map.new(),
+        patches: map.new(),
         pending: 0u64,
         fault: None,
     )
@@ -224,11 +226,10 @@ fn check_call_args(p: lash.Payload) -> Result[String, lash.ModelFault] {
     Ok(string.from(s))
 }
 
-fn emit_user_message(mut enc: PlanEncoder, text: String) -> Result[(), lash.ModelFault] {
+fn emit_message(mut enc: PlanEncoder, role: String, text: String) -> Result[(), lash.ModelFault] {
     begin_item(mut enc)?
     push_str(
-        mut enc,
-        "{\"type\":\"message\",\"role\":\"user\",\"content\":[{\"type\":\"input_text\",\"text\":",
+        mut enc, "{\"type\":\"message\",\"role\":\"\(role)\",\"content\":[{\"type\":\"input_text\",\"text\":",
     )?
     push_quoted_checked(mut enc, text)?
     push_str(mut enc, "}]}")
@@ -311,7 +312,13 @@ fn emit_function_call(
     enc.pending += 1u64
     let args = check_call_args(call.args)?
     begin_item(mut enc)?
-    push_str(mut enc, "{\"type\":\"function_call\"")?
+    let custom = call.name == "apply_patch"
+    if custom {
+        map.insert(mut enc.patches, clone(call.id), true)
+        push_str(mut enc, "{\"type\":\"custom_tool_call\"")?
+    } else {
+        push_str(mut enc, "{\"type\":\"function_call\"")?
+    }
     if string.byte_len(item_id) > 0u64 {
         push_str(mut enc, ",\"id\":")?
         push_quoted_checked(mut enc, item_id)?
@@ -320,8 +327,14 @@ fn emit_function_call(
     push_quoted_checked(mut enc, call.id)?
     push_str(mut enc, ",\"name\":")?
     push_quoted_checked(mut enc, call.name)?
-    push_str(mut enc, ",\"arguments\":")?
-    push_quoted_checked(mut enc, args)?
+    if custom {
+        let input = patch_input(args) ?=> |_| encode_fault("bad_arguments", "input")
+        push_str(mut enc, ",\"input\":")?
+        push_quoted_checked(mut enc, input)?
+    } else {
+        push_str(mut enc, ",\"arguments\":")?
+        push_quoted_checked(mut enc, args)?
+    }
     push_str(mut enc, ",\"status\":\"completed\"}")
 }
 
@@ -436,7 +449,11 @@ fn emit_tool_result(
     }
     enc.pending -= 1u64
     begin_item(mut enc)?
-    push_str(mut enc, "{\"type\":\"function_call_output\",\"call_id\":")?
+    if map.contains(enc.patches, call_id) {
+        push_str(mut enc, "{\"type\":\"custom_tool_call_output\",\"call_id\":")?
+    } else {
+        push_str(mut enc, "{\"type\":\"function_call_output\",\"call_id\":")?
+    }
     push_quoted_checked(mut enc, call_id)?
     push_str(mut enc, ",\"output\":")?
     push_quoted_checked(mut enc, shown.text)?
@@ -447,14 +464,25 @@ fn push_entry(mut enc: PlanEncoder, take e: lash.Entry) -> Result[(), lash.Model
     match take e {
         User(take text) | Inform(take text) => {
             require_no_pending(enc)?
-            emit_user_message(mut enc, text)
+            emit_message(mut enc, "user", text)
         },
         Assistant(take a) => {
             require_no_pending(enc)?
             emit_assistant(mut enc, a)
         },
         ToolResult(take id, _, take shown) => emit_tool_result(mut enc, id, shown),
-        System(_) | Note(_, _) => Ok(()),
+        System(p) => {
+            let (host, user) = lash.prompt_messages(p)
+            require_no_pending(enc)?
+            if string.byte_len(host) > 0u64 {
+                emit_message(mut enc, "developer", host)?
+            }
+            if string.byte_len(user) > 0u64 {
+                emit_message(mut enc, "user", user)?
+            }
+            Ok(())
+        },
+        Note(_, _) => Ok(()),
     }
 }
 
@@ -558,32 +586,6 @@ fn build_head(
     let mut head: Bytes = list.new()
     append_head_str(mut head, "{\"model\":", max_head)?
     append_head_quoted(mut head, model, max_head)?
-    if !list.is_empty(system) {
-        let mut raw_len = 0u64
-        for i in 0u64 .. list.len(system) {
-            let add = string.byte_len(system[i])
-                + (
-                    if i > 0u64 {
-                        2u64
-                    } else {
-                        0u64
-                    }
-                )
-            let Some(next) = int.checked_add(raw_len, add) else {
-                return Error(encode_fault("request_too_large", "instructions"))
-            }
-            if next > max_head {
-                return Error(encode_fault("request_too_large", "instructions"))
-            }
-            raw_len = next
-        }
-        let mut instructions = string.with_capacity(raw_len)
-        string.join(mut instructions, system, "\n\n")
-        if string.byte_len(instructions) > 0u64 {
-            append_head_str(mut head, ",\"instructions\":", max_head)?
-            append_head_quoted(mut head, instructions, max_head)?
-        }
-    }
     append_head_str(mut head, ",\"stream\":true,\"store\":false,\"input\":[", max_head)?
     if !list.is_empty(tools) {
         append_head_str(
@@ -596,6 +598,10 @@ fn build_head(
             if i > 0u64 {
                 append_head_bytes(mut head, b",", max_head)?
             }
+            if t.name == "apply_patch" {
+                append_head_str(mut head, custom_patch(), max_head)?
+                continue
+            }
             append_head_str(mut head, "{\"type\":\"function\",\"name\":", max_head)?
             append_head_quoted(mut head, t.name, max_head)?
             append_head_str(mut head, ",\"description\":", max_head)?
@@ -605,7 +611,19 @@ fn build_head(
             append_head_str(mut head, ",\"strict\":false}", max_head)?
         }
         append_head_str(mut head, "]}", max_head)?
-        if has_history_items {
+        if has_history_items || !list.is_empty(system) {
+            append_head_bytes(mut head, b",", max_head)?
+        }
+    }
+    for i in 0u64 .. list.len(system) {
+        append_head_str(
+            mut head,
+            "{\"type\":\"message\",\"role\":\"developer\",\"content\":[{\"type\":\"input_text\",\"text\":",
+            max_head,
+        )?
+        append_head_quoted(mut head, system[i], max_head)?
+        append_head_str(mut head, "}]}", max_head)?
+        if has_history_items || i + 1u64 < list.len(system) {
             append_head_bytes(mut head, b",", max_head)?
         }
     }
@@ -636,7 +654,7 @@ pub fn plan_finish(
     } else {
         1u64
     }
-    if enc.items + extra_items > PLAN_MAX_ITEMS {
+    if enc.items + extra_items + list.len(system) > PLAN_MAX_ITEMS {
         return Error(encode_fault("too_many_items", "input"))
     }
     // Closing `]}` takes 2 bytes; reserve it from the body budget before
@@ -654,6 +672,7 @@ pub fn plan_finish(
         items: _,
         first: _,
         answered: _,
+        patches: _,
         pending: _,
         fault: _,
     ) = take enc
@@ -672,4 +691,32 @@ pub fn plan_finish(
         }
     }
     Ok(PlanBody(chunks: take chunks, size: total, model: string.from(model)))
+}
+
+fn patch_args(input: String) -> String {
+    let mut args = string.from("{\"patch\":")
+    std.json.push_quoted(mut args, input)
+    string.push_char(mut args, '}')
+    take args
+}
+
+fn patch_input(args: String) -> Result[String, String] {
+    let fields = mcp.rpc.object(args) ?=> |_| "invalid patch input"
+    let Some(take input) = mcp.rpc.field_text(fields, "patch") else {
+        return Error("missing patch")
+    }
+    Ok(take input)
+}
+
+fn custom_patch() -> String {
+    let mut out = string.from(
+        "{\"type\":\"custom\",\"name\":\"apply_patch\",\"description\":\"The ",
+    )
+    string.push(
+        mut out,
+        "apply_patch tool edits files. Send the freeform patch directly, without JSON.\",\"format\":{\"type\":\"grammar\",\"syntax\":\"lark\",\"definition\":",
+    )
+    std.json.push_quoted(mut out, lash.PATCH_GRAMMAR)
+    string.push(mut out, "}}")
+    take out
 }

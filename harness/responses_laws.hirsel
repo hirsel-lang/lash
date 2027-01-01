@@ -174,33 +174,34 @@ fn test_create_body_is_one_background_job() -> Result[(), u64] {
                     4u64
                 } else if missing(x, "/max_output_tokens") {
                     5u64
-                } else if !text_is(x, "/instructions", "be brief") {
+                } else if !text_is(x, "/input/0/role", "developer")
+                    || !text_is(x, "/input/0/content", "be brief") {
                     6u64
                 } else if !text_is(x, "/tools/0/type", "function")
                     || !text_is(x, "/tools/0/name", "get_weather")
                     || !object_at(x, "/tools/0/parameters")
                     || !bool_is(x, "/tools/0/strict", false) {
                     7u64
-                } else if !text_is(x, "/input/0/type", "message")
-                    || !text_is(x, "/input/0/role", "user")
-                    || !text_is(x, "/input/0/content", "weather and time in Paris?") {
+                } else if !text_is(x, "/input/1/type", "message")
+                    || !text_is(x, "/input/1/role", "user")
+                    || !text_is(x, "/input/1/content", "weather and time in Paris?") {
                     8u64
-                } else if !text_is(x, "/input/1/type", "function_call")
-                    || !text_is(x, "/input/1/call_id", "t1")
-                    || !text_is(x, "/input/1/name", "get_weather")
-                    || !text_is(x, "/input/1/arguments", "{\"location\":\"Paris\"}") {
+                } else if !text_is(x, "/input/2/type", "function_call")
+                    || !text_is(x, "/input/2/call_id", "t1")
+                    || !text_is(x, "/input/2/name", "get_weather")
+                    || !text_is(x, "/input/2/arguments", "{\"location\":\"Paris\"}") {
                     9u64
-                } else if !text_is(x, "/input/2/call_id", "t2")
-                    || !text_is(x, "/input/2/arguments", "{}") {
+                } else if !text_is(x, "/input/3/call_id", "t2")
+                    || !text_is(x, "/input/3/arguments", "{}") {
                     10u64
-                } else if !text_is(x, "/input/3/type", "function_call_output")
-                    || !text_is(x, "/input/3/call_id", "t1")
-                    || !text_is(x, "/input/3/output", "sunny") {
+                } else if !text_is(x, "/input/4/type", "function_call_output")
+                    || !text_is(x, "/input/4/call_id", "t1")
+                    || !text_is(x, "/input/4/output", "sunny") {
                     11u64
-                } else if !text_is(x, "/input/4/call_id", "t2")
-                    || !text_is(x, "/input/4/output", "failed: clock offline") {
+                } else if !text_is(x, "/input/5/call_id", "t2")
+                    || !text_is(x, "/input/5/output", "failed: clock offline") {
                     12u64
-                } else if !missing(x, "/input/5")
+                } else if !missing(x, "/input/6")
                     || !missing(x, "/messages")
                     || !missing(x, "/stream_options")
                     || !missing(x, "/max_completion_tokens") {

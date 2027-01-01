@@ -18,26 +18,13 @@ pub fn project[G: send, App: inert + send](
     a: Agent[G, App],
 ) -> Result[Projection, Refused] {
     let s = session_of(tx, h)?
-    let mut sections: List[SectionHash] = list.new()
-    for sec in a.sections {
-        match render(tx, h, a.app, sec, a.limits) {
-            Text(
-                take text,
-            ) => list.push(
-                mut sections,
-                SectionHash(key: clone(sec.key), hash: digest(string.as_bytes(text))),
-            ),
-            Absent => (),
-            Kept => if let Some(take hash) = hash_of(s.active_sections_hashes, sec.key) {
-                list.push(mut sections, SectionHash(key: clone(sec.key), hash: take hash))
-            },
-        }
-    }
+    let (take rendered, _) = sections(tx, h, a, s)?
     let defs = offered(tx, h, a, s)?
     let Some(raw_defs) = encoded(defs) else {
         return Error(Malformed("tool definitions"))
     }
     let mut messages: Bytes = list.new()
+    std.codec.encode_key(std.codec.key_bytes(), mut messages, string.as_bytes(a.base_prompt))
     if s.frame > 0u64 {
         let Some(f) = kept(store.fetch(tx, h.frames, s.frame))? else {
             return Error(Malformed("frame"))
@@ -49,7 +36,14 @@ pub fn project[G: send, App: inert + send](
         let Some(entry) = kept(entry_in(tx, h, p))? else {
             return Error(Malformed("entry"))
         }
-        if is_message(entry) {
+        if is_message(entry)
+            || (
+                if let System(_) = view entry {
+                    true
+                } else {
+                    false
+                }
+            ) {
             let Some(raw) = encoded(entry) else {
                 return Error(Malformed("entry"))
             }
@@ -57,12 +51,12 @@ pub fn project[G: send, App: inert + send](
         }
         p += 1u64
     }
-    Ok(Projection(sections: take sections, tools: digest(raw_defs), prefix: digest(messages)))
+    Ok(Projection(sections: take rendered, tools: digest(raw_defs), prefix: digest(messages)))
 }
 
 // What a release changes in a session's next request, from its projection under the live
 // code and under the candidate's: the first section in prompt order where the two differ
-// (the prompt cache breaks there), every section key whose text changed, appeared or went,
+// (the first affected group appends a notice), every section key whose text changed, appeared or went,
 // and whether the tool list or the message prefix differ.
 pub type CacheDiff: codec + send {
     first_section: Option[String],
@@ -82,7 +76,7 @@ pub fn cache_diff(live: Projection, next: Projection) -> CacheDiff {
         let same = i < list.len(live.sections)
             && i < list.len(next.sections)
             && live.sections[i].key == next.sections[i].key
-            && live.sections[i].hash == next.sections[i].hash
+            && live.sections[i] == next.sections[i]
         if !same {
             first = Some(
                 if i < list.len(next.sections) {
@@ -96,7 +90,7 @@ pub fn cache_diff(live: Projection, next: Projection) -> CacheDiff {
     }
     let mut changed: List[String] = list.new()
     for e in next.sections {
-        if hash_of(live.sections, e.key) != Some(clone(e.hash)) {
+        if !list.contains(live.sections, e) {
             list.push(mut changed, clone(e.key))
         }
     }

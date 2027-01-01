@@ -1605,7 +1605,8 @@ fn derive_calls[G: send, App: inert + send](
 fn outside_repeat[G: send, App: inert + send](run: ToolRun[G, App]) -> Option[Repeat] {
     match run {
         Outside(_, repeat, _) => Some(clone(repeat)),
-        Agents => Some(Repeatable(3u64)),
+        Agents | Builtin(Image(..)) => Some(Repeatable(3u64)),
+        Builtin(Files(..) | Command(..) | Stdin(..)) => Some(Once),
         lash.Inside(..) | lash.Cell | lash.Mcp(..) => None,
     }
 }
@@ -1616,7 +1617,8 @@ fn approval_for[G: send, App: inert + send](tool: Tool[G, App], args: Payload) -
         lash.Outside(..)
             | lash.Inside(..)
             | lash.Cell
-            | lash.Agents => approval_key(tool.name, tool.rev, args),
+            | lash.Agents
+            | lash.Builtin(..) => approval_key(tool.name, tool.rev, args),
     }
 }
 
@@ -1903,7 +1905,7 @@ fn step_round_with[G: send, App: inert + send](
                 }
                 kept(put_effect_full(mut tx, h, key, e))?
             },
-            Outside(_, _, _) | Agents => {
+            Outside(_, _, _) | Agents | Builtin(..) => {
                 open = true
                 working = true
                 e.repeat = option.unwrap(outside_repeat(run))

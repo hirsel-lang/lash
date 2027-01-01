@@ -67,11 +67,10 @@ pub type Outcome: codec + send =
     | InDoubt
     | Gone
 
-// A positional system patch. A baseline replaces every section with its
-// changes, in order. Otherwise a change for a shown key replaces its text in
-// place, a change for a new key is added at the end, and `None` removes the
-// key. `tools`, when present, replaces the offered tool definitions.
+pub type Placement: codec + key + send = HostInstructions | ProjectInstructions | Environment
+
 pub type Change: codec + send {
+    placement: Placement,
     key: String,
     text: Option[String]
 }
@@ -87,7 +86,9 @@ pub type ToolDef: codec + send {
 pub type Patch: codec + send {
     baseline: bool,
     changes: List[Change],
-    tools: Option[List[ToolDef]]
+    tools: Option[List[ToolDef]],
+    anchor: u64 = 0u64,
+    base: String = ""
 }
 
 // What the model is shown for a tool outcome, recorded with the result entry
@@ -109,7 +110,8 @@ pub type Entry: codec + send =
 // ---- the harness tables ----
 pub type Narrow: codec + send = All | Only(List[String])
 
-pub type SectionHash: codec + send {
+pub type SectionHash: codec + key + send {
+    placement: Placement,
     key: String,
     hash: Bytes
 }
@@ -484,6 +486,7 @@ pub type ResultText: codec + send = ViewText | OutcomeText | Written(Presented)
 
 pub type Handles: shareable + send {
     session: store.Table[u64, Session],
+    task_plan: store.Table[u64, TaskPlan],
     prompt_state: store.Table[u64, PromptState],
     active: store.Table[u64, Bytes],
     cutoff_templates: store.Table[u64, CutoffTemplate],
@@ -665,6 +668,7 @@ pub fn declare_tables(mut d: store.Declare) -> Result[Handles, store.Error] {
     let c_wait: std.codec.Codec[Wait] = std.codec.of()
     Ok(Handles(
         session: declare_table(mut d, session_name())?,
+        task_plan: declare_table(mut d, "harness.task_plan")?,
         prompt_state: declare_table(mut d, "harness.prompt_state")?,
         active: declare_table(mut d, "harness.active")?,
         cutoff_templates: declare_table(mut d, "harness.cutoff_templates")?,
@@ -713,9 +717,7 @@ pub fn declare_tables(mut d: store.Declare) -> Result[Handles, store.Error] {
 // ---- the composition ----
 pub type Fault: codec + cross = BadArgs(String) | Refused(String) | Unavailable | TooLarge
 
-// What the model is sent. `system` and `tools` are the fold of the System
-// entries up to the cutoff, so a resend is built from the log and never from
-// the agent's current code.
+// The sealed developer prefix, tool set and ordered messages including later System notices.
 pub type Request: codec + send {
     route: String,
     system: List[String],
@@ -753,6 +755,7 @@ pub type ToolRun[
     | Mcp(Bytes)
     // One of the `add_agent_tools` tools, which the agent's `agents` host serves.
     | Agents
+    | Builtin(HostTool[G])
 
 // `rev` names the tool's behaviour in approval keys: raise it when the same
 // arguments would now do something else, so earlier approvals stop matching.
@@ -787,6 +790,7 @@ pub type Gate[App: inert + send]: send {
 // prepared. List order is prompt order. `None` removes it; a render that
 // fails or overruns keeps the text it showed last.
 pub type Section[App: inert + send]: send {
+    placement: Placement,
     key: String,
     render: StaticFn[fn(store.Tx, Handles, App) -> Result[Option[String], store.Error] nowait]
 }
@@ -886,6 +890,7 @@ pub type Agent[G: send, App: inert + send]: send {
     mcp_peer: Option[StaticFn[fn(G, String) -> Option[mcp_tools.Peer]]],
     agents: Option[AgentHost[G]],
     gates: List[Gate[App]],
+    base_prompt: String,
     sections: List[Section[App]],
     reactions: List[After[App]],
     limits: Limits,
@@ -908,6 +913,7 @@ pub fn agent[G: send, App: inert + send](
         mcp_peer: None,
         agents: None,
         gates: list.new(),
+        base_prompt: "",
         sections: list.new(),
         reactions: list.new(),
         limits: Limits(
@@ -1925,3 +1931,6 @@ pub fn test_put_session_active(
 ) -> Result[(), store.Error] {
     put_active_run(mut tx, h, s, id, r)
 }
+
+pub const PATCH_GRAMMAR: String =
+    "start: \"*** Begin Patch\" LF edit+ \"*** End Patch\" LF?\nedit: \"*** Add File: \" path LF added+ | \"*** Delete File: \" path LF | \"*** Update File: \" path LF move? hunk* eof?\nmove: \"*** Move to: \" path LF\nhunk: (\"@@\" (\" \" path)? LF | change) change*\nchange: added | \"-\" text LF | \" \" text LF\nadded: \"+\" text LF\neof: \"*** End of File\" LF\npath: /[^\\r\\n]+/\ntext: /[^\\r\\n]+/?\n%import common.LF\n"

@@ -630,12 +630,7 @@ fn round_bytes(dir: Dir, clock: Clock, random: Random, tasks: Tasks, n: u64) -> 
 // its visible line) and the few varint bytes of the larger positions. Oracle:
 // the store's own diff; a body copied into any row or trigger argument would
 // add about 200 bytes per entry, about 198,000 bytes between the two.
-pub fn law_round_bytes_bounded(
-    parent: Dir,
-    clock: Clock,
-    random: Random,
-    tasks: Tasks,
-) -> bool {
+pub fn law_round_bytes_bounded(parent: Dir, clock: Clock, random: Random, tasks: Tasks) -> bool {
     let mut small_name = string.with_capacity(32u64)
     let small = result.unwrap(host.mkdtemp(parent, mut small_name))
     let mut large_name = string.with_capacity(32u64)
@@ -725,13 +720,7 @@ fn parent_log() -> List[lash.Entry] {
     take log
 }
 
-fn logged(
-    dir: Dir,
-    clock: Clock,
-    random: Random,
-    tasks: Tasks,
-    log: List[lash.Entry],
-) -> store.Db {
+fn logged(dir: Dir, clock: Clock, random: Random, tasks: Tasks, log: List[lash.Entry]) -> store.Db {
     let mut db = result.unwrap(store.open(tasks, dir, clock, random, runner.triggers.law_options()))
     let h = result.unwrap(store.bind_declaration(mut db, Migrate, lash.declare_tables))
     let ran = store.run(
@@ -792,12 +781,7 @@ fn exported(mut db: store.Db, upto: u64) -> Result[lash.Prefix, lash.Refused] {
 // submit is those four messages and the new one, under a baseline. A cut
 // inside the second round (one of two calls answered) conflicts. Oracle: the
 // parent log and lines written by hand.
-pub fn law_fork_shares_prefix(
-    parent: Dir,
-    clock: Clock,
-    random: Random,
-    tasks: Tasks,
-) -> u64 {
+pub fn law_fork_shares_prefix(parent: Dir, clock: Clock, random: Random, tasks: Tasks) -> u64 {
     let mut from_name = string.with_capacity(32u64)
     let from = result.unwrap(host.mkdtemp(parent, mut from_name))
     let mut to_name = string.with_capacity(32u64)
@@ -1016,12 +1000,7 @@ fn rank_of(v: lash.Verdict) -> u8 {
 // Law G1 (Fable: monotonic gates): the verdict of a gate list is its
 // greatest verdict under Pass < Hold < Deny, whatever the order. Oracle: the
 // maximum of each list's ranks, computed by hand here from the list itself.
-pub fn law_gates_fold_by_maximum(
-    parent: Dir,
-    clock: Clock,
-    random: Random,
-    tasks: Tasks,
-) -> bool {
+pub fn law_gates_fold_by_maximum(parent: Dir, clock: Clock, random: Random, tasks: Tasks) -> bool {
     let mut name = string.with_capacity(32u64)
     let dir = result.unwrap(host.mkdtemp(parent, mut name))
     let mut db = fresh(dir, clock, random, tasks)
@@ -1562,9 +1541,9 @@ fn section_c(tx: store.Tx, h: lash.Handles, app: ()) -> Result[Option[String], s
 
 fn sectioned(reversed: bool) -> lash.Agent[Grants, ()] {
     let mut a = crash_agent()
-    let sa = lash.Section(key: "a", render: code.describe(section_a))
-    let sb = lash.Section(key: "b", render: code.describe(section_b))
-    let sc = lash.Section(key: "c", render: code.describe(section_c))
+    let sa = lash.Section(placement: HostInstructions, key: "a", render: code.describe(section_a))
+    let sb = lash.Section(placement: HostInstructions, key: "b", render: code.describe(section_b))
+    let sc = lash.Section(placement: HostInstructions, key: "c", render: code.describe(section_c))
     if reversed {
         list.push(mut a.sections, take sc);
         list.push(mut a.sections, take sb);
@@ -1633,6 +1612,7 @@ fn fresh(dir: Dir, clock: Clock, random: Random, tasks: Tasks) -> store.Db {
 // What one prepare showed: the request's system texts and tool names, and the
 // System entries it appended as (baseline, changes, tools replaced).
 type Prepared {
+    updates: List[String],
     system: List[String],
     tools: List[lash.ToolDef],
     patches: List[(bool, u64, bool)]
@@ -1711,21 +1691,19 @@ fn prepared(
         fail("prepared: no model effect")
     }
     let asked = result.unwrap(lash.request(result.unwrap(store.reader(db)), snap, h, key, e))
-    Prepared(system: clone(asked.system), tools: clone(asked.tools), patches: take patches)
-}
-
-fn texts3(x: String, y: String, z: String, n: u64) -> List[String] {
-    let mut out: List[String] = list.new()
-    if n > 0u64 {
-        list.push(mut out, clone(x))
+    let mut updates: List[String] = []
+    for msg in asked.messages {
+        if let System(p) = msg {
+            let (take host, _) = lash.prompt_messages(p)
+            list.push(mut updates, take host)
+        }
     }
-    if n > 1u64 {
-        list.push(mut out, clone(y))
-    }
-    if n > 2u64 {
-        list.push(mut out, clone(z))
-    }
-    take out
+    Prepared(
+        updates: take updates,
+        system: clone(asked.system),
+        tools: clone(asked.tools),
+        patches: take patches,
+    )
 }
 
 fn shows3(take x: Shows, take y: Shows, take z: Shows) -> List[Shows] {
@@ -1743,13 +1721,7 @@ fn one_patch(p: Prepared, baseline: bool, changes: u64, tools: bool) -> bool {
         && p.patches[0].2 == tools
 }
 
-// Law P1 (Fable: positional system patches): after each prepare, the fold of
-// every System entry in the log is the list of sections the agent renders
-// now, in the agent's order, with a failed section keeping its last text.
-// Each patch is the smallest one: only changed keys, nothing when nothing
-// changed, and a baseline only when the order changed. Oracle: the section
-// texts each step writes, and the patch each step must append, by hand.
-pub fn law_system_patches_fold_to_sections(
+pub fn law_section_updates_preserve_prefix(
     parent: Dir,
     clock: Clock,
     random: Random,
@@ -1760,74 +1732,39 @@ pub fn law_system_patches_fold_to_sections(
     let mut db = fresh(dir, clock, random, tasks)
     let ab = sectioned(false)
     let cb = sectioned(true)
-    let mut bad = 0u64
-    // 1. a and b shown, c absent: the first request is a baseline.
-    let p1 = prepared(mut db, ab, 0u64, shows3(Show("A1"), Show("B1"), Hidden), false)
-    if bad == 0u64
-        && !(
-            p1.system == texts3("A1", "B1", "", 2u64)
-                && one_patch(p1, true, 2u64, true)
-                && list.len(p1.tools) == 1u64
-        ) {
-        bad = 1u64
-    }
-    // 2. Nothing changed: no patch.
-    let p2 = prepared(mut db, ab, 1u64, shows3(Show("A1"), Show("B1"), Hidden), false)
-    if bad == 0u64 && !(p2.system == texts3("A1", "B1", "", 2u64) && list.len(p2.patches) == 0u64) {
-        bad = 2u64
-    }
-    // 3. b changes and c appears: two changes in place.
-    let p3 = prepared(mut db, ab, 2u64, shows3(Show("A1"), Show("B2"), Show("C1")), false)
-    if bad == 0u64
-        && !(p3.system == texts3("A1", "B2", "C1", 3u64) && one_patch(p3, false, 2u64, false)) {
-        bad = 3u64
-    }
-    // 4. a is removed: one change.
-    let p4 = prepared(mut db, ab, 3u64, shows3(Hidden, Show("B2"), Show("C1")), false)
-    if bad == 0u64
-        && !(p4.system == texts3("B2", "C1", "", 2u64) && one_patch(p4, false, 1u64, false)) {
-        bad = 4u64
-    }
-    // 5. b fails and keeps B2; c changes.
-    let p5 = prepared(mut db, ab, 4u64, shows3(Hidden, Broken, Show("C2")), false)
-    if bad == 0u64
-        && !(p5.system == texts3("B2", "C2", "", 2u64) && one_patch(p5, false, 1u64, false)) {
-        bad = 5u64
-    }
-    // 6. A release reverses the order, with a back: a baseline in the new order.
-    let p6 = prepared(mut db, cb, 5u64, shows3(Show("A2"), Show("B3"), Show("C2")), false)
-    if bad == 0u64
-        && !(p6.system == texts3("C2", "B3", "A2", 3u64) && one_patch(p6, true, 3u64, true)) {
-        bad = 6u64
-    }
-    // 7. Same order, b fails: nothing to patch.
-    let p7 = prepared(mut db, cb, 6u64, shows3(Show("A2"), Broken, Show("C2")), false)
-    if bad == 0u64
-        && !(p7.system == texts3("C2", "B3", "A2", 3u64) && list.len(p7.patches) == 0u64) {
-        bad = 7u64
-    }
-    // 8. The order changes back while b fails: the baseline would need b's
-    // text, so it is put off and the prompt stays as it was.
-    let p8 = prepared(mut db, ab, 7u64, shows3(Show("A2"), Broken, Show("C2")), false)
-    if bad == 0u64
-        && !(p8.system == texts3("C2", "B3", "A2", 3u64) && list.len(p8.patches) == 0u64) {
-        bad = 8u64
-    }
-    // 9. b renders again: the put-off baseline.
-    let p9 = prepared(mut db, ab, 8u64, shows3(Show("A2"), Show("B3"), Show("C2")), false)
-    if bad == 0u64
-        && !(p9.system == texts3("A2", "B3", "C2", 3u64) && one_patch(p9, true, 3u64, true)) {
-        bad = 9u64
-    }
-    // 10. The session narrows its tools to none: a tools-only patch.
-    let p10 = prepared(mut db, ab, 9u64, shows3(Show("A2"), Show("B3"), Show("C2")), true)
-    if bad == 0u64
-        && !(
-            p10.system == texts3("A2", "B3", "C2", 3u64)
-                && one_patch(p10, false, 0u64, true)
-                && list.len(p10.tools) == 0u64
-        ) {
-        bad = 10u64
+    let first = prepared(mut db, ab, 0u64, shows3(Show("A1"), Show("B1"), Hidden), false)
+    let same = prepared(mut db, ab, 1u64, shows3(Show("A1"), Show("B1"), Hidden), false)
+    let changed = prepared(mut db, ab, 2u64, shows3(Show("A1"), Show("B2"), Show("C1")), false)
+    let kept = prepared(mut db, cb, 3u64, shows3(Hidden, Broken, Show("C2")), false)
+    let removed = prepared(mut db, ab, 4u64, shows3(Hidden, Hidden, Hidden), false)
+    let narrow = prepared(mut db, ab, 5u64, shows3(Hidden, Hidden, Hidden), true)
+    let bad = if first.system != ["A1\n\nB1"]
+        || !one_patch(first, true, 2u64, true)
+        || !list.is_empty(same.patches) {
+        1u64
+    } else if changed.system != first.system
+        || changed.updates
+            != [
+                "These host instructions replace all previously provided host instructions.\n\nA1\n\nB2\n\nC1",
+            ] {
+        2u64
+    } else if kept.system != first.system
+        || kept.updates
+            != [
+                clone(changed.updates[0]),
+                "These host instructions replace all previously provided host instructions.\n\nC2\n\nB2",
+            ] {
+        3u64
+    } else if removed.system != first.system
+        || list.len(removed.updates) != 3u64
+        || removed.updates[2] != "The previously provided host instructions no longer apply." {
+        4u64
+    } else if !list.is_empty(narrow.tools)
+        || !one_patch(narrow, false, 0u64, true)
+        || narrow.updates != removed.updates {
+        5u64
+    } else {
+        0u64
     }
     result.unwrap(store.close(take db))
     result.unwrap(std.dir.remove_all(parent, name))
@@ -1835,14 +1772,14 @@ pub fn law_system_patches_fold_to_sections(
 }
 
 @test
-fn test_system_patches_fold_to_sections(
+fn test_section_updates_preserve_prefix(
     parent: Dir,
     clock: Clock,
     random: Random,
     tasks: Tasks,
 ) -> Result[(), u64] {
     // The law answers the first step whose request or patch is wrong, or 0.
-    let bad = law_system_patches_fold_to_sections(parent, clock, random, tasks)
+    let bad = law_section_updates_preserve_prefix(parent, clock, random, tasks)
     if bad == 0u64 {
         Ok(())
     } else {
@@ -2046,12 +1983,7 @@ fn hold_case(
 // Lapsed and the call is denied "approval expired", whether or not the expiry
 // timer has run; an expiry timer that runs before the expiry changes nothing.
 // Oracle: hand-derived outcomes with hold times of 0 and 24 hours.
-pub fn law_late_decisions_lapse(
-    parent: Dir,
-    clock: Clock,
-    random: Random,
-    tasks: Tasks,
-) -> bool {
+pub fn law_late_decisions_lapse(parent: Dir, clock: Clock, random: Random, tasks: Tasks) -> bool {
     let (before_1, ruling_1, after_1) = hold_case(parent, clock, random, tasks, 0u64, false)
     let late = !before_1
         && match ruling_1 {
@@ -2337,7 +2269,10 @@ fn matrix_agent() -> lash.Agent[Grants, ()] {
         lash.inside("park", "waits for a wake", "{}", code.describe(matrix_park)),
     )
     list.push(mut a.gates, lash.Gate(name: "bump approval", check: code.describe(matrix_gate)))
-    list.push(mut a.sections, lash.Section(key: "a", render: code.describe(section_a)))
+    list.push(
+        mut a.sections,
+        lash.Section(placement: HostInstructions, key: "a", render: code.describe(section_a)),
+    )
     list.push(mut a.reactions, lash.After(name: "mark answer", run: code.describe(matrix_reaction)))
     a
 }
@@ -3093,4 +3028,50 @@ fn check_mixed_round(parent: Dir, clock: Clock, random: Random, tasks: Tasks) ->
     result.unwrap(store.close(take db))
     result.unwrap(std.dir.remove_all(parent, name))
     passed
+}
+
+fn patch_source(path: String) -> Result[Option[lash.FileContent], lash.Fault] {
+    if path == "src" {
+        return Ok(Some(lash.FileContent(text: "a\nb\na\n", executable: true)))
+    }
+    if path == "old" {
+        return Ok(Some(lash.FileContent(text: "old\n", executable: false)))
+    }
+    Ok(None)
+}
+
+@test
+fn test_patch_atomic_edits() -> Result[(), String] {
+    let patch = lash.parse_patch(
+        "*** Begin Patch\n*** Add File: added\n+first\n*** Delete File: old\n*** Update File: src\n*** Move to: dst\n@@\n b\n-a\n+last\n*** End of File\n*** End Patch\n",
+    )
+        ?=> |_| "valid patch refused"
+    let edits = lash.apply_files(patch, patch_source) ?=> |_| "valid edit refused"
+    if list.len(edits) != 4u64
+        || edits[0].path != "added"
+        || edits[1].path != "old"
+        || edits[2].path != "src"
+        || edits[3].path != "dst"
+        || option.is_some(edits[1].content)
+        || option.is_some(edits[2].content) {
+        return Error("unexpected edit set")
+    }
+    let Some(dst) = view edits[3].content else {
+        return Error("lost move")
+    }
+    if !dst.executable || dst.text != "a\nb\nlast\n" {
+        return Error("wrong move content or mode")
+    }
+    for body in ["@@\n-a\n+two", "@@\n-nope\n+two", "@@\n?", "@@\n b", "*** Move to: old"] {
+        if let Ok(
+            p,
+        ) = lash.parse_patch(
+            "*** Begin Patch\n*** Delete File: old\n*** Update File: src\n\(body)\n*** End Patch",
+        ) {
+            if let Ok(_) = lash.apply_files(p, patch_source) {
+                return Error("partial edit escaped: \(body)")
+            }
+        }
+    }
+    Ok(())
 }

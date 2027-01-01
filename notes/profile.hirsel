@@ -666,7 +666,14 @@ pub fn notes_agent(tables: Tables, p: Profile) -> lash.Agent[Grants, Tables] {
     lash.release.add_tools(mut a)
     list.push(mut a.gates, lash.Gate(name: "confirm_delete", check: code.describe(confirm_delete)))
     list.push(mut a.reactions, lash.After(name: "tally", run: code.describe(tally)))
-    list.push(mut a.sections, lash.Section(key: "notes", render: code.describe(notes_section)))
+    list.push(
+        mut a.sections,
+        lash.Section(
+            placement: HostInstructions,
+            key: "notes",
+            render: code.describe(notes_section),
+        ),
+    )
     a
 }
 

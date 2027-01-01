@@ -1,0 +1,276 @@
+pub type FileContent: send {
+    text: String,
+    executable: bool
+}
+
+pub type FileEdit: send {
+    path: String,
+    content: Option[FileContent]
+}
+
+type Hunk: send {
+    anchor: String,
+    before: List[String],
+    after: List[String],
+    eof: bool
+}
+
+type Operation: send = Create(String) | Remove | Modify(String, List[Hunk])
+
+pub opaque type FilePatch: send {
+    edits: List[(String, Operation)]
+}
+
+fn split_lines(text: String) -> List[String] {
+    let mut at = 0u64
+    let mut out: List[String] = []
+    while let Some((line, next)) = string.next_line(text, at) {
+        list.push(mut out, string.from(line))
+        at = next
+    }
+    take out
+}
+
+fn valid_edit_path(path: String) -> bool {
+    let rooted = "/\(path)/"
+    string.byte_len(path) > 0u64
+        && !string.contains(rooted, "//")
+        && !string.contains(rooted, "/../")
+        && !string.contains(rooted, "/./")
+        && !string.contains(path, "\\")
+        && path == string.trim_ascii(path)
+}
+
+fn add_path(mut paths: std.set.Set[String], path: String) -> Result[(), Fault] {
+    if !valid_edit_path(path) || !std.set.insert(mut paths, clone(path)) {
+        return Error(BadArgs("invalid or repeated path: \(path)"))
+    }
+    Ok(())
+}
+
+fn read_hunks(
+    lines: List[String],
+    mut i: u64,
+    end: u64,
+    path: String,
+) -> Result[List[Hunk], Fault] {
+    let mut hunks: List[Hunk] = []
+    while i < end && !string.starts_with(lines[i], "*** ") {
+        let n = list.len(hunks) + 1u64
+        let mut h = Hunk(anchor: "", before: [], after: [], eof: false)
+        if lines[i] == "@@" {
+            i += 1u64
+        } else if let Some(label) = string.strip_prefix(lines[i], "@@ ") {
+            if string.byte_len(label) == 0u64 {
+                return Error(BadArgs("\(path) hunk \(n): empty anchor"))
+            }
+            h.anchor = string.from(label)
+            i += 1u64
+        }
+        let mut changed = false
+        while i < end {
+            let line = view lines[i]
+            if let Some(old) = string.strip_prefix(line, "-") {
+                list.push(mut h.before, string.from(old))
+                changed = true
+            } else if let Some(new) = string.strip_prefix(line, "+") {
+                list.push(mut h.after, string.from(new))
+                changed = true
+            } else if let Some(both) = string.strip_prefix(line, " ") {
+                list.push(mut h.before, string.from(both))
+                list.push(mut h.after, string.from(both))
+            } else if line == "*** End of File" {
+                h.eof = true
+                i += 1u64
+                break
+            } else {
+                break
+            }
+            i += 1u64
+        }
+        if !changed {
+            return Error(BadArgs("\(path) hunk \(n): expected + or - lines"))
+        }
+        let last = h.eof
+        list.push(mut hunks, take h)
+        if last {
+            break
+        }
+    }
+    Ok(take hunks)
+}
+
+pub fn parse_patch(input: String) -> Result[FilePatch, Fault] {
+    let lines = split_lines(input)
+    if list.len(lines) < 3u64
+        || lines[0] != "*** Begin Patch"
+        || lines[list.len(lines) - 1u64] != "*** End Patch" {
+        return Error(BadArgs("expected *** Begin Patch, file edits and *** End Patch"))
+    }
+    let end = list.len(lines) - 1u64
+    let mut paths: std.set.Set[String] = std.set.new()
+    let mut edits: List[(String, Operation)] = []
+    let mut i = 1u64
+    while i < end {
+        let line = view lines[i]
+        i += 1u64
+        if let Some(path) = string.strip_prefix(line, "*** Add File: ") {
+            add_path(mut paths, path)?
+            let mut text = string.new()
+            while i < end {
+                let Some(added) = string.strip_prefix(lines[i], "+") else {
+                    break
+                }
+                string.push(mut text, added)
+                string.push_char(mut text, '\n')
+                i += 1u64
+            }
+            if string.byte_len(text) == 0u64 {
+                return Error(BadArgs("\(path): expected added lines"))
+            }
+            list.push(mut edits, (string.from(path), Create(take text)))
+        } else if let Some(path) = string.strip_prefix(line, "*** Delete File: ") {
+            add_path(mut paths, path)?
+            list.push(mut edits, (string.from(path), Remove))
+        } else if let Some(path) = string.strip_prefix(line, "*** Update File: ") {
+            add_path(mut paths, path)?
+            let mut dest = string.from(path)
+            if let Some(new) = string.strip_prefix(lines[i], "*** Move to: ") {
+                add_path(mut paths, new)?
+                dest = string.from(new)
+                i += 1u64
+            }
+            let hunks = read_hunks(lines, mut i, end, path)?
+            if dest == path && list.is_empty(hunks) {
+                return Error(BadArgs("\(path): empty update"))
+            }
+            list.push(mut edits, (string.from(path), Modify(take dest, take hunks)))
+        } else {
+            return Error(BadArgs("expected a file header at line \(i)"))
+        }
+    }
+    Ok(FilePatch(edits: take edits))
+}
+
+fn locate(
+    lines: List[String],
+    start: u64,
+    needle: List[String],
+    eof: bool,
+    label: String,
+) -> Result[u64, Fault] {
+    let mut match_at: Option[u64] = None
+    let n = list.len(needle)
+    if n <= list.len(lines) {
+        let last = list.len(lines) - n
+        if start <= last {
+            for i in start .. last + 1u64 {
+                if (!eof || i == last) && list.slice(lines, i, i + n) == needle {
+                    if option.is_some(match_at) {
+                        return Error(BadArgs("\(label): ambiguous match, include more context"))
+                    }
+                    match_at = Some(i)
+                }
+            }
+        }
+    }
+    let Some(at) = match_at else {
+        return Error(BadArgs("\(label): no match, read the current file and retry"))
+    }
+    Ok(at)
+}
+
+fn modify_text(path: String, text: String, hunks: List[Hunk]) -> Result[String, Fault] {
+    if list.is_empty(hunks) {
+        return Ok(clone(text))
+    }
+    let lines = split_lines(text)
+    let mut out: List[String] = []
+    let mut pos = 0u64
+    for i in 0u64 .. list.len(hunks) {
+        let h = view hunks[i]
+        let n = i + 1u64
+        let label = "\(path) hunk \(n)"
+        let from = if string.byte_len(h.anchor) > 0u64 {
+            locate(lines, pos, [clone(h.anchor)], false, label)? + 1u64
+        } else {
+            pos
+        }
+        let at = if list.is_empty(h.before) && !h.eof && string.byte_len(h.anchor) > 0u64 {
+            from
+        } else {
+            locate(lines, from, h.before, h.eof || list.is_empty(h.before), label)?
+        }
+        for line in list.slice(lines, pos, at) {
+            list.push(mut out, clone(line))
+        }
+        for line in h.after {
+            list.push(mut out, clone(line))
+        }
+        pos = at + list.len(h.before)
+    }
+    for line in list.slice(lines, pos, list.len(lines)) {
+        list.push(mut out, clone(line))
+    }
+    let sep = if string.contains(text, "\r\n") {
+        "\r\n"
+    } else {
+        "\n"
+    }
+    let mut result = string.new()
+    string.join(mut result, out, sep)
+    if !list.is_empty(out) && (string.ends_with(text, "\n") || string.byte_len(text) == 0u64) {
+        string.push(mut result, sep)
+    }
+    Ok(take result)
+}
+
+pub fn apply_files(
+    patch: FilePatch,
+    read: scoped fn(String) -> Result[Option[FileContent], Fault],
+) -> Result[List[FileEdit], Fault] {
+    let mut edits: List[FileEdit] = []
+    for (path, op) in patch.edits {
+        let original = read(path)?
+        match op {
+            Create(text) => {
+                if option.is_some(original) {
+                    return Error(BadArgs("\(path) already exists"))
+                }
+                list.push(
+                    mut edits,
+                    FileEdit(
+                        path: clone(path),
+                        content: Some(FileContent(text: clone(text), executable: false)),
+                    ),
+                )
+            },
+            Remove => {
+                if option.is_none(original) {
+                    return Error(BadArgs("\(path) does not exist"))
+                }
+                list.push(mut edits, FileEdit(path: clone(path), content: None))
+            },
+            Modify(dest, hunks) => {
+                let Some(file) = original else {
+                    return Error(BadArgs("\(path) does not exist"))
+                }
+                if path != dest {
+                    if option.is_some(read(dest)?) {
+                        return Error(BadArgs("\(dest) already exists"))
+                    }
+                    list.push(mut edits, FileEdit(path: clone(path), content: None))
+                }
+                let text = modify_text(path, file.text, hunks)?
+                list.push(
+                    mut edits,
+                    FileEdit(
+                        path: clone(dest),
+                        content: Some(FileContent(text: take text, executable: file.executable)),
+                    ),
+                )
+            },
+        }
+    }
+    Ok(take edits)
+}

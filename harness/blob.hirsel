@@ -543,6 +543,7 @@ fn perform[G: send, App: inert + send, F](
                     let go = code.callable(f)
                     Tool(tool_result(port, a, go(port, clone(raw))))
                 },
+                Some(Builtin(tool)) => Tool(tool_result(port, a, host_tool(port, tool, raw))),
                 Some(Agents) => match agent_call(c.name, raw) {
                     Ok(take asked) => match view a.agents {
                         Some(agents) => {

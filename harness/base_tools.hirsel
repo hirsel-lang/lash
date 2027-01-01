@@ -1,0 +1,230 @@
+pub type TaskStep: codec + buildable + send {
+    step: String,
+    status: String
+}
+
+pub type TaskPlan: codec + buildable + send {
+    explanation: Option[String],
+    plan: List[TaskStep]
+}
+
+pub fn current_plan(tx: store.Tx, h: Handles) -> Result[Option[TaskPlan], store.Error] {
+    store.fetch(tx, h.task_plan, 0u64)
+}
+
+fn update_plan[App: inert + send](
+    mut tx: store.Tx,
+    h: Handles,
+    _app: App,
+    inv: Invoke,
+) -> Result[Reply, Fault] {
+    let value: TaskPlan = agent_args(inv.args) ?=> |why| BadArgs(take why)
+    let mut active = false
+    for item in value.plan {
+        if item.status == "in_progress" && !active {
+            active = true
+        } else if item.status != "pending" && item.status != "completed" {
+            return Error(BadArgs("expected pending, completed or a single in_progress step"))
+        }
+    }
+    store.put(mut tx, h.task_plan, 0u64, value) ?=> |_| Unavailable
+    Ok(Now(b"Plan updated"))
+}
+
+pub type CommandInput: codec + buildable + send {
+    cmd: String,
+    workdir: Option[String],
+    shell: Option[String],
+    login: Option[bool],
+    tty: Option[bool],
+    yield_time_ms: Option[u64],
+    max_output_tokens: Option[u64],
+    sandbox_permissions: Option[String],
+    justification: Option[String],
+    prefix_rule: Option[List[String]]
+}
+
+pub type StdinInput: codec + buildable + send {
+    session_id: u64,
+    chars: Option[String],
+    yield_time_ms: Option[u64],
+    max_output_tokens: Option[u64]
+}
+
+pub type ImageInput: codec + buildable + send {
+    path: String,
+    detail: Option[String]
+}
+
+type PatchInput: codec + buildable + send {
+    patch: String
+}
+
+pub type HostTool[
+    G: send,
+]: send =
+    Files(StaticFn[fn(G, take FilePatch) -> Result[Bytes, Fault]])
+    | Command(StaticFn[fn(G, take CommandInput) -> Result[Bytes, Fault]])
+    | Stdin(StaticFn[fn(G, take StdinInput) -> Result[Bytes, Fault]])
+    | Image(StaticFn[fn(G, take ImageInput) -> Result[String, Fault]])
+
+fn delay(value: Option[u64], low: u64, high: u64, normal: u64) -> u64 {
+    let Some(ms) = value else {
+        return normal
+    }
+    if ms < low {
+        low
+    } else if ms > high {
+        high
+    } else {
+        ms
+    }
+}
+
+fn host_tool[G: send](g: G, host: HostTool[G], raw: Bytes) -> Result[Bytes, Fault] {
+    match host {
+        Files(f) => {
+            let input: PatchInput = agent_args(raw) ?=> |why| BadArgs(take why)
+            let apply = code.callable(f)
+            apply(g, parse_patch(input.patch)?)
+        },
+        Command(f) => {
+            let mut input: CommandInput = agent_args(raw) ?=> |why| BadArgs(take why)
+            if input.sandbox_permissions != Some("require_escalated")
+                && (
+                    input.prefix_rule != None
+                        || (
+                            input.sandbox_permissions != None
+                                && input.sandbox_permissions != Some("use_default")
+                        )
+                ) {
+                return Error(BadArgs("invalid sandbox permissions or prefix rule"))
+            }
+            input.yield_time_ms = Some(delay(input.yield_time_ms, 250u64, 30000u64, 10000u64))
+            if input.max_output_tokens == None {
+                input.max_output_tokens = Some(10000u64)
+            }
+            let run = code.callable(f)
+            run(g, take input)
+        },
+        Stdin(f) => {
+            let mut input: StdinInput = agent_args(raw) ?=> |why| BadArgs(take why)
+            if input.chars == None {
+                input.chars = Some("")
+            }
+            input.yield_time_ms = Some(
+                if input.chars == Some("") {
+                    delay(input.yield_time_ms, 5000u64, 300000u64, 5000u64)
+                } else {
+                    delay(input.yield_time_ms, 250u64, 30000u64, 250u64)
+                },
+            )
+            if input.max_output_tokens == None {
+                input.max_output_tokens = Some(10000u64)
+            }
+            let write = code.callable(f)
+            write(g, take input)
+        },
+        Image(f) => {
+            let mut input: ImageInput = agent_args(raw) ?=> |why| BadArgs(take why)
+            if input.detail == None {
+                input.detail = Some("high")
+            }
+            if input.detail != Some("high") && input.detail != Some("original") {
+                return Error(BadArgs("invalid image detail"))
+            }
+            let detail = option.unwrap(clone(input.detail))
+            let load = code.callable(f)
+            let url = load(g, take input)?
+            if !string.starts_with(url, "data:image/") {
+                return Error(Refused("expected an image data URL"))
+            }
+            let mut out = string.from("{\"image_url\":")
+            std.json.push_quoted(mut out, url)
+            string.push(mut out, ",\"detail\":\"\(detail)\"}")
+            Ok(string.into_bytes(take out))
+        },
+    }
+}
+
+pub fn add_base_tools[G: send, App: inert + send](
+    mut a: Agent[G, App],
+    files: Option[StaticFn[fn(G, take FilePatch) -> Result[Bytes, Fault]]],
+    image: Option[StaticFn[fn(G, take ImageInput) -> Result[String, Fault]]],
+    shell: Option[StaticFn[fn(G, take CommandInput) -> Result[Bytes, Fault]]],
+    stdin: Option[StaticFn[fn(G, take StdinInput) -> Result[Bytes, Fault]]],
+) {
+    if let Some(run) = shell {
+        list.push(
+            mut a.tools,
+            builtin("exec_command", EXEC_COMMAND_ABOUT, EXEC_COMMAND_SCHEMA, Command(run)),
+        )
+        if let Some(write) = stdin {
+            list.push(
+                mut a.tools,
+                builtin("write_stdin", WRITE_STDIN_ABOUT, WRITE_STDIN_SCHEMA, Stdin(write)),
+            )
+        }
+    }
+    list.push(
+        mut a.tools,
+        inside("update_plan", UPDATE_PLAN_ABOUT, UPDATE_PLAN_SCHEMA, code.describe(update_plan)),
+    )
+    if let Some(apply) = files {
+        list.push(
+            mut a.tools,
+            builtin(
+                "apply_patch",
+                "Edit files with a *** Begin Patch block. Use *** Add File: path and + lines, *** Delete File: path, or *** Update File: path with optional *** Move to: path and @@ hunks of exact context (space), removed (-) and added (+) lines. Finish with *** End Patch.",
+                "{\"type\":\"object\",\"properties\":{\"patch\":{\"type\":\"string\"}},\"required\":[\"patch\"],\"additionalProperties\":false}",
+                Files(apply),
+            ),
+        )
+    }
+    if let Some(load) = image {
+        list.push(
+            mut a.tools,
+            builtin("view_image", VIEW_IMAGE_ABOUT, VIEW_IMAGE_SCHEMA, Image(load)),
+        )
+    }
+}
+
+fn builtin[G: send, App: inert + send](
+    take name: String,
+    take about: String,
+    take input: String,
+    take host: HostTool[G],
+) -> Tool[G, App] {
+    Tool(
+        name: take name,
+        about: take about,
+        input: take input,
+        rev: 1u64,
+        repair: None,
+        run: Builtin(take host),
+    )
+}
+
+const EXEC_COMMAND_ABOUT: String =
+    "Runs a command in a PTY, returning output or a session ID for ongoing interaction."
+
+const EXEC_COMMAND_SCHEMA: String =
+    "{\"type\":\"object\",\"properties\":{\"cmd\":{\"type\":\"string\",\"description\":\"Shell command to execute.\"},\"justification\":{\"type\":\"string\",\"description\":\"User-facing approval question for `require_escalated`; omit otherwise.\"},\"workdir\":{\"type\":\"string\",\"description\":\"Working directory for the command. Defaults to the turn cwd.\"},\"shell\":{\"type\":\"string\",\"description\":\"Shell binary to launch. Defaults to the user's default shell.\"},\"login\":{\"type\":\"boolean\",\"description\":\"Request login-shell startup. Omit to inherit.\"},\"tty\":{\"type\":\"boolean\",\"description\":\"True allocates a PTY for the command; false or omitted uses plain pipes.\"},\"yield_time_ms\":{\"type\":\"number\",\"description\":\"Wait before yielding output. Defaults to 10000 ms; effective range is 250-30000 ms.\"},\"max_output_tokens\":{\"type\":\"number\",\"description\":\"Output token budget. Defaults to 10000 tokens; larger requests may be capped by policy.\"},\"prefix_rule\":{\"type\":\"array\",\"description\":\"Reusable approval prefix for `cmd`, only with `sandbox_permissions: \\\"require_escalated\\\"`; for example [\\\"git\\\", \\\"pull\\\"].\",\"items\":{\"type\":\"string\"}},\"sandbox_permissions\":{\"type\":\"string\",\"description\":\"Per-command sandbox override. Defaults to `use_default`; use `require_escalated` for unsandboxed execution.\",\"enum\":[\"use_default\",\"require_escalated\"]}},\"required\":[\"cmd\"],\"additionalProperties\":false}"
+
+const WRITE_STDIN_ABOUT: String =
+    "Writes characters to an existing unified exec session and returns recent output."
+
+const WRITE_STDIN_SCHEMA: String =
+    "{\"type\":\"object\",\"properties\":{\"session_id\":{\"type\":\"number\",\"description\":\"Identifier of the running unified exec session.\"},\"chars\":{\"type\":\"string\",\"description\":\"Bytes to write to stdin. Defaults to empty, which polls without writing.\"},\"yield_time_ms\":{\"type\":\"number\",\"description\":\"Wait before yielding output. Non-empty writes default to 250 ms and cap at 30000 ms; empty polls wait 5000-300000 ms by default.\"},\"max_output_tokens\":{\"type\":\"number\",\"description\":\"Output token budget. Defaults to 10000 tokens; larger requests may be capped by policy.\"}},\"required\":[\"session_id\"],\"additionalProperties\":false}"
+
+const UPDATE_PLAN_ABOUT: String =
+    "Updates the task plan.\nProvide an optional explanation and a list of plan items, each with a step and status.\nAt most one step can be in_progress at a time.\n"
+
+const UPDATE_PLAN_SCHEMA: String =
+    "{\"type\":\"object\",\"properties\":{\"explanation\":{\"type\":\"string\",\"description\":\"Optional explanation for this plan update.\"},\"plan\":{\"type\":\"array\",\"description\":\"The list of steps\",\"items\":{\"type\":\"object\",\"properties\":{\"step\":{\"type\":\"string\",\"description\":\"Task step text.\"},\"status\":{\"type\":\"string\",\"enum\":[\"pending\",\"in_progress\",\"completed\"],\"description\":\"Step status.\"}},\"required\":[\"step\",\"status\"],\"additionalProperties\":false}}},\"required\":[\"plan\"],\"additionalProperties\":false}"
+
+const VIEW_IMAGE_ABOUT: String =
+    "View a local image file from the filesystem when visual inspection is needed. Use this for images already available on disk."
+
+const VIEW_IMAGE_SCHEMA: String =
+    "{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\",\"description\":\"Local filesystem path to an image file.\"},\"detail\":{\"type\":\"string\",\"enum\":[\"high\",\"original\"],\"description\":\"Image detail level. Defaults to `high`; use `original` to preserve exact resolution.\"}},\"required\":[\"path\"],\"additionalProperties\":false}"

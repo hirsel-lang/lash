@@ -107,12 +107,7 @@ fn recorded_p(mut db: store.Db) -> bool {
 // body as the uncrashed run, and a release that redeploys with presenter Q
 // re-prepares a request whose body is still that one, byte for byte: nothing
 // words the outcome again at request time. Oracle: the uncrashed run's body.
-pub fn law_presentation_recorded(
-    parent: Dir,
-    clock: Clock,
-    random: Random,
-    tasks: Tasks,
-) -> u64 {
+pub fn law_presentation_recorded(parent: Dir, clock: Clock, random: Random, tasks: Tasks) -> u64 {
     let call = lash.Call(id: "c1", name: "seven", args: Inline(string.into_bytes("{}")))
     let mut clean_name = string.with_capacity(32u64)
     let clean_dir = result.unwrap(host.mkdtemp(parent, mut clean_name))
@@ -196,8 +191,9 @@ fn scribe_agent(short: bool) -> lash.Agent[Grants, ()] {
     a.backend = lash.repeatable("scripted", code.describe(scripted_model), 1u64)
     a
         .sections = [
-        lash.Section(key: "role", render: code.describe(scribe)),
+        lash.Section(placement: HostInstructions, key: "role", render: code.describe(scribe)),
         lash.Section(
+            placement: HostInstructions,
             key: "rule",
             render: if short {
                 code.describe(rule_short)

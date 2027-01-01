@@ -168,7 +168,7 @@ way.
   settled effect receipts in the newly covered suffix. Earlier releases'
   compacted rows remain readable in their original tables. The next request
   starts with the frame's seed and
-  folds a fresh baseline, and a repeated open of the same base is a no-op.
+  starts a fresh baseline, and a repeated open of the same base is a no-op.
   `Agent.prompt_view` seals up to 8 omit ranges into the cutoff for one
   request. Before each model round, Lash estimates the request's JSON size and
   reserves headroom against `Limits.context_window` (200,000 tokens by default).
@@ -245,31 +245,46 @@ InDoubt on recovery, just as it would after any interrupted dispatch.
 An assembly can also stage the result of a parked Inside tool before calling
 `lash.resume`. An Inside tool's direct `Now` result has a 64 KiB limit.
 
-## System sections and reactions
+## Prompt sections and reactions
 
-`agent.sections` is a list of `Section{key, render}`. List order is prompt
-order. Each time a request is prepared, every section renders from rows under
-`bound bytes limits.section_bytes` and `bound steps limits.section_steps`.
-A render that returns `None` removes its section. One that fails or overruns
-keeps the text it showed last.
+Set `agent.base_prompt` to the application's fixed instructions. Each keyed
+`Section` has a `placement` and a bounded `render` callback. On first prepare
+and after opening a frame, Lash records the complete prompt in this order.
 
-`prepare` then appends the smallest `System(Patch)` entry that brings the log
-to what was rendered, or none if nothing changed:
+1. Narrowed tool definitions, as a developer `additional_tools` item on ChatGPT.
+2. The base prompt, then `HostInstructions` (permissions and application rules)
+   in a second developer message.
+3. `ProjectInstructions` and `Environment` in a user message.
+4. The frame seed and conversation.
 
-- A change for a shown key replaces its text in place. A new key is added at
-  the end, and `None` removes a key.
-- If the rendered order differs from that, the patch is a baseline holding
-  every section in order. So is the first request. A baseline that would
-  need a kept section's text is put off to the next request, and the prompt
-  stays as it was.
-- The offered tool definitions (name, about, input, rev, after narrowing) are
-  in every baseline. Otherwise they are included only when they change.
+Sections retain declaration order within each group. Use an environment
+section per independently changing value. Include its label in the text.
+A render returning `None` removes the section. Failure or overrun retains the
+last shown text. Later changes append a full host or project replacement,
+a removal notice, or just changed environment entries. The next request uses
+the original prefix. A resend reads only the sealed log. Tool, base prompt,
+frame and prompt view changes invalidate earlier encrypted reasoning.
+Chat Completions uses system messages for developer text. Anthropic uses
+top-level system text initially and user messages for later notices.
+Notes stay out of requests.
 
-The session row caches each shown section's hash and the tools' hash, so
-planning reads no earlier entry. The worker builds `Request.system` and
-`Request.tools` by folding the System entries up to the cutoff
-(`lash.request`). A resend is therefore built from the log, never from
-the agent's current code. Notes are not sent.
+## Built-in tools
+
+Call `lash.add_base_tools(mut agent, files, image, shell, stdin)` with optional
+static host functions. `update_plan` records the steps and optional explanation
+in the session. Read them with `lash.current_plan`. The model sees only the
+ordinary call and its “Plan updated” reply. A shell enables `exec_command`.
+Supply stdin only for a shell that retains sessions. The image callback loads
+a data URL at the requested detail. Shell and stdin callbacks enforce the
+host's execution policy and return captured output and session information.
+
+A file host enables `apply_patch`. Responses uses a freeform grammar tool.
+Other transports accept a JSON object with a single string field `patch`.
+The same JSON reaches gates and approvals. Call `lash.apply_files` with a
+reader pinned to one revision, then commit the returned edits together
+against that revision. Adds and moves refuse existing targets. Every hunk
+needs a unique exact match in order. A failure returns no edit set.
+File and shell mutations use Once delivery. An uncertain result stays in doubt.
 
 `agent.reactions` is a list of `After{name, run}`. Every reaction runs in the
 transaction that appends an entry, with the entry and its position, under
@@ -470,7 +485,7 @@ each response chunk to `provider.feed` and asks `provider.answer` at the end.
   over verified TLS.
 
 For a standard provider, use `lash.prepared(route, model, send)`. The [notes agent](../notes/jobs.hirsel) uses this path for
-OpenRouter. Lash reads the sealed frame from one snapshot, folds system and
+OpenRouter. Lash reads the sealed frame from one snapshot, reads the sealed prompt and
 tool changes and encodes visible messages in order. The callback receives a
 validated `provider.Prepared` body. Call `provider.send` with the same model.
 The sender checks the model and fixed length before sending the fragments.
@@ -789,7 +804,7 @@ history headers. Denied requests leave a cold place asleep.
 | G1 `test_gates_fold_by_maximum` | Over every sequence of 0 to 3 gates, the verdict is the greatest gate verdict under Pass < Hold < Deny. | The maximum of each sequence's ranks, computed from the sequence itself. |
 | G2 `test_approval_bound_to_arguments` | A held call is approved only by its run's caller and only under the key of the tool, revision and repaired arguments. Keys for the unrepaired arguments or another revision conflict, and a stranger is refused; the call is sealed only after the matching approval. A repeat approval returns Approved, and a later refusal conflicts. | Keys built by hand from the hand-repaired arguments, and the outcome each decision must have. |
 | I1 `test_inside_rolls_back_on_error` | An Inside tool's writes commit with its result, and a tool that returns an error leaves none of its writes while its failure commits. | The row each tool writes, by hand. |
-| P1 `test_system_patches_fold_to_sections` | Over ten prepares (shows, removals, a failed render, two reorders, a put-off baseline, a narrowing), the fold of the log's System entries is the agent's rendered sections in order, and each prepare appends exactly the smallest patch. | The section texts each step writes and the patch each step must append, by hand. |
+| P1 `test_section_updates_preserve_prefix` | Changes, removal, reorder, failed render and tool narrowing leave the first instructions intact. | Exact initial text and appended notices. |
 | R1 `test_reactions_commit_with_entry` | A reaction's row commits with the entry. A failing reaction leaves the entry, none of its own writes, and a Note naming it. | The rows each reaction writes, by hand. |
 | H1 `test_late_decisions_lapse` | A decision at or after a hold's expiry is Lapsed and the call is denied "approval expired", with or without the expiry timer having run. A timer that runs early changes nothing. | Hand-derived outcomes for hold times of 0 and 24 hours. |
 | K1 `test_parked_call_resumes_once` | An Inside tool that returns Later runs once and stays parked through further wakes. The first resume settles it with the given result and the round goes on; a second resume is ignored. | The tool's own run count and the bytes passed to resume. |

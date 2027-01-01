@@ -49,7 +49,7 @@ fn ps_limits() -> PsLimits {
 // Per stored part, the receipt bound also charges this much framing.
 const PS_PART_OVERHEAD: u64 = 16u64
 
-type PsKind: send + key = PsMessage | PsCall | PsReasoning
+type PsKind: send + key = PsMessage | PsCall | PsCustom | PsReasoning
 
 // One content part of a message. A refusal keeps no text.
 type PsPart: send {
@@ -423,9 +423,13 @@ fn ps_event(mut st: PlanStream, name: Bytes, data: Bytes) -> Result[(), lash.Mod
         } else if kind == "response.output_text.done" {
             ps_text_done(mut st, x)
         } else if kind == "response.function_call_arguments.delta" {
-            ps_args_delta(mut st, x)
+            ps_args_delta(mut st, x, PsCall)
+        } else if kind == "response.custom_tool_call_input.delta" {
+            ps_args_delta(mut st, x, PsCustom)
         } else if kind == "response.function_call_arguments.done" {
-            ps_args_done(mut st, x)
+            ps_args_done(mut st, x, PsCall)
+        } else if kind == "response.custom_tool_call_input.done" {
+            ps_args_done(mut st, x, PsCustom)
         } else if kind == "response.completed" {
             ps_completed(mut st, x, s)
         } else if kind == "response.incomplete" {
@@ -483,6 +487,8 @@ fn ps_item(st: PlanStream, x: std.json.Json) -> Result[PsItem, lash.ModelFault] 
     }
     let kind = if kind_name == "message" {
         PsMessage
+    } else if kind_name == "custom_tool_call" {
+        PsCustom
     } else if kind_name == "function_call" {
         PsCall
     } else if kind_name == "reasoning" {
@@ -519,7 +525,7 @@ fn ps_item(st: PlanStream, x: std.json.Json) -> Result[PsItem, lash.ModelFault] 
     )
     match item.kind {
         PsMessage => ps_read_message(st, mut item, x)?,
-        PsCall => ps_read_call(st, mut item, x)?,
+        PsCall | PsCustom => ps_read_call(st, mut item, x)?,
         PsReasoning => ps_read_reasoning(st, mut item, x)?,
     }
     Ok(take item)
@@ -593,7 +599,15 @@ fn ps_read_call(st: PlanStream, mut item: PsItem, x: std.json.Json) -> Result[()
     if let Some(take name) = ps_text_or_absent(st, x, "/name")? {
         item.name = take name
     }
-    if let Some(take args) = ps_text_or_absent(st, x, "/arguments")? {
+    if let Some(take args) = ps_text_or_absent(
+        st,
+        x,
+        if item.kind == PsCustom {
+            "/input"
+        } else {
+            "/arguments"
+        },
+    )? {
         if string.byte_len(args) > st.limits.args_bytes {
             return Error(ps_limit(st, "args_bytes"))
         }
@@ -671,14 +685,14 @@ fn ps_adopt(mut st: PlanStream, take item: PsItem) -> Result[(), lash.ModelFault
         if have.id == item.id {
             return Error(ps_bad(st, "duplicate_item"))
         }
-        if have.kind == PsCall {
+        if (have.kind == PsCall || have.kind == PsCustom) {
             calls += 1u64
             if string.byte_len(item.call_id) > 0u64 && have.call_id == item.call_id {
                 return Error(ps_bad(st, "duplicate_call"))
             }
         }
     }
-    if item.kind == PsCall && calls >= st.limits.calls {
+    if (item.kind == PsCall || item.kind == PsCustom) && calls >= st.limits.calls {
         return Error(ps_limit(st, "calls"))
     }
     if item.kind == PsMessage && item.phase != "commentary" && option.is_none(st.preview_item) {
@@ -746,12 +760,13 @@ fn ps_done(mut st: PlanStream, x: std.json.Json) -> Result[(), lash.ModelFault] 
 
 // A call id first named by output_item.done is still unique.
 fn ps_unique_call(st: PlanStream, index: u64) -> Result[(), lash.ModelFault] {
-    if st.items[index].kind != PsCall || string.byte_len(st.items[index].call_id) == 0u64 {
+    if (st.items[index].kind != PsCall && st.items[index].kind != PsCustom)
+        || string.byte_len(st.items[index].call_id) == 0u64 {
         return Ok(())
     }
     for i in 0u64 .. list.len(st.items) {
         if i != index
-            && st.items[i].kind == PsCall
+            && (st.items[i].kind == PsCall || st.items[i].kind == PsCustom)
             && st.items[i].call_id == st.items[index].call_id {
             return Error(ps_bad(st, "duplicate_call"))
         }
@@ -939,8 +954,12 @@ fn ps_text_done(mut st: PlanStream, x: std.json.Json) -> Result[(), lash.ModelFa
     Ok(())
 }
 
-fn ps_args_delta(mut st: PlanStream, x: std.json.Json) -> Result[(), lash.ModelFault] {
-    let at = ps_open(st, x, PsCall)?
+fn ps_args_delta(
+    mut st: PlanStream,
+    x: std.json.Json,
+    kind: PsKind,
+) -> Result[(), lash.ModelFault] {
+    let at = ps_open(st, x, kind)?
     let Some(take more) = str_at(x, "/delta") else {
         return Error(ps_bad(st, "malformed"))
     }
@@ -951,9 +970,16 @@ fn ps_args_delta(mut st: PlanStream, x: std.json.Json) -> Result[(), lash.ModelF
     Ok(())
 }
 
-fn ps_args_done(mut st: PlanStream, x: std.json.Json) -> Result[(), lash.ModelFault] {
-    let at = ps_open(st, x, PsCall)?
-    let Some(take args) = str_at(x, "/arguments") else {
+fn ps_args_done(mut st: PlanStream, x: std.json.Json, kind: PsKind) -> Result[(), lash.ModelFault] {
+    let at = ps_open(st, x, kind)?
+    let Some(take args) = str_at(
+        x,
+        if kind == PsCustom {
+            "/input"
+        } else {
+            "/arguments"
+        },
+    ) else {
         return Error(ps_bad(st, "malformed"))
     }
     if st.items[at].args != args {
@@ -1052,11 +1078,12 @@ fn ps_assemble(mut st: PlanStream) -> Result[lash.Answer, lash.ModelFault] {
                 refused = true
             }
         }
-        if item.kind == PsCall {
+        if (item.kind == PsCall || item.kind == PsCustom) {
             if !valid_id(item.call_id) || !valid_tool_name(item.name) {
                 return Error(ps_bad(st, "protocol"))
             }
-            if !ps_arguments(item.args) {
+            if (item.kind == PsCustom && item.name != "apply_patch")
+                || (item.kind == PsCall && !ps_arguments(item.args)) {
                 return Error(ps_bad(st, "bad_arguments"))
             }
             ps_unique_call(st, i)?
@@ -1100,13 +1127,19 @@ fn ps_assemble(mut st: PlanStream) -> Result[lash.Answer, lash.ModelFault] {
                     list.push(mut layout, Say(take id, take phase, take lens))
                 }
             },
-            PsCall => {
+            PsCall | PsCustom => {
                 list.push(
                     mut calls,
                     lash.Call(
                         id: take call_id,
                         name: take name,
-                        args: Inline(string.into_bytes(take args)),
+                        args: Inline(string.into_bytes(
+                            if kind == PsCustom {
+                                patch_args(args)
+                            } else {
+                                take args
+                            },
+                        )),
                     ),
                 )
                 list.push(mut layout, InvokeItem(take id))

@@ -241,8 +241,7 @@ fn law_release_proposal_settles(
     let w = result.unwrap(wired())
     let generation = places.generation(sessions)
     let created = places.Intent(generation, operation: [1u8; 16])
-    let reached = match result
-        .unwrap(places.ensure(sessions, b"app", b"seed", None, created)) {
+    let reached = match result.unwrap(places.ensure(sessions, b"app", b"seed", None, created)) {
         Created(take reach) | Exists(take reach) => take reach,
     }
     let observed = result
@@ -342,14 +341,30 @@ fn projected_agent(kind: u8) -> lash.Agent[Grants, ()] {
         "adds one"
     }
     list.push(mut a.tools, lash.outside("bump", take about, "{}", Once, code.describe(bump)))
-    list.push(mut a.sections, lash.Section(key: "s1", render: code.describe(sec_alpha)))
+    list.push(
+        mut a.sections,
+        lash.Section(placement: HostInstructions, key: "s1", render: code.describe(sec_alpha)),
+    )
     if kind == 3u8 {
-        list.push(mut a.sections, lash.Section(key: "s3", render: code.describe(sec_gamma)))
+        list.push(
+            mut a.sections,
+            lash.Section(placement: HostInstructions, key: "s3", render: code.describe(sec_gamma)),
+        )
     }
     if kind == 2u8 {
-        list.push(mut a.sections, lash.Section(key: "s2", render: code.describe(sec_beta_two)))
+        list.push(
+            mut a.sections,
+            lash.Section(
+                placement: HostInstructions,
+                key: "s2",
+                render: code.describe(sec_beta_two),
+            ),
+        )
     } else {
-        list.push(mut a.sections, lash.Section(key: "s2", render: code.describe(sec_beta)))
+        list.push(
+            mut a.sections,
+            lash.Section(placement: HostInstructions, key: "s2", render: code.describe(sec_beta)),
+        )
     }
     a
 }
@@ -380,12 +395,7 @@ fn diff_is(d: lash.CacheDiff, first: Option[String], sections: List[String], too
 // swapped tool changes the tool list alone; a changed section text breaks the cache at that
 // section and changes it alone; a section inserted before s2 breaks the cache there and adds
 // only itself; the live code against itself changes nothing.
-pub fn law_project_cache_diff(
-    parent: Dir,
-    clock: Clock,
-    random: Random,
-    tasks: Tasks,
-) -> bool {
+pub fn law_project_cache_diff(parent: Dir, clock: Clock, random: Random, tasks: Tasks) -> bool {
     let mut name = string.with_capacity(32u64)
     let dir = result.unwrap(host.mkdtemp(parent, mut name))
     let mut db = answered(
@@ -442,14 +452,30 @@ fn fork_agent(kind: u8) -> lash.Agent[Grants, ()] {
     let mut a = lash.agent("crash", lash.custom("scripted", code.describe(scripted_model)), ())
     list.push(mut a.tools, lash.outside("bump", "adds one", "{}", Once, code.describe(bump)))
     if kind == 2u8 {
-        list.push(mut a.sections, lash.Section(key: "s1", render: code.describe(sec_alpha_two)))
+        list.push(
+            mut a.sections,
+            lash.Section(
+                placement: HostInstructions,
+                key: "s1",
+                render: code.describe(sec_alpha_two),
+            ),
+        )
     } else {
-        list.push(mut a.sections, lash.Section(key: "s1", render: code.describe(sec_alpha)))
+        list.push(
+            mut a.sections,
+            lash.Section(placement: HostInstructions, key: "s1", render: code.describe(sec_alpha)),
+        )
     }
     if kind == 0u8 {
-        list.push(mut a.sections, lash.Section(key: "s2", render: code.describe(sec_beta)))
+        list.push(
+            mut a.sections,
+            lash.Section(placement: HostInstructions, key: "s2", render: code.describe(sec_beta)),
+        )
     } else {
-        list.push(mut a.sections, lash.Section(key: "s2", render: code.describe(sec_row)))
+        list.push(
+            mut a.sections,
+            lash.Section(placement: HostInstructions, key: "s2", render: code.describe(sec_row)),
+        )
     }
     a
 }
@@ -537,12 +563,7 @@ pub fn law_fork_cache_diff(parent: Dir, clock: Clock, random: Random, tasks: Tas
 }
 
 @test
-fn test_fork_cache_diff(
-    parent: Dir,
-    clock: Clock,
-    random: Random,
-    tasks: Tasks,
-) -> Result[(), ()] {
+fn test_fork_cache_diff(parent: Dir, clock: Clock, random: Random, tasks: Tasks) -> Result[(), ()] {
     if law_fork_cache_diff(parent, clock, random, tasks) {
         Ok(())
     } else {

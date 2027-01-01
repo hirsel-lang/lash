@@ -858,3 +858,55 @@ fn test_plan_preview_is_a_public_prefix() -> Result[(), u64] {
     }
     Ok(())
 }
+
+@test
+fn test_custom_patch_stream() -> Result[(), String] {
+    let mut b = psl_new()
+    psl_created(mut b, "resp_law1")
+    let patch = "*** Begin Patch\n*** Delete File: gone\n*** End Patch"
+    psl_added(
+        mut b,
+        0u64,
+        "{\"id\":\"ct_1\",\"type\":\"custom_tool_call\",\"name\":\"apply_patch\",\"call_id\":\"c1\",\"input\":\"\",\"status\":\"in_progress\"}",
+    )
+    psl_ev(
+        mut b,
+        "response.custom_tool_call_input.delta", ",\"item_id\":\"ct_1\",\"output_index\":0,\"delta\":\(psl_q(patch))",
+    )
+    psl_ev(
+        mut b,
+        "response.custom_tool_call_input.done", ",\"item_id\":\"ct_1\",\"output_index\":0,\"input\":\(psl_q(patch))",
+    )
+    psl_done(
+        mut b,
+        0u64, "{\"id\":\"ct_1\",\"type\":\"custom_tool_call\",\"name\":\"apply_patch\",\"call_id\":\"c1\",\"input\":\(psl_q(patch)),\"status\":\"completed\"}",
+    )
+    let Ok(a) = psl_run(psl_completed(take b, "", "")) else {
+        return Error("custom stream rejected")
+    }
+    if list.len(a.calls) != 1u64 {
+        return Error("missing patch call")
+    }
+    let Inline(raw) = view a.calls[0].args else {
+        return Error("missing input")
+    }
+    if raw != b"{\"patch\":\"*** Begin Patch\\n*** Delete File: gone\\n*** End Patch\"}" {
+        return Error("wrong tool arguments")
+    }
+    let mut enc = plan_encoder()
+    plan_push(mut enc, Assistant(take a))
+    plan_push(
+        mut enc,
+        ToolResult("c1", Returned(Inline(b"saved")), lash.Presented(text: "saved", error: false)),
+    )
+    let body = plan_finish(take enc, "model", true, [], []) ?=> |_| "encode"
+    let wire = plan_body_string(body) ?=> |_| "body"
+    if !string.contains(
+        wire,
+        "\"type\":\"custom_tool_call_output\",\"call_id\":\"c1\",\"output\":\"saved\"",
+    )
+        || !string.contains(wire, "\"input\":\(psl_q(patch))") {
+        return Error("lost patch wire form")
+    }
+    Ok(())
+}

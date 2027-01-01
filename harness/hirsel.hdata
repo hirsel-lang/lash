@@ -17,6 +17,8 @@ pkg_v1.Package(
         ("harness-wake.hirsel", "lash"),
         ("turn.hirsel", "lash"),
         ("prompt.hirsel", "lash"),
+        ("base_tools.hirsel", "lash"),
+        ("edit.hirsel", "lash"),
         ("views.hirsel", "lash"),
         ("history.hirsel", "lash"),
         ("blob.hirsel", "lash"),

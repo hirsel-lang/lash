@@ -627,11 +627,7 @@ fn read_notes(d: lash.gateway.Door, id: u64) -> Result[String, String] {
     Ok(string.from_utf8(take raw) ?=> |_| "Could not decode the saved notes.")
 }
 
-fn project_notes(
-    reader: store.Reader,
-    head: store.Snapshot,
-    _arg: Bytes,
-) -> Result[Bytes, String] {
+fn project_notes(reader: store.Reader, head: store.Snapshot, _arg: Bytes) -> Result[Bytes, String] {
     let handles = store.bind_snapshot(head, notes.main.schema)
         ?=> |_| "Could not read the notes schema."
     let mut scan = store.scan(reader, head, handles.tables.notes, Unbounded, Unbounded)
@@ -666,11 +662,7 @@ fn project_confirmed(
     Ok(take raw)
 }
 
-fn diff_pinned(
-    reader: store.Reader,
-    base: store.Snapshot,
-    _arg: Bytes,
-) -> Result[Bytes, String] {
+fn diff_pinned(reader: store.Reader, base: store.Snapshot, _arg: Bytes) -> Result[Bytes, String] {
     let handles = store.bind_snapshot(base, notes.main.schema)
         ?=> |_| "Could not read the fork's schema."
     // The dev gateway's place binds the default profile at its first submit.
@@ -678,7 +670,11 @@ fn diff_pinned(
     let mut candidate = notes.main.notes_agent(handles.tables, notes.main.default_profile())
     list.push(
         mut candidate.sections,
-        lash.Section(key: "release-preview", render: code.describe(candidate_section)),
+        lash.Section(
+            placement: HostInstructions,
+            key: "release-preview",
+            render: code.describe(candidate_section),
+        ),
     )
     let diff = lash.fork_cache_diff(
         reader,

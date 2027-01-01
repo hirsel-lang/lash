@@ -16,7 +16,11 @@ fn pin_projection(
     )
     list.push(
         mut candidate.sections,
-        lash.Section(key: "pinned-candidate", render: code.describe(pinned_stage)),
+        lash.Section(
+            placement: HostInstructions,
+            key: "pinned-candidate",
+            render: code.describe(pinned_stage),
+        ),
     )
     let diff = lash.fork_cache_diff(reader, base, 1048576u64, 1048576u64, handles, live, candidate)
         ?=> |_| "project pinned schema"

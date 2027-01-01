@@ -133,6 +133,12 @@ fn create_body(m: Model, req: lash.Request) -> Result[String, String] {
         if let Assistant(a) = e {
             for c in a.calls {
                 check_args(c.args)?
+                if c.name == "apply_patch" {
+                    let Inline(raw) = view c.args else {
+                        return Error("missing patch")
+                    }
+                    let _ = patch_input(option.unwrap(string.view_utf8(raw)))?
+                }
             }
         }
     }
@@ -186,11 +192,6 @@ fn responses_body(
     std.json.write_bool(w, mut out, true)
     std.json.write_member(w, mut out, mut items, "max_output_tokens")
     let _ = std.json.write_u64(w, mut out, m.max_tokens)
-    if list.len(req.system) > 0u64 {
-        let mut prompt = string.new()
-        string.join(mut prompt, req.system, "\n\n")
-        member_string(w, mut out, mut items, "instructions", prompt)
-    }
     if list.len(req.tools) > 0u64 {
         std.json.write_member(w, mut out, mut items, "tools")
         std.json.array(
@@ -200,6 +201,10 @@ fn responses_body(
             fn(tw, mut tools_out, mut tools) {
                 for t in req.tools {
                     std.json.element(tw, mut tools_out, mut tools)
+                    if t.name == "apply_patch" {
+                        let _ = std.json.write_raw(tw, mut tools_out, custom_patch())
+                        continue
+                    }
                     std.json.object(
                         tw,
                         mut tools_out,
@@ -225,6 +230,10 @@ fn responses_body(
         mut out,
         items.depth,
         fn(iw, mut input_out, mut inputs) {
+            let mut patches: Map[String, bool] = map.new()
+            for text in req.system {
+                input_message(iw, mut input_out, mut inputs, "developer", text)
+            }
             for e in req.messages {
                 match e {
                     User(text) => input_message(iw, mut input_out, mut inputs, "user", text),
@@ -238,16 +247,40 @@ fn responses_body(
                                 fail("validated arguments must be inline")
                             }
                             let args = option.unwrap(string.view_utf8(raw))
+                            let custom = c.name == "apply_patch"
+                            if custom {
+                                map.insert(mut patches, clone(c.id), true)
+                            }
                             std.json.element(iw, mut input_out, mut inputs)
                             std.json.object(
                                 iw,
                                 mut input_out,
                                 inputs.depth,
                                 fn(cw, mut call_out, mut f) {
-                                    member_string(cw, mut call_out, mut f, "type", "function_call")
+                                    member_string(
+                                        cw,
+                                        mut call_out,
+                                        mut f,
+                                        "type",
+                                        if custom {
+                                            "custom_tool_call"
+                                        } else {
+                                            "function_call"
+                                        },
+                                    )
                                     member_string(cw, mut call_out, mut f, "call_id", c.id)
                                     member_string(cw, mut call_out, mut f, "name", c.name)
-                                    member_string(cw, mut call_out, mut f, "arguments", args)
+                                    if custom {
+                                        member_string(
+                                            cw,
+                                            mut call_out,
+                                            mut f,
+                                            "input",
+                                            result.unwrap(patch_input(args)),
+                                        )
+                                    } else {
+                                        member_string(cw, mut call_out, mut f, "arguments", args)
+                                    }
                                 },
                             )
                         }
@@ -265,14 +298,27 @@ fn responses_body(
                                     mut result_out,
                                     mut r,
                                     "type",
-                                    "function_call_output",
+                                    if map.contains(patches, id) {
+                                        "custom_tool_call_output"
+                                    } else {
+                                        "function_call_output"
+                                    },
                                 )
                                 member_string(rw, mut result_out, mut r, "call_id", id)
                                 member_string(rw, mut result_out, mut r, "output", text)
                             },
                         )
                     },
-                    lash.System(..) | lash.Note(..) => (),
+                    System(p) => {
+                        let (host, user) = lash.prompt_messages(p)
+                        if string.byte_len(host) > 0u64 {
+                            input_message(iw, mut input_out, mut inputs, "developer", host)
+                        }
+                        if string.byte_len(user) > 0u64 {
+                            input_message(iw, mut input_out, mut inputs, "user", user)
+                        }
+                    },
+                    lash.Note(..) => (),
                 }
             }
         },
@@ -705,7 +751,7 @@ fn completed_job(
                     return Error(bad("output content type is not known"))
                 }
             }
-        } else if kind == "function_call" {
+        } else if kind == "function_call" || kind == "custom_tool_call" {
             item_completed(item)?
             let Some(take call_id) = str_at(item, "/call_id") else {
                 return Error(bad("function call has no call id"))
@@ -713,8 +759,23 @@ fn completed_job(
             let Some(take name) = str_at(item, "/name") else {
                 return Error(bad("function call has no name"))
             }
-            let Some(take args) = str_at(item, "/arguments") else {
+            let Some(take input) = str_at(
+                item,
+                if kind == "custom_tool_call" {
+                    "/input"
+                } else {
+                    "/arguments"
+                },
+            ) else {
                 return Error(bad("function call has no arguments"))
+            }
+            let args = if kind == "custom_tool_call" {
+                if name != "apply_patch" {
+                    return Error(bad("unknown custom tool"))
+                }
+                patch_args(input)
+            } else {
+                take input
             }
             if string.byte_len(call_id) == 0u64 || string.byte_len(name) == 0u64 {
                 return Error(bad("function call has an empty call id or name"))

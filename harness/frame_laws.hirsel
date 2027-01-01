@@ -1222,7 +1222,7 @@ fn incompressible_bytes(n: u64) -> Bytes {
 }
 
 fn dummy_model_effect(tail_pos: u64) -> lash.Effect {
-    lash.Effect(
+    let mut effect = lash.Effect(
         cutoff: lash.Cutoff(
             frame: 0u64,
             tail_pos: tail_pos,
@@ -1241,6 +1241,10 @@ fn dummy_model_effect(tail_pos: u64) -> lash.Effect {
         reserve: 0u64,
         job: None,
     )
+    if tail_pos == 2u64 {
+        effect.cutoff.tools_pos = Some(1u64)
+    }
+    take effect
 }
 
 @test
@@ -1494,8 +1498,10 @@ fn test_overflow_entries_fast_skip_and_read_through(
     let mut name_a = string.with_capacity(32u64)
     let dir_a = result.unwrap(host.mkdtemp(parent, mut name_a))
     let patch = lash.Patch(
+        anchor: 1u64,
+        base: "",
         baseline: true,
-        changes: [lash.Change(key: "role", text: Some("system-ok"))],
+        changes: [lash.Change(placement: HostInstructions, key: "role", text: Some("system-ok"))],
         tools: Some(list.new()),
     )
     let prefix = lash.Prefix(

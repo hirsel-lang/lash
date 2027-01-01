@@ -132,7 +132,7 @@ fn test_plan_encode_allowlist_and_additional_tools() -> Result[(), u64] {
                 let mut err = 0u64
                 match view x {
                     Obj(members) => {
-                        if seq.len(members) != 5u64 {
+                        if seq.len(members) != 4u64 {
                             err = 4u64
                         } else {
                             for i in 0u64 .. seq.len(members) {
@@ -167,7 +167,11 @@ fn test_plan_encode_allowlist_and_additional_tools() -> Result[(), u64] {
                     err
                 } else if !text_is(x, "/model", "gpt-6.3-astra") {
                     7u64
-                } else if !text_is(x, "/instructions", "System one.\n\nSystem two.") {
+                } else if !missing(x, "/instructions")
+                    || !text_is(x, "/input/1/role", "developer")
+                    || !text_is(x, "/input/1/content/0/text", "System one.")
+                    || !text_is(x, "/input/2/role", "developer")
+                    || !text_is(x, "/input/2/content/0/text", "System two.") {
                     8u64
                 } else if !bool_is(x, "/stream", true) || !bool_is(x, "/store", false) {
                     9u64
@@ -191,11 +195,11 @@ fn test_plan_encode_allowlist_and_additional_tools() -> Result[(), u64] {
                     || !text_is(x, "/input/0/tools/1/name", "get_time")
                     || !missing(x, "/input/0/tools/2") {
                     11u64
-                } else if !text_is(x, "/input/1/type", "message")
-                    || !text_is(x, "/input/1/role", "user")
-                    || !text_is(x, "/input/1/content/0/type", "input_text")
-                    || !text_is(x, "/input/1/content/0/text", "weather in Paris?")
-                    || !missing(x, "/input/2") {
+                } else if !text_is(x, "/input/3/type", "message")
+                    || !text_is(x, "/input/3/role", "user")
+                    || !text_is(x, "/input/3/content/0/type", "input_text")
+                    || !text_is(x, "/input/3/content/0/text", "weather in Paris?")
+                    || !missing(x, "/input/4") {
                     12u64
                 } else {
                     0u64

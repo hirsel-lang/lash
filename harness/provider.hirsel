@@ -356,7 +356,16 @@ fn anthropic_push(mut enc: Encoder, e: lash.Entry) -> Result[(), String] {
             push_bool(mut enc.out, shown.error)
             seal_block(mut enc)
         },
-        System(_) | Note(_, _) => {
+        System(p) => {
+            let (host, user) = lash.prompt_messages(p)
+            for text in [host, user] {
+                if string.byte_len(text) > 0u64 {
+                    open_content(mut enc, "user")
+                    text_block(mut enc, text)
+                }
+            }
+        },
+        Note(_, _) => {
             enc.results = false
         },
     }
@@ -407,7 +416,18 @@ fn openai_push(mut enc: Encoder, e: lash.Entry) -> Result[(), String] {
             std.json.push_quoted(mut enc.out, shown.text)
             string.push_char(mut enc.out, '}')
         },
-        System(_) | Note(_, _) => (),
+        System(p) => {
+            let (host, user) = lash.prompt_messages(p)
+            if string.byte_len(host) > 0u64 {
+                begin_message(mut enc)
+                role_message(mut enc.out, "system", host)
+            }
+            if string.byte_len(user) > 0u64 {
+                begin_message(mut enc)
+                role_message(mut enc.out, "user", user)
+            }
+        },
+        Note(_, _) => (),
     }
     Ok(())
 }
@@ -519,9 +539,11 @@ fn openai_head(
     }
     string.push(mut out, ",\"messages\":[")
     if !list.is_empty(system) {
-        role_message(mut out, "system", joined(system))
-        if messages {
-            string.push_char(mut out, ',')
+        for i in 0u64 .. list.len(system) {
+            role_message(mut out, "system", system[i])
+            if messages || i + 1u64 < list.len(system) {
+                string.push_char(mut out, ',')
+            }
         }
     }
 }

@@ -348,6 +348,10 @@ fn child_identity[G: send, App: inert + send](t: Tool[G, App]) -> Bytes {
         Outside(f, _, _) => clone(code.identity(f)),
         Mcp(fp) => clone(fp),
         Agents => clone(code.identity(code.describe(agent_call))),
+        Builtin(Files(f)) => clone(code.identity(f)),
+        Builtin(Command(f)) => clone(code.identity(f)),
+        Builtin(Stdin(f)) => clone(code.identity(f)),
+        Builtin(Image(f)) => clone(code.identity(f)),
     }
 }
 

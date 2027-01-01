@@ -23,10 +23,7 @@ fn tool_grants(g: Grants) -> Grants {
     )
 }
 
-fn access_for(
-    g: Grants,
-    request: lash.AccessRequest,
-) -> Result[lash.Access, lash.AccessFault] {
+fn access_for(g: Grants, request: lash.AccessRequest) -> Result[lash.Access, lash.AccessFault] {
     let Generate(c, id, attempt, key, deadline) = view request else {
         return Error(Disconnected)
     }
@@ -89,6 +86,10 @@ fn plan_agent() -> lash.Agent[Grants, ()] {
         code.describe(tool_grants),
     ))
     let mut agent = lash.agent("plan", take backend, ())
+    list.push(
+        mut agent.sections,
+        lash.Section(placement: HostInstructions, key: "policy", render: code.describe(section_a)),
+    )
     list.push(
         mut agent.tools,
         lash.outside("get_weather", "weather", "{}", Once, code.describe(plan_tool)),
@@ -385,6 +386,10 @@ fn round_input(resumed: bool, interrupted: bool) -> Bytes {
                 ",{\"type\":\"function_call_output\",\"call_id\":\"call_b\",\"output\":\"noon\"}"
             },
         )
+        string.push(
+            mut body,
+            ",{\"type\":\"message\",\"role\":\"developer\",\"content\":[{\"type\":\"input_text\",\"text\":\"These host instructions replace all previously provided host instructions.\\n\\nUse metric units\"}]}",
+        )
     }
     string.push(mut body, "]}")
     string.into_bytes(take body)
@@ -576,6 +581,7 @@ fn start_tool_round(mut tx: store.Tx, h: lash.Handles) -> Result[(), lash.Refuse
 }
 
 fn approve_tool_round(mut tx: store.Tx, h: lash.Handles) -> Result[(), lash.Refused] {
+    store.put(mut tx, h.views, 1000u64, Status("Use metric units")) ?=> |_| Storage
     let a = plan_agent()
     let w = plan_wiring()?
     let key = lash.approval_key("get_weather", 1u64, Inline(b"{\"city\":\"Paris\"}"))

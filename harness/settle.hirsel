@@ -24,7 +24,7 @@ fn derive_on_settle[G: send, App: inert + send](a: Agent[G, App], answer: Answer
         if let Some(tool) = tool_of(a, call.name) {
             match tool.run {
                 Inside(_) | Cell => return false,
-                lash.Outside(..) | lash.Mcp(..) | lash.Agents => (),
+                lash.Outside(..) | lash.Mcp(..) | lash.Agents | lash.Builtin(..) => (),
             }
         }
     }

@@ -5,7 +5,7 @@
 // frame, within the log, not starting on a tool result (a call and its result
 // are never split), with an inline seed, and with no row at that base yet.
 // The section and tool hashes are cleared, so the next plan() appends a
-// baseline at or after the base and the System fold never needs an earlier
+// baseline at or after the base and the new request never needs an earlier
 // entry. Answers whether a frame opened; an invalid open changes nothing.
 fn open_frame(
     mut tx: store.Tx,
@@ -254,7 +254,8 @@ type ContextEstimate: codec + send {
     next: u64,
     message_total: u64,
     tools: u64,
-    system: List[(String, u64)],
+    system: u64,
+    base_prompt: u64,
     input: ContextCut,
     call: ContextCut,
     in_input: bool,
@@ -275,7 +276,8 @@ fn context_start(tx: store.Tx, h: Handles, frame: u64) -> Result[ContextEstimate
         next: frame,
         message_total: seed,
         tools: 0u64,
-        system: list.new(),
+        system: 0u64,
+        base_prompt: 0u64,
         input: cut,
         call: cut,
         in_input: false,
@@ -283,22 +285,17 @@ fn context_start(tx: store.Tx, h: Handles, frame: u64) -> Result[ContextEstimate
 }
 
 fn context_patch(mut estimate: ContextEstimate, patch: Patch) {
+    let (host, user) = prompt_messages(patch)
     if patch.baseline {
-        estimate.system = list.new()
+        estimate.system = 0u64
     }
-    for change in patch.changes {
-        let mut sections: List[(String, u64)] = list.new()
-        for (key, width) in estimate.system {
-            if key != change.key {
-                list.push(mut sections, (clone(key), width))
-            }
+    for text in [host, user] {
+        if string.byte_len(text) > 0u64 {
+            estimate.system += 96u64 + quoted_bytes(text)
         }
-        if let Some(text) = view change.text {
-            list.push(mut sections, (clone(change.key), 8u64 + quoted_bytes(text)))
-        }
-        estimate.system = take sections
     }
     if let Some(definitions) = view patch.tools {
+        estimate.base_prompt = 96u64 + quoted_bytes(patch.base)
         estimate.tools = 0u64
         for tool in definitions {
             estimate
@@ -328,7 +325,7 @@ fn context_size(
     let mut omitted_bytes = 0u64
     let mut omitted_prefix = 0u64
     if estimate.next < end {
-       {
+        {
             let span = entry_in_range(tx, h, estimate.next, end)?
             for (pos, entry) in span {
                 match entry {
@@ -382,10 +379,7 @@ fn context_size(
         }
     }
     let envelope = 512u64 + quoted_bytes(cutoff.route)
-    let mut fixed = envelope + estimate.tools
-    for (_, width) in estimate.system {
-        fixed += width
-    }
+    let fixed = envelope + estimate.tools + estimate.system + estimate.base_prompt
     let cut = if round == 0u64 {
         estimate.input
     } else {

@@ -294,11 +294,7 @@ fn relayed(
     }
 }
 
-fn call_agents(
-    g: Grants,
-    key: String,
-    take call: lash.AgentCall,
-) -> Result[Bytes, lash.Fault] {
+fn call_agents(g: Grants, key: String, take call: lash.AgentCall) -> Result[Bytes, lash.Fault] {
     relayed(g, string.from(key), bytes_of(call), false)
 }
 
@@ -770,7 +766,13 @@ fn log_of(take tool: String, take outcome: lash.Outcome) -> List[Bytes] {
     list.push(mut entries_want, User(take said))
     list.push(
         mut entries_want,
-        System(lash.Patch(baseline: true, changes: list.new(), tools: Some(take defs))),
+        System(lash.Patch(
+            anchor: 0u64,
+            base: "",
+            baseline: true,
+            changes: list.new(),
+            tools: Some(take defs),
+        )),
     )
     list.push(mut entries_want, Assistant(asking(take tool)))
     list.push(mut entries_want, ToolResult("c1", clone(outcome), lash.worded(outcome)))
