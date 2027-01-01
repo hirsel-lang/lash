@@ -4,18 +4,12 @@ type Renderer[
     G: send,
 ]: send =
     Structured(
-        StaticFn[
-            fn(G, take Request, mut Option[preview.Source]) -> Result[Answer, ModelFault],
-        ],
+        StaticFn[fn(G, take Request, mut Option[preview.Source]) -> Result[Answer, ModelFault]],
     )
     | Prepared(
         provider.Model,
         StaticFn[
-            fn(
-                G,
-                take provider.Prepared,
-                mut Option[preview.Source],
-            ) -> Result[Answer, ModelFault],
+            fn(G, take provider.Prepared, mut Option[preview.Source]) -> Result[Answer, ModelFault],
         ],
     )
     | Subscriber(
@@ -33,12 +27,7 @@ pub opaque type Backend[G: send]: send {
     warm: Option[KeepWarm],
     race: Option[
         StaticFn[
-            fn(
-                G,
-                take Request,
-                mut Option[preview.Source],
-                Hedge,
-            ) -> Result[Answer, ModelFault],
+            fn(G, take Request, mut Option[preview.Source], Hedge) -> Result[Answer, ModelFault],
         ],
     ]
 }
@@ -66,11 +55,7 @@ pub fn prepared[G: send](
     take route: String,
     take model: provider.Model,
     send_model: StaticFn[
-        fn(
-            G,
-            take provider.Prepared,
-            mut Option[preview.Source],
-        ) -> Result[Answer, ModelFault],
+        fn(G, take provider.Prepared, mut Option[preview.Source]) -> Result[Answer, ModelFault],
     ],
 ) -> Backend[G] {
     direct(take route, Prepared(take model, send_model))
@@ -353,14 +338,15 @@ pub fn open_plan_session[G: send](
 }
 
 // Exchange-private replay belongs only to its originating prefix.
-fn portable(take e: Entry) -> Entry {
+pub fn portable(take e: Entry) -> Entry {
     match take e {
         Assistant(take answer) => {
             let mut a = take answer
             let layout = replace(mut a.layout, list.new())
             for take item in take layout {
-                if let Reasoning(_, _, _) = item {
-                    continue
+                match item {
+                    Reasoning(..) | Thinking(..) | RedactedThinking(..) => continue,
+                    Say(..) | InvokeItem(..) => (),
                 }
                 list.push(mut a.layout, take item)
             }

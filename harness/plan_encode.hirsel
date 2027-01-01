@@ -416,6 +416,7 @@ fn emit_assistant(mut enc: PlanEncoder, a: lash.Answer) -> Result[(), lash.Model
                 emit_function_call(mut enc, item_id, a.calls[call_idx])?
                 call_idx += 1u64
             },
+            Thinking(_, _) | RedactedThinking(_) => (),
             Reasoning(item_id, encrypted_content, summaries) => {
                 emit_reasoning(mut enc, item_id, encrypted_content, summaries)?
             },

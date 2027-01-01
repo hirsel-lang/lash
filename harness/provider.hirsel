@@ -61,6 +61,7 @@ pub opaque type Encoder: send {
     // The closing brace of the last content block waits for its successor, so
     // the last block of the body can carry the cache breakpoint.
     block: bool,
+    ends_thinking: bool,
     // The first tool-argument refusal in history order. Later entries are skipped.
     refusal: Option[String],
 }
@@ -87,6 +88,7 @@ pub fn encoder(take m: Model, stream: bool, warm: bool) -> Encoder {
         open: false,
         results: false,
         block: false,
+        ends_thinking: false,
         refusal: None,
     )
 }
@@ -130,6 +132,9 @@ pub fn finish(
     if enc.warm && (enc.stream || enc.model.cache_control != Ephemeral) {
         return Error("keep-warm requires nonstreaming ephemeral cache control")
     }
+    if enc.ends_thinking {
+        return Error("request ends in a thinking block")
+    }
     if enc.block {
         push_cache_mark(mut enc.out)
     }
@@ -164,6 +169,7 @@ pub fn finish(
         open: _,
         results: _,
         block: _,
+        ends_thinking: _,
         refusal: _,
     ) = take enc
     Ok(Prepared(model: take model, stream: stream, head: take head, parts: take parts, len: len))
@@ -285,6 +291,7 @@ fn end_message(mut enc: Encoder) {
 }
 
 fn begin_message(mut enc: Encoder) {
+    enc.ends_thinking = false
     end_message(mut enc)
     flush(mut enc)
     if enc.first {
@@ -308,6 +315,99 @@ fn text_block(mut enc: Encoder, text: String) {
     seal_block(mut enc)
 }
 
+fn use_block(mut enc: Encoder, c: lash.Call) -> Result[(), String] {
+    string.push(mut enc.out, "{\"type\":\"tool_use\",\"id\":")
+    std.json.push_quoted(mut enc.out, c.id)
+    string.push(mut enc.out, ",\"name\":")
+    std.json.push_quoted(mut enc.out, c.name)
+    string.push(mut enc.out, ",\"input\":")
+    push_args(mut enc.out, c.args, false)?
+    seal_block(mut enc)
+    Ok(())
+}
+
+fn assistant_blocks(mut enc: Encoder, a: lash.Answer) -> Result[(), String] {
+    let mut first = true
+    if list.is_empty(a.layout) {
+        if string.byte_len(a.text) > 0u64 || list.is_empty(a.calls) {
+            text_block(mut enc, a.text)
+            first = false
+        }
+        for c in a.calls {
+            if !first {
+                next_block(mut enc)
+            }
+            first = false
+            use_block(mut enc, c)?
+        }
+        return Ok(())
+    }
+    let mut at = 0u64
+    let mut call = 0u64
+    for part in a.layout {
+        if let Reasoning(..) = part {
+            continue
+        }
+        if !first {
+            next_block(mut enc)
+        }
+        first = false
+        enc.ends_thinking = false
+        match part {
+            Say(_, _, sizes) => {
+                if list.is_empty(sizes) {
+                    return Error("missing text block")
+                }
+                for i in 0u64 .. list.len(sizes) {
+                    if i != 0u64 {
+                        next_block(mut enc)
+                    }
+                    if sizes[i] > string.byte_len(a.text) - at {
+                        return Error("invalid text span")
+                    }
+                    let end = at + sizes[i]
+                    let Some(
+                        text,
+                    ) = string.view_utf8(list.slice(string.as_bytes(a.text), at, end)) else {
+                        return Error("invalid text span")
+                    }
+                    text_block(mut enc, text)
+                    at = end
+                }
+            },
+            InvokeItem(_) => {
+                if call >= list.len(a.calls) {
+                    return Error("missing tool block")
+                }
+                use_block(mut enc, a.calls[call])?
+                call += 1u64
+            },
+            Thinking(thought, signature) => {
+                if string.byte_len(signature) == 0u64 {
+                    return Error("unsigned thinking block")
+                }
+                string.push(mut enc.out, "{\"type\":\"thinking\",\"thinking\":")
+                std.json.push_quoted(mut enc.out, thought)
+                string.push(mut enc.out, ",\"signature\":")
+                std.json.push_quoted(mut enc.out, signature)
+                string.push_char(mut enc.out, '}')
+                enc.ends_thinking = true
+            },
+            RedactedThinking(data) => {
+                string.push(mut enc.out, "{\"type\":\"redacted_thinking\",\"data\":")
+                std.json.push_quoted(mut enc.out, data)
+                string.push_char(mut enc.out, '}')
+                enc.ends_thinking = true
+            },
+            Reasoning(..) => (),
+        }
+    }
+    if at != string.byte_len(a.text) || call != list.len(a.calls) || first {
+        return Error("incomplete assistant layout")
+    }
+    Ok(())
+}
+
 fn anthropic_push(mut enc: Encoder, e: lash.Entry) -> Result[(), String] {
     match e {
         User(text) | Inform(text) => if enc.cache {
@@ -319,25 +419,7 @@ fn anthropic_push(mut enc: Encoder, e: lash.Entry) -> Result[(), String] {
         },
         Assistant(a) => {
             open_content(mut enc, "assistant")
-            let mut first = true
-            if string.byte_len(a.text) > 0u64 || list.is_empty(a.calls) {
-                text_block(mut enc, a.text)
-                first = false
-            }
-            for c in a.calls {
-                if first {
-                    first = false
-                } else {
-                    next_block(mut enc)
-                }
-                string.push(mut enc.out, "{\"type\":\"tool_use\",\"id\":")
-                std.json.push_quoted(mut enc.out, c.id)
-                string.push(mut enc.out, ",\"name\":")
-                std.json.push_quoted(mut enc.out, c.name)
-                string.push(mut enc.out, ",\"input\":")
-                push_args(mut enc.out, c.args, false)?
-                seal_block(mut enc)
-            }
+            assistant_blocks(mut enc, a)?
         },
         ToolResult(id, _, shown) => {
             // Every result for one assistant turn goes in one user message.
@@ -562,6 +644,8 @@ pub type Stream: send {
     bounds: Bounds,
     text: String,
     parts: List[Part],
+    layout: List[lash.Part],
+    current: Option[ContentBlock],
     stop: String,
     usage: lash.Usage,
     retry_delay: u64,
@@ -575,6 +659,8 @@ pub fn stream(d: Dialect, b: Bounds) -> Stream {
         bounds: b,
         text: string.new(),
         parts: list.new(),
+        layout: [],
+        current: None,
         stop: string.new(),
         usage: lash.Usage(
             input: 0u64,
@@ -677,6 +763,128 @@ fn openai_usage(mut usage: lash.Usage, x: std.json.Json) {
     }
 }
 
+type ContentBlock: send = Words(u64) | Thought(String, String) | Redacted(String) | ToolUse
+
+fn block_start(
+    mut st: Stream,
+    index: u64,
+    block: std.json.Json,
+    streaming: bool,
+) -> Result[(), lash.ModelFault] {
+    if option.is_some(st.current) || index != list.len(st.layout) {
+        return Error(Rejected("out of order content block"))
+    }
+    let kind = str_at(block, "/type")
+    if kind == Some("text") {
+        st.current = Some(Words(string.byte_len(st.text)))
+        if let Some(text) = str_at(block, "/text") {
+            add_text(mut st, text)?
+        }
+    } else if kind == Some("thinking") {
+        let Some(take thought) = str_at(block, "/thinking") else {
+            return Error(Rejected("missing thinking"))
+        }
+        let signature = match str_at(block, "/signature") {
+            Some(take s) => take s,
+            None => ""
+        }
+        st.current = Some(Thought(take thought, take signature))
+    } else if kind == Some("redacted_thinking") {
+        let Some(take data) = str_at(block, "/data") else {
+            return Error(Rejected("missing redaction"))
+        }
+        st.current = Some(Redacted(take data))
+    } else if kind == Some("tool_use") {
+        let Some(take id) = str_at(block, "/id") else {
+            return Error(Rejected("missing tool id"))
+        }
+        let Some(take name) = str_at(block, "/name") else {
+            return Error(Rejected("missing tool name"))
+        }
+        let at = open_part(mut st, index, take id, take name)?
+        if !streaming {
+            let Some(input) = std.json.pointer(block, "/input") else {
+                return Error(Rejected("missing tool input"))
+            }
+            let mut args = string.new()
+            std.json.push_json(mut args, input)
+            add_args(mut st, at, args)?
+        }
+        st.current = Some(ToolUse)
+    } else {
+        return Error(Rejected("unsupported assistant block"))
+    }
+    Ok(())
+}
+
+fn block_stop(mut st: Stream, index: u64) -> Result[(), lash.ModelFault] {
+    if index != list.len(st.layout) {
+        return Error(Rejected("out of order block stop"))
+    }
+    let Some(take block) = replace(mut st.current, None) else {
+        return Error(Rejected("missing block start"))
+    }
+    match take block {
+        Words(from) => list.push(mut st.layout, Say("", "", [string.byte_len(st.text) - from])),
+        ToolUse => list.push(mut st.layout, InvokeItem("")),
+        Thought(take text, take signature) => {
+            if string.byte_len(signature) == 0u64 {
+                return Error(Rejected("missing thinking signature"))
+            }
+            list.push(mut st.layout, Thinking(take text, take signature))
+        },
+        Redacted(take data) => list.push(mut st.layout, RedactedThinking(take data)),
+    }
+    Ok(())
+}
+
+fn block_delta(mut st: Stream, x: std.json.Json) -> Result[(), lash.ModelFault] {
+    let Some(index) = u64_at(x, "/index") else {
+        return Error(Rejected("missing block index"))
+    }
+    if index != list.len(st.layout) {
+        return Error(Rejected("out of order block delta"))
+    }
+    let kind = str_at(x, "/delta/type")
+    if kind == Some("thinking_delta") || kind == Some("signature_delta") {
+        let Some(Thought(take text, take sig)) = replace(mut st.current, None) else {
+            return Error(Rejected("unexpected thinking delta"))
+        }
+        if string.byte_len(sig) > 0u64 {
+            return Error(Rejected("delta after signature"))
+        }
+        let mut thought = take text
+        let mut signature = take sig
+        if kind == Some("thinking_delta") {
+            let Some(more) = str_at(x, "/delta/thinking") else {
+                return Error(Rejected("invalid thinking delta"))
+            }
+            string.push(mut thought, more)
+        } else {
+            let Some(more) = str_at(x, "/delta/signature") else {
+                return Error(Rejected("invalid signature delta"))
+            }
+            string.push(mut signature, more)
+        }
+        st.current = Some(Thought(take thought, take signature))
+    } else if kind == Some("text_delta") {
+        let Some(Words(_)) = view st.current else {
+            return Error(Rejected("unexpected text delta"))
+        }
+        if let Some(more) = str_at(x, "/delta/text") {
+            add_text(mut st, more)?
+        }
+    } else if kind == Some("input_json_delta") {
+        let Some(at) = part_at(st, index) else {
+            return Error(Rejected("unexpected tool delta"))
+        }
+        if let Some(more) = str_at(x, "/delta/partial_json") {
+            add_args(mut st, at, more)?
+        }
+    }
+    Ok(())
+}
+
 fn anthropic_event(mut st: Stream, x: std.json.Json) -> Result[(), lash.ModelFault] {
     let kind = match str_at(x, "/type") {
         Some(take k) => take k,
@@ -687,38 +895,20 @@ fn anthropic_event(mut st: Stream, x: std.json.Json) -> Result[(), lash.ModelFau
             anthropic_usage(mut st.usage, usage)
         }
     } else if kind == "content_block_start" {
-        if str_at(x, "/content_block/type") == Some("tool_use") {
-            let Some(index) = u64_at(x, "/index") else {
-                return Error(Rejected("tool block without an index"))
-            }
-            let Some(take id) = str_at(x, "/content_block/id") else {
-                return Error(Rejected("tool block without an id"))
-            }
-            let Some(take name) = str_at(x, "/content_block/name") else {
-                return Error(Rejected("tool block without a name"))
-            }
-            let _ = open_part(mut st, index, take id, take name)?
+        let Some(index) = u64_at(x, "/index") else {
+            return Error(Rejected("missing block index"))
         }
+        let Some(block) = std.json.pointer(x, "/content_block") else {
+            return Error(Rejected("missing content block"))
+        }
+        block_start(mut st, index, block, true)?
     } else if kind == "content_block_delta" {
-        let delta = match str_at(x, "/delta/type") {
-            Some(take d) => take d,
-            None => return Ok(())
+        block_delta(mut st, x)?
+    } else if kind == "content_block_stop" {
+        let Some(index) = u64_at(x, "/index") else {
+            return Error(Rejected("missing block index"))
         }
-        if delta == "text_delta" {
-            if let Some(take more) = str_at(x, "/delta/text") {
-                add_text(mut st, more)?
-            }
-        } else if delta == "input_json_delta" {
-            let Some(index) = u64_at(x, "/index") else {
-                return Error(Rejected("tool delta without an index"))
-            }
-            let Some(at) = part_at(st, index) else {
-                return Error(Rejected("tool delta for an unopened block"))
-            }
-            if let Some(take more) = str_at(x, "/delta/partial_json") {
-                add_args(mut st, at, more)?
-            }
-        }
+        block_stop(mut st, index)?
     } else if kind == "message_delta" {
         if let Some(take why) = str_at(x, "/delta/stop_reason") {
             st.stop = take why
@@ -732,7 +922,6 @@ fn anthropic_event(mut st: Stream, x: std.json.Json) -> Result[(), lash.ModelFau
     } else if kind == "error" {
         return Error(classify(0u16, st.retry_delay, x))
     }
-    // ping, content_block_stop and event types added later are ignored.
     Ok(())
 }
 
@@ -844,7 +1033,17 @@ pub fn answer(take st: Stream) -> Result[lash.Answer, lash.ModelFault] {
         OpenAi => st.stop == "length",
         Anthropic => st.stop == "max_tokens",
     }
-    let Stream(text: take text, parts: take parts, stop: take stop, usage: take usage, ..) = take st
+    if !truncated && option.is_some(st.current) {
+        return Error(Rejected("unfinished content block"))
+    }
+    let Stream(
+        layout: take layout,
+        text: take text,
+        parts: take parts,
+        stop: take stop,
+        usage: take usage,
+        ..,
+    ) = take st
     let mut calls: List[lash.Call] = list.new()
     if truncated {
         return Ok(lash.Answer(
@@ -875,7 +1074,7 @@ pub fn answer(take st: Stream) -> Result[lash.Answer, lash.ModelFault] {
         )
     }
     Ok(lash.Answer(
-        layout: list.new(),
+        layout: take layout,
         prefix: list.new(),
         text: take text,
         calls: take calls,
@@ -1294,25 +1493,8 @@ fn anthropic_complete(mut st: Stream, x: std.json.Json) -> Result[(), lash.Model
         let Some(block) = indexed.get(blocks, i) else {
             continue
         }
-        if str_at(block, "/type") == Some("text") {
-            if let Some(text) = str_at(block, "/text") {
-                add_text(mut st, text)?
-            }
-        } else if str_at(block, "/type") == Some("tool_use") {
-            let Some(take id) = str_at(block, "/id") else {
-                return Error(Rejected("tool block without an id"))
-            }
-            let Some(take name) = str_at(block, "/name") else {
-                return Error(Rejected("tool block without a name"))
-            }
-            let Some(input) = std.json.pointer(block, "/input") else {
-                return Error(Rejected("tool block without input"))
-            }
-            let at = open_part(mut st, i, take id, take name)?
-            let mut args = string.new()
-            std.json.push_json(mut args, input)
-            add_args(mut st, at, args)?
-        }
+        block_start(mut st, i, block, false)?
+        block_stop(mut st, i)?
     }
     Ok(())
 }

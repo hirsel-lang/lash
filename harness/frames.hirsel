@@ -217,6 +217,12 @@ fn message_bytes(entry: Entry) -> u64 {
                     InvokeItem(id) => {
                         size += quoted_bytes(id)
                     },
+                    Thinking(text, signature) => {
+                        size += 96u64 + quoted_bytes(text) + quoted_bytes(signature)
+                    },
+                    RedactedThinking(data) => {
+                        size += 64u64 + quoted_bytes(data)
+                    },
                     Reasoning(id, encrypted, summaries) => {
                         size += 96u64 + quoted_bytes(id) + quoted_bytes(encrypted)
                         for text in summaries {

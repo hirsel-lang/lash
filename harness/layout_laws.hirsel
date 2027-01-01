@@ -341,3 +341,66 @@ fn test_ordered_answer_privacy(clock: Clock, random: Random) -> Result[(), Strin
     }
     Ok(())
 }
+
+@test
+fn test_thinking_reopens_before_result(
+    parent: Dir,
+    clock: Clock,
+    random: Random,
+    tasks: Tasks,
+) -> Result[(), String] {
+    let mut name = string.with_capacity(32u64)
+    let dir = result.unwrap(host.mkdtemp(parent, mut name))
+    let mut db = result.unwrap(store.open(tasks, dir, clock, random, runner.triggers.law_options()))
+    let h = result.unwrap(store.bind_declaration(mut db, Migrate, declare_tables))
+    let Committed(
+        saved,
+    ) = result
+        .unwrap(store.run(
+        mut db,
+        None,
+        store.copy_env(h),
+        fn(mut tx, tables) -> Result[(), Refused] {
+            let a = Answer(
+                text: "ok",
+                calls: [Call(id: "toolu_1", name: "weather", args: Inline(b"{}"))],
+                stop: "tool_use",
+                usage: layout_usage(),
+                layout: [
+                    Thinking("private-note", "private-signature"),
+                    Say("", "", [2]),
+                    RedactedThinking("private-data"),
+                    InvokeItem(""),
+                ],
+                prefix: [],
+            )
+            store_entry(mut tx, tables, 0, Assistant(take a))
+        },
+    )) else {
+        return Error("write")
+    }
+    result.unwrap(store.durable(mut db, saved.ticket))
+    result.unwrap(store.close(take db))
+    let mut reopened = result
+        .unwrap(store.open(tasks, dir, clock, random, runner.triggers.law_options()))
+    let again = result.unwrap(store.bind_declaration(mut reopened, Open, declare_tables))
+    let reader = result.unwrap(store.reader(reopened))
+    let snap = store.snapshot(reopened)
+    let Some(entry) = result.unwrap(read_entry(reader, snap, again, 0)) else {
+        return Error("lost answer")
+    }
+    let Some(shown) = result.unwrap(store.get(reader, snap, again.views, 1)) else {
+        return Error("lost view")
+    }
+    let raw = option.unwrap(encoded(entry))
+    let public = option.unwrap(encoded(portable(take entry)))
+    let visible = option.unwrap(encoded(shown))
+    for marker in [b"private-note", b"private-signature", b"private-data"] {
+        if !has_bytes(raw, marker) || has_bytes(public, marker) || has_bytes(visible, marker) {
+            return Error("wrong replay visibility")
+        }
+    }
+    result.unwrap(store.close(take reopened))
+    result.unwrap(std.dir.remove_all(parent, name))
+    Ok(())
+}

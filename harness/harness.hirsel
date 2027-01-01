@@ -49,6 +49,8 @@ pub type Part: codec + send =
     Say(String, String, List[u64])
     | InvokeItem(String)
     | Reasoning(String, String, List[String])
+    | Thinking(String, String)
+    | RedactedThinking(String)
 
 // model.answer: the complete, validated provider outcome.
 pub type Answer: codec + send {

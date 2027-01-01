@@ -241,7 +241,7 @@ pub fn split_layout(a: Answer) -> Option[(String, String)] {
             InvokeItem(_) => {
                 invoked += 1u64
             },
-            Reasoning(_, _, _) => (),
+            Reasoning(_, _, _) | Thinking(_, _) | RedactedThinking(_) => (),
         }
     }
     if at != total || invoked != list.len(a.calls) {
@@ -302,7 +302,7 @@ fn join_layout(
             InvokeItem(_) => {
                 invoked += 1u64
             },
-            Reasoning(_, _, _) => (),
+            Reasoning(_, _, _) | Thinking(_, _) | RedactedThinking(_) => (),
         }
     }
     // An empty layout is the canonical order: all text is public.
@@ -1683,7 +1683,7 @@ fn delete_range_u64[V](
         return Ok(())
     }
     let mut keys: List[u64] = list.new()
-   {
+    {
         let mut rows = store.range(tx, table, Included(from), Excluded(upto)) ?=> |_| Storage
         while let Some((at, _)) = kept(store.next_in(tx, mut rows))? {
             list.push(mut keys, at)
@@ -1762,6 +1762,11 @@ fn detail_size(d: EntryDetail) -> u64 {
                         16u64 + string.byte_len(id) + string.byte_len(phase) + 8u64 * list.len(lens)
                     },
                     InvokeItem(id) => 8u64 + string.byte_len(id),
+                    Thinking(
+                        text,
+                        signature,
+                    ) => 16u64 + string.byte_len(text) + string.byte_len(signature),
+                    RedactedThinking(data) => 8u64 + string.byte_len(data),
                     Reasoning(id, sealed, summaries) => {
                         let mut n = 16u64 + string.byte_len(id) + string.byte_len(sealed)
                         for s in summaries {
@@ -1812,7 +1817,7 @@ fn compact_slot_settled_before(slot: CompactEffect, base: u64) -> bool {
 
 fn prune_effects(mut tx: store.Tx, h: Handles, base: u64) -> Result[(), Refused] {
     let mut slot_keys: List[u64] = list.new()
-   {
+    {
         let mut rows = store.range(tx, h.effect_slots, Unbounded, Unbounded) ?=> |_| Storage
         while let Some((sk, raw)) = kept(store.next_in(tx, mut rows))? {
             if let Some(slot) = decode_compact_slot(raw) {
@@ -1829,7 +1834,7 @@ fn prune_effects(mut tx: store.Tx, h: Handles, base: u64) -> Result[(), Refused]
         }
     }
     let mut keys: List[EffectKey] = list.new()
-   {
+    {
         let mut rows = store.range(tx, h.effects, Unbounded, Unbounded) ?=> |_| Storage
         while let Some((key, take saved)) = kept(store.next_in(tx, mut rows))? {
             if saved.cutoff.tail_pos < base {
@@ -1858,7 +1863,7 @@ fn prune_effects(mut tx: store.Tx, h: Handles, base: u64) -> Result[(), Refused]
     }
     // Prune unused cutoff templates from older frames, keeping any still referenced.
     let mut live_templates: std.set.Set[u64] = std.set.new()
-   {
+    {
         let mut rows = store.range(tx, h.effect_slots, Unbounded, Unbounded) ?=> |_| Storage
         while let Some((_, raw)) = kept(store.next_in(tx, mut rows))? {
             if let Some(slot) = decode_compact_slot(raw) {
@@ -1874,7 +1879,7 @@ fn prune_effects(mut tx: store.Tx, h: Handles, base: u64) -> Result[(), Refused]
     }
     let last_tpl = kept(store.fetch(tx, h.meta, META_LAST_TEMPLATE))?
     let mut dead_tpls: List[u64] = list.new()
-   {
+    {
         let mut rows = store.range(tx, h.cutoff_templates, Unbounded, Unbounded) ?=> |_| Storage
         while let Some((id, ct)) = kept(store.next_in(tx, mut rows))? {
             if ct.frame < base && !std.set.contains(live_templates, id) && last_tpl != Some(id) {
@@ -1901,7 +1906,7 @@ fn prune_runs(mut tx: store.Tx, h: Handles, s: Session) -> Result[(), Refused] {
         return Ok(())
     }
     let mut ids: List[u64] = list.new()
-   {
+    {
         let mut rows = store.range(tx, h.runs, Unbounded, Excluded(keep_from)) ?=> |_| Storage
         while let Some((id, run)) = kept(store.next_in(tx, mut rows))? {
             if let Finished(_) = run.phase {
@@ -1921,7 +1926,7 @@ fn prune_inbox(mut tx: store.Tx, h: Handles, s: Session) -> Result[(), Refused] 
     }
     let cutoff = s.next_run - INBOX_RETAIN_RUNS
     let mut keys: List[InboxKey] = list.new()
-   {
+    {
         let mut rows = store.range(tx, h.inbox, Unbounded, Unbounded) ?=> |_| Storage
         while let Some((take key, rec)) = kept(store.next_in(tx, mut rows))? {
             let old = match rec.disposition {

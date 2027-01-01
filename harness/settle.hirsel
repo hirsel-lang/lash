@@ -235,6 +235,10 @@ fn settle_in[G: send, App: inert + send](
                 )?
                 return Ok(Recorded)
             }
+            let mut answer = take answer
+            if has_thinking(answer) {
+                answer.prefix = thinking_prefix(e.cutoff)
+            }
             let answered_ms = now(mut tx)
             if list.len(answer.calls) == 0u64 {
                 let truncated = answer.stop == "length" || answer.stop == "max_tokens"

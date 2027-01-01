@@ -1087,3 +1087,45 @@ fn test_job_methods_targets_and_project() -> Result[(), u64] {
     }
     Ok(())
 }
+
+@test
+fn test_signed_tool_rounds() -> Result[(), String] {
+    let chunks =
+        b"data: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"thinking\",\"thinking\":\"\"}}\n\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"thinking_delta\",\"thinking\":\"\"}}\n\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"signature_delta\",\"signature\":\"sig1\"}}\n\ndata: {\"type\":\"content_block_stop\",\"index\":0}\n\ndata: {\"type\":\"content_block_start\",\"index\":1,\"content_block\":{\"type\":\"tool_use\",\"id\":\"toolu_1\",\"name\":\"weather\",\"input\":{}}}\n\ndata: {\"type\":\"content_block_stop\",\"index\":1}\n\ndata: {\"type\":\"content_block_start\",\"index\":2,\"content_block\":{\"type\":\"redacted_thinking\",\"data\":\"hidden\"}}\n\ndata: {\"type\":\"content_block_stop\",\"index\":2}\n\ndata: {\"type\":\"content_block_start\",\"index\":3,\"content_block\":{\"type\":\"text\",\"text\":\"Checking\"}}\n\ndata: {\"type\":\"content_block_stop\",\"index\":3}\n\ndata: {\"type\":\"content_block_start\",\"index\":4,\"content_block\":{\"type\":\"thinking\",\"thinking\":\"\"}}\n\ndata: {\"type\":\"content_block_delta\",\"index\":4,\"delta\":{\"type\":\"thinking_delta\",\"thinking\":\"note\"}}\n\ndata: {\"type\":\"content_block_delta\",\"index\":4,\"delta\":{\"type\":\"signature_delta\",\"signature\":\"sig2\"}}\n\ndata: {\"type\":\"content_block_stop\",\"index\":4}\n\ndata: {\"type\":\"content_block_start\",\"index\":5,\"content_block\":{\"type\":\"tool_use\",\"id\":\"toolu_2\",\"name\":\"clock\",\"input\":{}}}\n\ndata: {\"type\":\"content_block_stop\",\"index\":5}\n\ndata: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"tool_use\"}}\n\ndata: {\"type\":\"message_stop\"}\n\n"
+    let stream_answer = read(Anthropic, bounds(), chunks) ?=> |_| "stream"
+    let buffered = complete(
+        Anthropic,
+        bounds(),
+        0u64,
+        b"{\"content\":[{\"type\":\"thinking\",\"thinking\":\"\",\"signature\":\"sig1\"},{\"type\":\"tool_use\",\"id\":\"toolu_1\",\"name\":\"weather\",\"input\":{}},{\"type\":\"redacted_thinking\",\"data\":\"hidden\"},{\"type\":\"text\",\"text\":\"Checking\"},{\"type\":\"thinking\",\"thinking\":\"note\",\"signature\":\"sig2\"},{\"type\":\"tool_use\",\"id\":\"toolu_2\",\"name\":\"clock\",\"input\":{}}],\"stop_reason\":\"tool_use\"}",
+    )
+        ?=> |_| "buffered"
+    let mut request = laws_request()
+    request.messages = [User("weather and time")]
+    for a in [stream_answer, buffered] {
+        if a.text != "Checking" {
+            return Error("private text escaped")
+        }
+        list.push(mut request.messages, Assistant(clone(a)))
+        for c in a.calls {
+            list.push(
+                mut request.messages,
+                ToolResult(
+                    clone(c.id),
+                    Returned(Inline(b"ok")),
+                    lash.Presented(text: "ok", error: false),
+                ),
+            )
+        }
+    }
+    let wire = body(laws_model(Anthropic), request)?
+    let expected =
+        "[{\"type\":\"thinking\",\"thinking\":\"\",\"signature\":\"sig1\"},{\"type\":\"tool_use\",\"id\":\"toolu_1\",\"name\":\"weather\",\"input\":{}},{\"type\":\"redacted_thinking\",\"data\":\"hidden\"},{\"type\":\"text\",\"text\":\"Checking\"},{\"type\":\"thinking\",\"thinking\":\"note\",\"signature\":\"sig2\"},{\"type\":\"tool_use\",\"id\":\"toolu_2\",\"name\":\"clock\",\"input\":{}}]"
+    let Some((_, rest)) = string.split_once(wire, expected) else {
+        return Error("first round order")
+    }
+    if !string.contains(rest, expected) {
+        return Error("second round order")
+    }
+    Ok(())
+}

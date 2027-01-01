@@ -298,6 +298,7 @@ fn psl_show(a: lash.Answer) -> String {
                 string.push(mut out, ")")
             },
             InvokeItem(id) => string.push(mut out, "Invoke(\(id))"),
+            Thinking(_, _) | RedactedThinking(_) => fail("unexpected foreign block"),
             Reasoning(id, sealed, summaries) => {
                 string.push(mut out, "Reasoning(\(id),\(sealed),")
                 for i in 0u64 .. list.len(summaries) {

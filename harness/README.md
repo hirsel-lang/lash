@@ -472,6 +472,13 @@ each response chunk to `provider.feed` and asks `provider.answer` at the end.
   recorded `Presented` text and error flag; the provider never words an
   outcome. Stored UTF-8
   tool results carry a head-and-tail excerpt of at most 4,096 bytes.
+- **Signed thinking.** The native Anthropic transport keeps thinking with its
+  signature and redacted blocks in the original assistant block order. Both
+  buffered and streamed responses survive a restart and replay with tool
+  results. A model change or same-prefix Store fork preserves them. Compaction,
+  a changed prompt view or tool prefix, summary requests and portable exports
+  discard them. Thinking is never a cache breakpoint or preview. Use
+  `lash.portable` before exposing raw history outside the session.
 - **Checked fragments.** Tool input schemas and call arguments are raw JSON
   embedded in the body, so `body` checks each one before writing.
 

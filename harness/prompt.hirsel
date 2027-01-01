@@ -337,6 +337,20 @@ pub fn prompt_messages(p: Patch) -> (String, String) {
     (take host, take user)
 }
 
+fn has_thinking(a: Answer) -> bool {
+    for part in a.layout {
+        match part {
+            Thinking(..) | RedactedThinking(..) => return true,
+            Say(..) | InvokeItem(..) | Reasoning(..) => (),
+        }
+    }
+    false
+}
+
+fn thinking_prefix(c: Cutoff) -> Bytes {
+    digest(option.unwrap(encoded((c.frame, clone(c.tools_pos), clone(c.omit)))))
+}
+
 fn scan_prompt(
     read_handle: store.Reader,
     snap: store.Snapshot,
@@ -347,6 +361,7 @@ fn scan_prompt(
 ) -> Result[(List[String], List[ToolDef]), store.Error] {
     let cutoff = view e.cutoff
     let summary = key.kind == SUMMARY
+    let thinking = thinking_prefix(cutoff)
     let mut texts: List[String] = list.new()
     let mut tools: List[ToolDef] = list.new()
     let mut anchor = cutoff.frame
@@ -392,6 +407,12 @@ fn scan_prompt(
         fn(p: u64, take entry: Entry) {
             if is_message(entry) {
                 if !omitted(cutoff.omit, p) {
+                    if let Assistant(answer) = view entry {
+                        if has_thinking(answer) && (summary || answer.prefix != thinking) {
+                            visit(p, portable(take entry))
+                            return ()
+                        }
+                    }
                     visit(p, take entry)
                 }
             } else if let System(patch) = view entry {
