@@ -107,6 +107,7 @@ pkg_v1.Package(
         sources: [
             ("laws.hirsel", "laws"),
             ("backend_laws.hirsel", "lash"),
+            ("charge_rules.hirsel", "lash"),
             ("plan_laws.hirsel", "laws"),
             ("plan_stream_laws.hirsel", "provider"),
             ("plan_http_laws.hirsel", "provider"),

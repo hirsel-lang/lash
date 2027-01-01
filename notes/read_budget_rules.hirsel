@@ -1,0 +1,9 @@
+// A read count is the exact sum within the limit, or nothing when that sum exceeds the limit.
+@prove
+fn read_count_is_the_exact_sum_within_the_limit(spent: u64, requested: u64, limit: u64) -> bool {
+    let fits = spent <= limit && requested <= limit - spent
+    match next_read_count(spent, requested, limit) {
+        Some(total) => fits && total - spent == requested,
+        None => !fits,
+    }
+}

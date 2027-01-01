@@ -1,0 +1,10 @@
+// A charge is the exact sum of its parts, or nothing when that sum does not fit in a u64.
+@prove
+fn charge_is_the_exact_sum(previous: u64, input: u64, output: u64) -> bool {
+    let room = 18446744073709551615 - previous
+    let fits = input <= room && output <= room - input
+    match add_charge(previous, input, output) {
+        Some(total) => fits && total - previous - input == output,
+        None => !fits,
+    }
+}

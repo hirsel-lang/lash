@@ -141,21 +141,24 @@ Place on each side of the ticket commit.
 
 ## Lean
 
-Use a clean checkout of Hirsel at the commit in [hirsel.rev](../hirsel.rev).
-With Elan installed, set `source_dir` to that checkout and run
-
 ```sh
-elan toolchain install "$(cat "$source_dir/tools/lean/lean-toolchain")"
-python3 -B proofs/check.py "$source_dir"
+hirsel prove notes
+hirsel prove harness
 ```
 
-The check extracts [the production function](../notes/read_budget.hirsel)
-with `hirsel lean extract` and compiles [both theorems](../proofs/BudgetProofs.lean)
-in a fresh directory. For every unsigned 64-bit count, batch size and limit,
-success returns exactly the mathematical sum within the limit. Refusal
-is equivalent to exceeding the limit, including machine overflow. The
-check audits the theorems' axioms. The proof assumes Hirsel's extraction
-and Lean prelude. Store transactions and provider behavior are outside it.
+`hirsel prove` translates each `@prove` rule and the function it calls to Lean,
+then checks the proof file beside it with Lean and Doppio. `hirsel test` also
+runs the rules on generated inputs.
+
+- [The read budget](../notes/read_budget_rules.hirsel): for every count, batch
+  size and limit, success returns exactly the sum within the limit. Refusal
+  means the sum exceeds the limit, including machine overflow.
+- [The token charge](../harness/charge_rules.hirsel): success returns exactly
+  the sum of the previous, input and output counts. Refusal means the sum does
+  not fit in 64 bits.
+
+The proofs assume Hirsel's translation to Lean. Store transactions and
+provider behavior are outside them.
 
 ## Diagnosing a failure
 

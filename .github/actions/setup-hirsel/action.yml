@@ -1,9 +1,5 @@
 name: Set up Hirsel and the locked packages
 description: Install the checksum-pinned Hirsel toolchain and fetch the locked library closure.
-inputs:
-  proofs:
-    description: Fetch the Hirsel sources in hirsel.rev for Lean extraction
-    default: 'false'
 runs:
   using: composite
   steps:
@@ -11,17 +7,6 @@ runs:
       with:
         seed: bootstrap-3da3a31e
         sha256: 38ce7ee2a841f5fd6c06a56ecbab89a44ad86c6f8722be8b5c1e13662b367252
-    - if: inputs.proofs == 'true'
-      shell: bash
-      run: |
-        set -euo pipefail
-        rev=$(cat hirsel.rev)
-        [[ $rev =~ ^[0-9a-f]{40}$ ]]
-        git init -q "$RUNNER_TEMP/hirsel-source"
-        cd "$RUNNER_TEMP/hirsel-source"
-        git fetch --depth=1 https://github.com/hirsel-lang/hirsel.git "$rev"
-        git checkout --detach FETCH_HEAD
-        test "$(git rev-parse HEAD)" = "$rev"
     - name: Fetch the locked packages
       shell: bash
       run: |
