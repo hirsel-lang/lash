@@ -129,7 +129,7 @@ fn admit(take a: Admissions) {
         } else {
             // Local looks up the key before invoking its initializer. At the
             // limit an existing key still returns its ID, with no second index.
-            let retry = platform.local.create(a.host, take key, full_catalog())
+            let retry = platform.local.create(a.host, take key, refuse_new_session)
             if let Error(Failed(why)) = retry {
                 if why == RETAINED_LIMIT {
                     let _ = channel.send(to, Error(CatalogFull))
@@ -144,10 +144,8 @@ fn admit(take a: Admissions) {
 
 const RETAINED_LIMIT: String = "Lash retained session limit"
 
-fn full_catalog() -> platform.local.Seed {
-    fn(mut _db: store.Db) -> Result[(), String] {
-        Error(RETAINED_LIMIT)
-    }
+fn refuse_new_session(mut _db: store.Db) -> Result[(), String] {
+    Error(RETAINED_LIMIT)
 }
 
 fn enroll(d: Door, take key: Bytes, take genesis: Genesis) -> Result[u64, Refused] {
