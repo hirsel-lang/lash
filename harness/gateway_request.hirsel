@@ -6,7 +6,7 @@ type Request {
     payload: Bytes
 }
 
-fn read_request(mut r: ReadHalf, f: Front) -> Result[Request, u16] waits {
+fn read_request(mut r: ReadHalf, f: Front) -> Result[Request, u16] {
     let until = At(f.clock, deadline_ms(f.clock, f.within_ms))
     let limits = std.http.ReadLimits(
         head_max: f.head_max,
@@ -138,18 +138,18 @@ fn history(
     identity: Identity,
     before: u64,
     lines: u64,
-) -> Result[Page, u16] waits {
+) -> Result[Page, u16] {
     let mut client = option.unwrap(reach(d, f, id, identity, None, true)?)
     let page = history_page(mut client, f, before, lines)
     runner.client.close(take client)
     take page
 }
 
-fn reply(mut w: WriteHalf, f: Front, status: u16, take payload: Bytes) -> () waits {
+fn reply(mut w: WriteHalf, f: Front, status: u16, take payload: Bytes) -> () {
     reply_wire(mut w, f, status, take payload, false, false)
 }
 
-fn committed_reply(mut w: WriteHalf, f: Front, status: u16, take payload: Bytes) -> () waits {
+fn committed_reply(mut w: WriteHalf, f: Front, status: u16, take payload: Bytes) -> () {
     reply_wire(mut w, f, status, take payload, false, true)
 }
 
@@ -159,7 +159,7 @@ fn reply_with_retry(
     status: u16,
     take payload: Bytes,
     retry: bool,
-) -> () waits {
+) -> () {
     reply_wire(mut w, f, status, take payload, retry, false)
 }
 
@@ -170,7 +170,7 @@ fn reply_wire(
     take payload: Bytes,
     retry: bool,
     committed: bool,
-) -> () waits {
+) -> () {
     let mut head = string.from("HTTP/1.1 ")
     string.push_uint(mut head, int.widen(status), 10u32, 3u64, '0')
     string.push(mut head, " \r\nContent-Length: ")
@@ -201,7 +201,7 @@ fn reply_wire(
     )
 }
 
-fn json_reply[V: codec + readable](mut w: WriteHalf, f: Front, status: u16, v: V) -> () waits {
+fn json_reply[V: codec + readable](mut w: WriteHalf, f: Front, status: u16, v: V) -> () {
     json_reply_with(mut w, f, status, v, false)
 }
 
@@ -210,7 +210,7 @@ fn committed_json_reply[V: codec + readable](
     f: Front,
     status: u16,
     v: V,
-) -> () waits {
+) -> () {
     json_reply_with(mut w, f, status, v, true)
 }
 
@@ -221,7 +221,7 @@ fn json_reply_with[V: codec + readable](
     status: u16,
     v: V,
     committed: bool,
-) -> () waits {
+) -> () {
     match json_text(v) {
         Some(
             take text,

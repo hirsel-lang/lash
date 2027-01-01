@@ -172,7 +172,7 @@ fn effect_active_at(
     snap: store.Snapshot,
     h: Handles,
     key: EffectKey,
-) -> Result[bool, store.Error] waits {
+) -> Result[bool, store.Error] {
     if key.kind != WARM {
         return active_at(read_handle, snap, h, key.run)
     }

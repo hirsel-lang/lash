@@ -34,7 +34,7 @@ pub fn share_worker(w: Worker) -> Worker {
     Worker(tasks: w.tasks, history: channel.sender(w.history), probe_bytes: w.probe_bytes)
 }
 
-fn serve_history(take from: Receiver[HistoryMessage]) waits {
+fn serve_history(take from: Receiver[HistoryMessage]) {
     let mut samples: List[u64] = list.with_capacity(TTFT_WINDOW)
     let mut next = 0u64
     let mut credit = 0u64
@@ -87,7 +87,7 @@ fn hedge_delay(samples: List[u64]) -> u64 {
     order.max(HEDGE_FLOOR_NS, sorted[rank - 1u64])
 }
 
-fn threshold(w: Worker) -> Option[u64] waits {
+fn threshold(w: Worker) -> Option[u64] {
     let (to, from): (Sender[Option[u64]], Receiver[Option[u64]]) = channel.new(1u64)
     if let Error(_) = channel.send(w.history, Threshold(take to)) {
         return None
@@ -98,7 +98,7 @@ fn threshold(w: Worker) -> Option[u64] waits {
     }
 }
 
-fn claim_hedge(w: Worker) -> bool waits {
+fn claim_hedge(w: Worker) -> bool {
     let (to, from): (Sender[bool], Receiver[bool]) = channel.new(1u64)
     if let Error(_) = channel.send(w.history, Claim(take to)) {
         return false
@@ -127,7 +127,7 @@ type ProbeTimer: send {
     to: Sender[ProbeEvent]
 }
 
-fn fire_probe_timer(take timer: ProbeTimer) waits {
+fn fire_probe_timer(take timer: ProbeTimer) {
     host.sleep_until(timer.clock, timer.at)
     let _ = channel.send(timer.to, Timer)
 }
@@ -159,7 +159,7 @@ fn open_stream(
     take body: Prepared,
     deadline: u64,
     history: Option[Sender[HistoryMessage]],
-) -> Result[Response, lash.ModelFault] waits {
+) -> Result[Response, lash.ModelFault] {
     let mut response = open_response(n, clock, p, take body, deadline, history)?
     if response.status != 200u16 {
         return Error(http_fault(mut response.connection, response.status, response.delay))
@@ -170,7 +170,7 @@ fn open_stream(
     Ok(take response)
 }
 
-fn first_bytes(take job: ProbeJob) -> Result[FirstBytes, lash.ModelFault] waits {
+fn first_bytes(take job: ProbeJob) -> Result[FirstBytes, lash.ModelFault] {
     let ProbeJob(
         to: _,
         net: net,
@@ -215,7 +215,7 @@ fn first_bytes(take job: ProbeJob) -> Result[FirstBytes, lash.ModelFault] waits 
     Ok(FirstBytes(response: take response, chunk: take chunk, started: started))
 }
 
-fn run_probe(take job: ProbeJob) waits {
+fn run_probe(take job: ProbeJob) {
     let extra = match job.extra {
         Some(_) => true,
         None => false
@@ -283,7 +283,7 @@ fn probe(
     }
 }
 
-fn await_primary(from: Receiver[ProbeEvent]) -> Result[FirstBytes, lash.ModelFault] waits {
+fn await_primary(from: Receiver[ProbeEvent]) -> Result[FirstBytes, lash.ModelFault] {
     while let Ok(take event) = channel.receive(from) {
         if let Probe(false, take result) = take event {
             return take result
@@ -304,7 +304,7 @@ fn race(
     deadline: u64,
     delay: u64,
     take permit: lash.Hedge,
-) -> Result[Result[FirstBytes, lash.ModelFault], Prepared] waits {
+) -> Result[Result[FirstBytes, lash.ModelFault], Prepared] {
     let (to, from): (Sender[ProbeEvent], Receiver[ProbeEvent]) = channel.new(3u64)
     let main_probe = match probe(w, to, n, clock, p, clone(body), deadline, None) {
         Ok(take task) => take task,
@@ -377,7 +377,7 @@ pub fn ask_hedged(
     take req: lash.Request,
     mut sink: Option[preview.Source],
     permit: lash.Hedge,
-) -> Result[lash.Answer, lash.ModelFault] waits {
+) -> Result[lash.Answer, lash.ModelFault] {
     let ready = match prepare(p.model, req) {
         Ok(take ready) => take ready,
         Error(take why) => return Error(Rejected(take why))

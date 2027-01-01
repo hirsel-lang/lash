@@ -107,7 +107,7 @@ type Admissions: send {
 // Local limits running Places and catalog bytes. Lash also limits retained
 // keys. Serialize creations across all doors, including the ones held by agents.
 // A concurrent deletion can only free space.
-fn admit(take a: Admissions) waits {
+fn admit(take a: Admissions) {
     let mut free = 0u64
     while let Ok(Create(take key, take genesis, take to)) = channel.receive(a.inbox) {
         // Successful retries may spend this estimate too. Count again only
@@ -144,11 +144,11 @@ fn admit(take a: Admissions) waits {
 
 const RETAINED_LIMIT: String = "Lash retained session limit"
 
-fn refuse_new_session(mut _db: store.Db) -> Result[(), String] waits {
+fn refuse_new_session(mut _db: store.Db) -> Result[(), String] {
     Error(RETAINED_LIMIT)
 }
 
-fn enroll(d: Door, take key: Bytes, take genesis: Genesis) -> Result[u64, Refused] waits {
+fn enroll(d: Door, take key: Bytes, take genesis: Genesis) -> Result[u64, Refused] {
     let (
         to,
         from,
@@ -159,7 +159,7 @@ fn enroll(d: Door, take key: Bytes, take genesis: Genesis) -> Result[u64, Refuse
 
 // Seeds a session's store with its harness session and, for a visible one, its reader.
 fn seeder(schema: Schema, take genesis: Genesis) -> platform.local.Seed {
-    fn(mut db: store.Db) -> Result[(), String] waits {
+    fn(mut db: store.Db) -> Result[(), String] {
         let Ok(h) = store.bind_declaration(mut db, Migrate, schema) else {
             return Error(string.from("harness schema"))
         }
@@ -274,7 +274,7 @@ pub fn settings(
 pub fn gateway[T: cross](
     take way: Doorway,
     take config: GatewayConfig[T],
-) -> Result[Gateway, Refused] waits {
+) -> Result[Gateway, Refused] {
     let GatewayConfig(
         root: root,
         options: take options,
@@ -323,7 +323,7 @@ pub fn door(g: Gateway) -> Door {
     Door(host: platform.local.door(g.host), creates: channel.sender(g.creates))
 }
 
-pub fn create(d: Door, take key: Bytes, take seeding: Seeding) -> Result[u64, Refused] waits {
+pub fn create(d: Door, take key: Bytes, take seeding: Seeding) -> Result[u64, Refused] {
     create_with(d, take key, take seeding, None)
 }
 
@@ -336,7 +336,7 @@ pub fn create_plan[G: send](
     backend: lash.Backend[G],
     narrow: lash.Narrow,
     reader: store.Caller,
-) -> Result[u64, Refused] waits {
+) -> Result[u64, Refused] {
     let (
         take scoped_key,
         take seed,
@@ -350,7 +350,7 @@ pub fn create_visible(
     key: Bytes,
     take seeding: Seeding,
     take caller: store.Caller,
-) -> Result[u64, Refused] waits {
+) -> Result[u64, Refused] {
     let mut scoped_key: Bytes = list.new()
     if let Error(_) = runner.caller_key(caller, mut scoped_key) {
         return Error(Place(Failed(string.from("reader identity"))))
@@ -364,12 +364,12 @@ fn create_with(
     take key: Bytes,
     take seeding: Seeding,
     take reader: Option[store.Caller],
-) -> Result[u64, Refused] waits {
+) -> Result[u64, Refused] {
     enroll(d, take key, Ordinary(take seeding, take reader))
 }
 
 // Cold navigation reads check the ACL and the immutable parent in one snapshot.
-fn cold_parent(reader: store.ReadOnly, raw: Bytes) -> Result[Bytes, String] waits {
+fn cold_parent(reader: store.ReadOnly, raw: Bytes) -> Result[Bytes, String] {
     let identity: std.codec.Codec[store.Caller] = std.codec.of()
     let caller = std.codec.decode(identity, raw) ?=> |_| "invalid caller"
     let codec: std.codec.Codec[lash.ForkParent] = std.codec.of()
@@ -392,7 +392,7 @@ pub fn cold_fork_parent(
     d: Door,
     id: u64,
     caller: store.Caller,
-) -> Result[Option[lash.ForkParent], Refused] waits {
+) -> Result[Option[lash.ForkParent], Refused] {
     let mut arg: Bytes = list.new()
     let identity: std.codec.Codec[store.Caller] = std.codec.of()
     std.codec.encode(identity, mut arg, caller) ?=> |_| Place(Failed("reader identity"))
@@ -408,7 +408,7 @@ pub fn cold_fork_parent(
 
 // Exports a cold session's prefix up to the cut `arg` encodes, when the caller it
 // encodes reads the session in the same snapshot.
-fn export_cold(reader: store.ReadOnly, arg: Bytes) -> Result[Bytes, String] waits {
+fn export_cold(reader: store.ReadOnly, arg: Bytes) -> Result[Bytes, String] {
     let c_ask: std.codec.Codec[(store.Caller, u64)] = std.codec.of()
     let Ok((caller, upto)) = std.codec.decode(c_ask, arg) else {
         return Error(string.from("fork cut"))
@@ -441,7 +441,7 @@ pub fn fork(
     cut: u64,
     key: Bytes,
     take caller: store.Caller,
-) -> Result[u64, Refused] waits {
+) -> Result[u64, Refused] {
     let c_ask: std.codec.Codec[(store.Caller, u64)] = std.codec.of()
     let mut arg: Bytes = list.new()
     if let Error(_) = std.codec.encode(c_ask, mut arg, (clone(caller), cut)) {
@@ -463,11 +463,11 @@ pub fn fork(
 }
 
 // Unlists a session, then drains its place and deletes its store.
-pub fn delete(d: Door, id: u64) -> Result[(), Refused] waits {
+pub fn delete(d: Door, id: u64) -> Result[(), Refused] {
     mapped(platform.local.delete(d.host, id))
 }
 
-pub fn listing(d: Door) -> List[u64] waits {
+pub fn listing(d: Door) -> List[u64] {
     match platform.local.listing(d.host) {
         Ok(take ids) => take ids,
         Error(_) => list.new(),
@@ -476,7 +476,7 @@ pub fn listing(d: Door) -> List[u64] waits {
 
 // Routes to a session, waking its place if it is unloaded. The lease's status holds the
 // place's address. A lease does not hold the place: a client's session does (§14.9).
-pub fn route(d: Door, id: u64) -> Result[platform.local.Lease, Refused] waits {
+pub fn route(d: Door, id: u64) -> Result[platform.local.Lease, Refused] {
     mapped(platform.local.route(d.host, id))
 }
 
@@ -487,7 +487,7 @@ pub fn access(
     id: u64,
     caller: store.Caller,
     wake: bool,
-) -> Result[Option[platform.local.Lease], Refused] waits {
+) -> Result[Option[platform.local.Lease], Refused] {
     let check = platform.local.ColdCheck(
         caller: clone(caller),
         check: code.describe(lash.cold_reader_allowed),
@@ -496,13 +496,13 @@ pub fn access(
 }
 
 // Like `route`, but only to a session whose place serves; it never starts one.
-pub fn peek(d: Door, id: u64) -> Result[platform.local.Lease, Refused] waits {
+pub fn peek(d: Door, id: u64) -> Result[platform.local.Lease, Refused] {
     mapped(platform.local.peek(d.host, id))
 }
 
 // Stops a session's place now, as an operator would (§14.4 "Unload"); a cut run is
 // started again by the host.
-pub fn unload(d: Door, id: u64) -> Result[platform.local.Unloaded, Refused] waits {
+pub fn unload(d: Door, id: u64) -> Result[platform.local.Unloaded, Refused] {
     mapped(platform.local.unload(d.host, id))
 }
 
@@ -511,7 +511,7 @@ pub fn set_pin(
     d: Door,
     id: u64,
     take name: String,
-) -> Result[platform.local.PinProof, Refused] waits {
+) -> Result[platform.local.PinProof, Refused] {
     mapped(platform.local.set_pin(d.host, id, take name))
 }
 
@@ -522,20 +522,20 @@ pub fn project_pin(
     version: u64,
     budget: u64,
     take read: platform.local.PinRead,
-) -> Result[Bytes, Refused] waits {
+) -> Result[Bytes, Refused] {
     mapped(platform.local.project_pin(d.host, id, take name, Some(version), budget, take read))
 }
 
-pub fn unpin(d: Door, id: u64, take name: String) -> Result[(), Refused] waits {
+pub fn unpin(d: Door, id: u64, take name: String) -> Result[(), Refused] {
     mapped(platform.local.unpin(d.host, id, take name))
 }
 
 // Tells the gateway that a front changed a session, so streams that follow it look again.
-pub fn nudge(d: Door, id: u64) -> () waits {
+pub fn nudge(d: Door, id: u64) -> () {
     platform.local.nudge(d.host, id)
 }
 
-pub fn marks(d: Door, id: u64) -> platform.local.Marks waits {
+pub fn marks(d: Door, id: u64) -> platform.local.Marks {
     match platform.local.marks(d.host, id) {
         Ok(take m) => take m,
         Error(_) => platform.local.Marks(ups: 0u64, downs: 0u64, nudges: 0u64),
@@ -544,24 +544,24 @@ pub fn marks(d: Door, id: u64) -> platform.local.Marks waits {
 
 // The caller registers before sampling marks. A queued notification is enough
 // because marks contain the cumulative counts.
-pub fn watch_marks(d: Door, id: u64, notify: Sender[()]) -> Option[u64] waits {
+pub fn watch_marks(d: Door, id: u64, notify: Sender[()]) -> Option[u64] {
     match platform.local.watch_marks(d.host, id, notify) {
         Ok(token) => Some(token),
         Error(_) => None,
     }
 }
 
-pub fn unwatch_marks(d: Door, id: u64, token: u64) -> () waits {
+pub fn unwatch_marks(d: Door, id: u64, token: u64) -> () {
     platform.local.unwatch_marks(d.host, id, token)
 }
 
 // Waits until the session's place has ended more than `after` times, and answers how many.
-pub fn await_down(d: Door, id: u64, after: u64) -> Result[u64, Refused] waits {
+pub fn await_down(d: Door, id: u64, after: u64) -> Result[u64, Refused] {
     mapped(platform.local.await_down(d.host, id, after))
 }
 
 // Stops every live session through its graceful stop and answers how each ended.
-pub fn stop(take g: Gateway) -> List[platform.local.Unloaded] waits {
+pub fn stop(take g: Gateway) -> List[platform.local.Unloaded] {
     let Gateway(host: take host, creates: take creates, worker: take worker) = take g
     let _ = channel.send(creates, Halt)
     let _ = task.join(take worker)

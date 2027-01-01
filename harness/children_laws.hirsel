@@ -2,7 +2,7 @@ fn composed_model(
     g: Grants,
     take r: lash.Request,
     mut draft: Option[lash.preview.Source],
-) -> Result[lash.Answer, lash.ModelFault] waits {
+) -> Result[lash.Answer, lash.ModelFault] {
     let Some(ctx) = view g.context else {
         return Error(Rejected("no model attempt"))
     }
@@ -143,7 +143,7 @@ fn composed_effect(
     _snapshot: store.Snapshot,
     caller: store.Caller,
     take key: lash.EffectKey,
-) -> Result[lash.Worked, Capacity] waits {
+) -> Result[lash.Worked, Capacity] {
     let Some(ctx) = view g.context else {
         return Ok(Lost)
     }
@@ -235,7 +235,7 @@ fn composed_drive(
     _snapshot: store.Snapshot,
     caller: store.Caller,
     take key: lash.EffectKey,
-) -> Result[lash.Worked, Capacity] waits {
+) -> Result[lash.Worked, Capacity] {
     let Some(ctx) = view g.context else {
         return Ok(Lost)
     }
@@ -306,7 +306,7 @@ fn test_child_scope_park_and_replay(
     tasks: Tasks,
     net: Net,
     telemetry: Telemetry,
-) -> Result[(), String] waits {
+) -> Result[(), String] {
     exercise_composition(parent, clock, random, tasks, net, telemetry, "compose", 1u64)
 }
 
@@ -318,7 +318,7 @@ fn test_model_authored_cells(
     tasks: Tasks,
     net: Net,
     telemetry: Telemetry,
-) -> Result[(), String] waits {
+) -> Result[(), String] {
     exercise_composition(parent, clock, random, tasks, net, telemetry, "forward", 2u64)?
     exercise_composition(parent, clock, random, tasks, net, telemetry, "reverse", 2u64)
 }
@@ -332,7 +332,7 @@ fn exercise_composition(
     telemetry: Telemetry,
     prompt: String,
     expected_calls: u64,
-) -> Result[(), String] waits {
+) -> Result[(), String] {
     let mut name = string.with_capacity(32u64)
     let dir = host.mkdtemp(parent, mut name) ?=> |_| "child scope directory"
     let mut db = store.open(tasks, dir, clock, random, runner.triggers.law_options())
@@ -460,7 +460,7 @@ fn show_effect(value: Option[lash.Effect]) -> String {
     }
 }
 
-fn cell_child_peer(take inbox: Receiver[ToolAsk]) waits {
+fn cell_child_peer(take inbox: Receiver[ToolAsk]) {
     let mut calls = 0u64
     let mut slow: Option[Sender[Bytes]] = None
     let mut released = false

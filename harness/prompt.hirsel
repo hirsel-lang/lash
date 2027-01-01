@@ -69,7 +69,7 @@ fn tool_search[App: inert + send](
     let mut s = session_of(tx, h) ?=> |_| Unavailable
     let mut names: List[String] = list.new()
     let mut texts: List[String] = list.new()
-    {
+   {
         let mut rows = store.range(tx, h.mcp_catalog, Unbounded, Unbounded) ?=> |_| Unavailable
         while let Some((take name, r)) = store.next_in(tx, mut rows) ?=> |_| Unavailable {
             if narrowed(s, name) {
@@ -273,7 +273,7 @@ fn scan_prompt(
     key: EffectKey,
     e: Effect,
     visit: scoped fn(u64, take Entry),
-) -> Result[(List[String], List[ToolDef]), store.Error] waits {
+) -> Result[(List[String], List[ToolDef]), store.Error] {
     let cutoff = view e.cutoff
     let summary = key.kind == SUMMARY
     let mut system: List[Change] = list.new()
@@ -335,7 +335,7 @@ pub fn request(
     h: Handles,
     key: EffectKey,
     e: Effect,
-) -> Result[Request, store.Error] waits {
+) -> Result[Request, store.Error] {
     let mut messages: List[Entry] = list.new()
     let (
         take texts,
@@ -381,7 +381,7 @@ pub fn standard_body(
     key: EffectKey,
     e: Effect,
     take m: provider.Model,
-) -> Result[Result[provider.Prepared, String], store.Error] waits {
+) -> Result[Result[provider.Prepared, String], store.Error] {
     let mut enc = provider.encoder(take m, e.stream, key.kind == WARM)
     let (
         texts,
@@ -447,7 +447,7 @@ fn plan_body(
     key: EffectKey,
     e: Effect,
     b: PlanBinding,
-) -> Result[(Result[provider.PlanBody, ModelFault], Bytes), store.Error] waits {
+) -> Result[(Result[provider.PlanBody, ModelFault], Bytes), store.Error] {
     let state = store.get(reader, snap, h.prompt_state, 0u64)?
     let Some(
         raw,

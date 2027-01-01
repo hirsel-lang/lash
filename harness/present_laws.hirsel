@@ -40,7 +40,7 @@ fn crash_kick(
     random: Random,
     tasks: Tasks,
     a: lash.Agent[Grants, ()],
-) -> store.Db waits {
+) -> store.Db {
     let mut db = take image
     let h = result.unwrap(store.bind_declaration(mut db, Open, lash.declare_tables))
     let w = result.unwrap(wired())
@@ -62,7 +62,7 @@ fn crash_kick(
     result.unwrap(store.open(tasks, dir, clock, random, runner.triggers.law_options()))
 }
 
-fn body_at(mut db: store.Db, round: u64) -> String waits {
+fn body_at(mut db: store.Db, round: u64) -> String {
     let m = lash.provider.Model(
         dialect: Anthropic,
         name: "m",
@@ -76,7 +76,7 @@ fn body_at(mut db: store.Db, round: u64) -> String waits {
     }
 }
 
-fn recorded_p(mut db: store.Db) -> bool waits {
+fn recorded_p(mut db: store.Db) -> bool {
     match entry_at(mut db, 2u64) {
         Some(
             ToolResult(id, Returned(Inline(b)), shown),
@@ -112,7 +112,7 @@ pub fn law_presentation_recorded(
     clock: Clock,
     random: Random,
     tasks: Tasks,
-) -> u64 waits {
+) -> u64 {
     let call = lash.Call(id: "c1", name: "seven", args: Inline(string.into_bytes("{}")))
     let mut clean_name = string.with_capacity(32u64)
     let clean_dir = result.unwrap(host.mkdtemp(parent, mut clean_name))
@@ -170,7 +170,7 @@ fn test_presentation_recorded(
     clock: Clock,
     random: Random,
     tasks: Tasks,
-) -> Result[(), u64] waits {
+) -> Result[(), u64] {
     let bad = law_presentation_recorded(parent, clock, random, tasks)
     if bad == 0u64 {
         Ok(())
@@ -247,7 +247,7 @@ fn test_resend_keeps_its_sealed_system_sections(
     tasks: Tasks,
     net: Net,
     telemetry: Telemetry,
-) -> Result[(), String] waits {
+) -> Result[(), String] {
     let (dir, name) = open_scripted_chat(parent, clock, random, tasks)
     let (seen, arrived): (Sender[()], Receiver[()]) = channel.new(1u64)
     let (release, held): (Sender[()], Receiver[()]) = channel.new(1u64)

@@ -6,7 +6,7 @@ type ReadTrace: send {
     reads: Sender[()],
 }
 
-fn trace_requests(take trace: ReadTrace) -> () waits {
+fn trace_requests(take trace: ReadTrace) -> () {
     while let Ok(take message) = channel.receive(trace.inbox) {
         if let Read(_, _) = view message {
             let _ = channel.try_send(trace.reads, ())

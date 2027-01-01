@@ -3,7 +3,7 @@
 // and constants (READ_OPS 32, SEARCH_MAX 16, BATCH_OPS 8, SECTION_BYTES 2048), never from a
 // run of the code under test.
 
-fn law_db(parent: Dir, clock: Clock, random: Random, tasks: Tasks) -> (store.Db, Handles) waits {
+fn law_db(parent: Dir, clock: Clock, random: Random, tasks: Tasks) -> (store.Db, Handles) {
     let mut name = string.with_capacity(32u64)
     let dir = result.unwrap(host.mkdtemp(parent, mut name))
     let mut db = result.unwrap(store.open(tasks, dir, clock, random, runner.triggers.law_options()))
@@ -12,7 +12,7 @@ fn law_db(parent: Dir, clock: Clock, random: Random, tasks: Tasks) -> (store.Db,
 }
 
 // Writes `lines` as notes 0.. and then deletes the ids in `gone`.
-fn fill(mut db: store.Db, h: Handles, lines: List[String], gone: List[u64]) waits {
+fn fill(mut db: store.Db, h: Handles, lines: List[String], gone: List[u64]) {
     let ran = store.run(
         mut db,
         None,
@@ -42,7 +42,7 @@ fn direct(
     run: u64,
     name: String,
     args: String,
-) -> Result[String, lash.Fault] waits {
+) -> Result[String, lash.Fault] {
     let ran = store.run(
         mut db,
         None,
@@ -68,7 +68,7 @@ fn direct(
 }
 
 // One `notes_query` call as its own transaction.
-fn batch(mut db: store.Db, h: Handles, run: u64, args: String) -> Result[String, lash.Fault] waits {
+fn batch(mut db: store.Db, h: Handles, run: u64, args: String) -> Result[String, lash.Fault] {
     let ran = store.run(
         mut db,
         None,
@@ -86,7 +86,7 @@ fn batch(mut db: store.Db, h: Handles, run: u64, args: String) -> Result[String,
     }
 }
 
-fn spent(mut db: store.Db, h: Handles, run: u64) -> u64 waits {
+fn spent(mut db: store.Db, h: Handles, run: u64) -> u64 {
     let ran = store.run(
         mut db,
         None,
@@ -144,7 +144,7 @@ pub fn law_profiles_read_alike(
     clock: Clock,
     random: Random,
     tasks: Tasks,
-) -> Result[(), String] waits {
+) -> Result[(), String] {
     let (take db, take h) = law_db(parent, clock, random, tasks)
     let mut db = take db
     fill(mut db, h, orchard(), gone())
@@ -212,7 +212,7 @@ pub fn law_read_budget(
     clock: Clock,
     random: Random,
     tasks: Tasks,
-) -> Result[(), String] waits {
+) -> Result[(), String] {
     let (take db, take h) = law_db(parent, clock, random, tasks)
     let mut db = take db
     fill(mut db, h, orchard(), list.new())
@@ -252,7 +252,7 @@ pub fn law_read_budget(
     Ok(())
 }
 
-fn bind(mut db: store.Db, h: Handles, id: String, fork: bool) -> Result[(), lash.Refused] waits {
+fn bind(mut db: store.Db, h: Handles, id: String, fork: bool) -> Result[(), lash.Refused] {
     let ran = store.run(
         mut db,
         None,
@@ -269,7 +269,7 @@ fn bind(mut db: store.Db, h: Handles, id: String, fork: bool) -> Result[(), lash
     }
 }
 
-fn admit(mut db: store.Db, h: Handles) -> Result[(), lash.Refused] waits {
+fn admit(mut db: store.Db, h: Handles) -> Result[(), lash.Refused] {
     let ran = store.run(
         mut db,
         None,
@@ -288,7 +288,7 @@ fn admit(mut db: store.Db, h: Handles) -> Result[(), lash.Refused] waits {
     }
 }
 
-fn held(mut db: store.Db, h: Handles) -> Option[ProfileBinding] waits {
+fn held(mut db: store.Db, h: Handles) -> Option[ProfileBinding] {
     let ran = store.run(
         mut db,
         None,
@@ -329,7 +329,7 @@ pub fn law_binding_is_fixed(
     clock: Clock,
     random: Random,
     tasks: Tasks,
-) -> Result[(), String] waits {
+) -> Result[(), String] {
     let (take db, take h) = law_db(parent, clock, random, tasks)
     let mut db = take db
     if !malformed(bind(mut db, h, "notes.unknown@1", false)) {
@@ -422,7 +422,7 @@ pub fn law_same_authority(
     clock: Clock,
     random: Random,
     tasks: Tasks,
-) -> Result[(), String] waits {
+) -> Result[(), String] {
     let (take db, take h) = law_db(parent, clock, random, tasks)
     let d = notes_agent(h.tables, Direct)
     let b = notes_agent(h.tables, Batch)
@@ -464,7 +464,7 @@ pub fn law_section_bounded(
     clock: Clock,
     random: Random,
     tasks: Tasks,
-) -> Result[(), String] waits {
+) -> Result[(), String] {
     let (take db, take h) = law_db(parent, clock, random, tasks)
     let mut db = take db
     let mut body = string.new()
@@ -508,7 +508,7 @@ fn test_profiles_read_alike(
     clock: Clock,
     random: Random,
     tasks: Tasks,
-) -> Result[(), String] waits {
+) -> Result[(), String] {
     law_profiles_read_alike(parent, clock, random, tasks)
 }
 
@@ -518,7 +518,7 @@ fn test_read_budget(
     clock: Clock,
     random: Random,
     tasks: Tasks,
-) -> Result[(), String] waits {
+) -> Result[(), String] {
     law_read_budget(parent, clock, random, tasks)
 }
 
@@ -528,7 +528,7 @@ fn test_binding_is_fixed(
     clock: Clock,
     random: Random,
     tasks: Tasks,
-) -> Result[(), String] waits {
+) -> Result[(), String] {
     law_binding_is_fixed(parent, clock, random, tasks)
 }
 
@@ -538,7 +538,7 @@ fn test_same_authority(
     clock: Clock,
     random: Random,
     tasks: Tasks,
-) -> Result[(), String] waits {
+) -> Result[(), String] {
     law_same_authority(parent, clock, random, tasks)
 }
 
@@ -548,11 +548,11 @@ fn test_section_bounded(
     clock: Clock,
     random: Random,
     tasks: Tasks,
-) -> Result[(), String] waits {
+) -> Result[(), String] {
     law_section_bounded(parent, clock, random, tasks)
 }
 
-fn inherit_binding(mut db: store.Db, h: Handles, b: ProfileBinding) -> Result[(), String] waits {
+fn inherit_binding(mut db: store.Db, h: Handles, b: ProfileBinding) -> Result[(), String] {
     let saved = store.run(
         mut db,
         None,
@@ -576,7 +576,7 @@ fn inherit_binding(mut db: store.Db, h: Handles, b: ProfileBinding) -> Result[()
     }
 }
 
-fn submit_child(mut db: store.Db, h: Handles) -> Result[SessionTurn, lash.Refused] waits {
+fn submit_child(mut db: store.Db, h: Handles) -> Result[SessionTurn, lash.Refused] {
     let ran = store.run(
         mut db,
         None,
@@ -604,7 +604,7 @@ fn test_child_requires_own_binding(
     clock: Clock,
     random: Random,
     tasks: Tasks,
-) -> Result[(), String] waits {
+) -> Result[(), String] {
     let (take root, take handles) = law_db(parent, clock, random, tasks)
     let mut root = take root
     bind(mut root, handles, DIRECT, false) ?=> |_| "root binding"
@@ -654,7 +654,7 @@ fn load_fixture(
     h: Handles,
     user: String,
     name: String,
-) -> Result[Loaded, lash.Refused] waits {
+) -> Result[Loaded, lash.Refused] {
     let ran = store.run(
         mut db,
         None,

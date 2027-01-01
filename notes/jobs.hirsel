@@ -59,7 +59,7 @@ fn job_provider(live: Live) -> lash.provider.Provider {
 fn create_job(
     g: Grants,
     take req: lash.Request,
-) -> Result[lash.provider.JobStatus, lash.ModelFault] waits {
+) -> Result[lash.provider.JobStatus, lash.ModelFault] {
     let Some(live) = view g.live else {
         return Error(Rejected("no live provider"))
     }
@@ -72,7 +72,7 @@ fn create_job(
     lash.provider.create_response(live.net, g.clock, job_provider(live), project, take req)
 }
 
-fn retrieve_job(g: Grants, id: String) -> Result[lash.provider.JobStatus, lash.ModelFault] waits {
+fn retrieve_job(g: Grants, id: String) -> Result[lash.provider.JobStatus, lash.ModelFault] {
     let Some(live) = view g.live else {
         return Error(Rejected("no live provider"))
     }
@@ -82,7 +82,7 @@ fn retrieve_job(g: Grants, id: String) -> Result[lash.provider.JobStatus, lash.M
     lash.provider.retrieve_response(live.net, g.clock, job_provider(live), project, id)
 }
 
-fn cancel_job(g: Grants, id: String) -> Result[lash.provider.JobStatus, lash.ModelFault] waits {
+fn cancel_job(g: Grants, id: String) -> Result[lash.provider.JobStatus, lash.ModelFault] {
     let Some(live) = view g.live else {
         return Error(Rejected("no live provider"))
     }

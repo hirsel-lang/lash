@@ -423,12 +423,12 @@ type Link: send {
     queue_bytes: u64
 }
 
-fn drive_clock(take input: std.sim.world.World) waits {
+fn drive_clock(take input: std.sim.world.World) {
     let mut world = take input
     std.sim.world.run(mut world)
 }
 
-fn serve_link(take input: Link) waits {
+fn serve_link(take input: Link) {
     let Link(
         tasks,
         net,
@@ -466,7 +466,7 @@ fn later(clock: Clock) -> Until {
     At(clock, host.mono_ns(clock) + 5000000000u64)
 }
 
-fn scripted(take s: Script) -> () waits {
+fn scripted(take s: Script) -> () {
     let Script(
         listener: take l,
         clock: clock,
@@ -560,7 +560,7 @@ fn exchange(
     seed: u64,
     d: provider.Dialect,
     take reply: Option[Bytes],
-) -> (Result[lash.Answer, lash.ModelFault], String) waits {
+) -> (Result[lash.Answer, lash.ModelFault], String) {
     exchange_with_bounds(tasks, seed, d, take reply, provider.bounds())
 }
 
@@ -570,7 +570,7 @@ fn exchange_with_bounds(
     d: provider.Dialect,
     take reply: Option[Bytes],
     caps: provider.Bounds,
-) -> (Result[lash.Answer, lash.ModelFault], String) waits {
+) -> (Result[lash.Answer, lash.ModelFault], String) {
     let mut sink: Option[lash.preview.Source] = None
     exchange_preview(tasks, seed, d, take reply, caps, simple_request(), mut sink)
 }
@@ -583,7 +583,7 @@ fn exchange_preview(
     caps: provider.Bounds,
     take req: lash.Request,
     mut sink: Option[lash.preview.Source],
-) -> (Result[lash.Answer, lash.ModelFault], String) waits {
+) -> (Result[lash.Answer, lash.ModelFault], String) {
     exchange_job(tasks, seed, d, take reply, caps, Ask(take req), mut sink)
 }
 
@@ -600,7 +600,7 @@ fn exchange_job(
     caps: provider.Bounds,
     take job: Job,
     mut sink: Option[lash.preview.Source],
-) -> (Result[lash.Answer, lash.ModelFault], String) waits {
+) -> (Result[lash.Answer, lash.ModelFault], String) {
     let (initial, clock) = std.sim.world.new(seed, 0u64, 0u64)
     let mut world = take initial
     let plan = std.sim.world.detach(mut world)
@@ -677,7 +677,7 @@ fn has(s: String, part: String) -> bool {
 // Law T1: distinguish a failure before send, an incomplete response, and an
 // HTTP rejection. A complete stream yields its documented answer.
 @test
-fn test_doubt_only_after_send(tasks: Tasks, seed_grant: Env) -> Result[(), u64] waits {
+fn test_doubt_only_after_send(tasks: Tasks, seed_grant: Env) -> Result[(), u64] {
     let seed = match std.sim.world.test_seed(seed_grant) {
         Some(n) => n,
         None => 0u64
@@ -820,7 +820,7 @@ fn openrouter_note() -> String {
 
 // Each event fits in 800 bytes. The full 1,907-byte response fits in 2,048.
 @test
-fn test_openrouter_body_and_event_bounds(tasks: Tasks, seed_grant: Env) -> Result[(), u64] waits {
+fn test_openrouter_body_and_event_bounds(tasks: Tasks, seed_grant: Env) -> Result[(), u64] {
     let seed = match std.sim.world.test_seed(seed_grant) {
         Some(n) => n,
         None => 0u64
@@ -887,7 +887,7 @@ fn test_preview_only_provider_text(
     tasks: Tasks,
     clock: Clock,
     seed_grant: Env,
-) -> Result[(), u64] waits {
+) -> Result[(), u64] {
     let seed = match std.sim.world.test_seed(seed_grant) {
         Some(n) => n,
         None => 0u64
@@ -1020,7 +1020,7 @@ fn retry_model(
     clock: Clock,
     take req: lash.Request,
     mut sink: Option[lash.preview.Source],
-) -> Result[lash.Answer, lash.ModelFault] waits {
+) -> Result[lash.Answer, lash.ModelFault] {
     std.clock.sleep_ns(clock, 0u64)
     Error(Rejected("test drives settlement"))
 }
@@ -1031,7 +1031,7 @@ fn retry_entry(
     _snapshot: store.Snapshot,
     caller: store.Caller,
     take key: lash.EffectKey,
-) -> Result[(), Capacity] waits {
+) -> Result[(), Capacity] {
     std.clock.sleep_ns(clock, 0u64)
     Ok(())
 }
@@ -1045,7 +1045,7 @@ fn retry_advance(
     Ok(())
 }
 
-fn retry_effect(db: store.Db, h: lash.Handles, key: lash.EffectKey) -> lash.Effect waits {
+fn retry_effect(db: store.Db, h: lash.Handles, key: lash.EffectKey) -> lash.Effect {
     option
         .unwrap(result
         .unwrap(lash.read_effect(result.unwrap(store.reader(db)), store.snapshot(db), h, key)))
@@ -1055,7 +1055,7 @@ fn retry_pending(
     db: store.Db,
     h: lash.Handles,
     id: runner.triggers.Id,
-) -> Option[runner.triggers.Pending] waits {
+) -> Option[runner.triggers.Pending] {
     result
         .unwrap(runner.triggers.next_pending(
         result.unwrap(store.reader(db)),
@@ -1075,7 +1075,7 @@ fn file_fault(
     key: lash.EffectKey,
     p: runner.triggers.Pending,
     take fault: lash.ModelFault,
-) -> u64 waits {
+) -> u64 {
     let ran = store.run(
         mut db,
         None,
@@ -1213,7 +1213,7 @@ fn standard_matches(
     key: lash.EffectKey,
     m: provider.Model,
     take reply: Bytes,
-) -> bool waits {
+) -> bool {
     let reader = result.unwrap(store.reader(db))
     let snap = store.snapshot(db)
     let e = retry_effect(db, h, key)
@@ -1243,7 +1243,7 @@ fn standard_matches(
     }
 }
 
-fn law_typed_retry(tasks: Tasks, random: Random, seed: u64) -> bool waits {
+fn law_typed_retry(tasks: Tasks, random: Random, seed: u64) -> bool {
     let throttled = bytes_of(
         "HTTP/1.1 429 Too Many Requests\r\nRetry-After: 7\r\nConnection: close\r\n\r\n{\"error\":{\"message\":\"slow down\"}}",
     )
@@ -1476,7 +1476,7 @@ fn law_blob_excerpt() -> bool {
 }
 
 @test
-fn test_harness_fixes(tasks: Tasks, random: Random, seed_grant: Env) -> Result[(), u64] waits {
+fn test_harness_fixes(tasks: Tasks, random: Random, seed_grant: Env) -> Result[(), u64] {
     let seed = match std.sim.world.test_seed(seed_grant) {
         Some(n) => n,
         None => 0u64
@@ -1493,7 +1493,7 @@ fn test_harness_fixes(tasks: Tasks, random: Random, seed_grant: Env) -> Result[(
     Ok(())
 }
 
-fn read_session(db: store.Db, h: lash.Handles) -> lash.Session waits {
+fn read_session(db: store.Db, h: lash.Handles) -> lash.Session {
     option
         .unwrap(result
         .unwrap(store.get(result.unwrap(store.reader(db)), store.snapshot(db), h.session, 0u64)))
@@ -1503,7 +1503,7 @@ fn pending_id(
     db: store.Db,
     h: lash.Handles,
     wanted: runner.triggers.Id,
-) -> runner.triggers.Pending waits {
+) -> runner.triggers.Pending {
     option
         .unwrap(result
         .unwrap(runner.triggers.next_pending(
@@ -1527,7 +1527,7 @@ fn warm_agent() -> lash.Agent[Clock, ()] {
     take a
 }
 
-fn warm_tick(mut db: store.Db, h: lash.Handles, w: lash.Wiring, wake: lash.Wake) waits {
+fn warm_tick(mut db: store.Db, h: lash.Handles, w: lash.Wiring, wake: lash.Wake) {
     let advanced = store.run(
         mut db,
         None,
@@ -1546,7 +1546,7 @@ fn warm_answer(
     h: lash.Handles,
     w: lash.Wiring,
     key: lash.EffectKey,
-) -> u64 waits {
+) -> u64 {
     let e = retry_effect(db, h, key)
     let p = pending_id(db, h, option.unwrap(e.trigger))
     let ran = store.run(
@@ -1628,7 +1628,7 @@ fn warm_answer(
     }
 }
 
-fn warm_wait(db: store.Db, h: lash.Handles, due: u64) -> runner.triggers.Id waits {
+fn warm_wait(db: store.Db, h: lash.Handles, due: u64) -> runner.triggers.Id {
     let Some(Waiting(_, park, _)) = read_session(db, h).warm else {
         fail("warm: no timer")
     }
@@ -1642,7 +1642,7 @@ fn warm_wait(db: store.Db, h: lash.Handles, due: u64) -> runner.triggers.Id wait
     id
 }
 
-fn warm_submit(mut db: store.Db, h: lash.Handles, w: lash.Wiring, key: String) waits {
+fn warm_submit(mut db: store.Db, h: lash.Handles, w: lash.Wiring, key: String) {
     let ran = store.run(
         mut db,
         None,
@@ -1665,7 +1665,7 @@ fn warm_submit(mut db: store.Db, h: lash.Handles, w: lash.Wiring, key: String) w
     }
 }
 
-fn law_warm_bounds(tasks: Tasks, random: Random, seed: Option[u64]) -> Result[(), u64] waits {
+fn law_warm_bounds(tasks: Tasks, random: Random, seed: Option[u64]) -> Result[(), u64] {
     let (time, take controller) = provide.clock(0u64, 1000u64)
     let mut hand = take controller
     let mut settings = runner.triggers.law_options().settings
@@ -1884,7 +1884,7 @@ fn test_length_stops_do_not_execute(
     tasks: Tasks,
     net: Net,
     telemetry: Telemetry,
-) -> Result[(), String] waits {
+) -> Result[(), String] {
     let cases: List[
         (provider.Dialect, bool),
     ] = [(OpenAi, true), (OpenAi, false), (Anthropic, true), (Anthropic, false)]
@@ -1947,7 +1947,7 @@ fn test_wire_arguments_admitted_uniformly(
     tasks: Tasks,
     net: Net,
     telemetry: Telemetry,
-) -> Result[(), String] waits {
+) -> Result[(), String] {
     for composing in [false, true] {
         for (
             tool,
@@ -2108,7 +2108,7 @@ fn large_request() -> lash.Request {
 fn test_fragmented_body_reaches_wire_whole(
     tasks: Tasks,
     seed_grant: Env,
-) -> Result[(), String] waits {
+) -> Result[(), String] {
     let seed = match std.sim.world.test_seed(seed_grant) {
         Some(n) => n,
         None => 0u64

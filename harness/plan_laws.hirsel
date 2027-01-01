@@ -26,7 +26,7 @@ fn tool_grants(g: Grants) -> Grants {
 fn access_for(
     g: Grants,
     request: lash.AccessRequest,
-) -> Result[lash.Access, lash.AccessFault] waits {
+) -> Result[lash.Access, lash.AccessFault] {
     let Generate(c, id, attempt, key, deadline) = view request else {
         return Error(Disconnected)
     }
@@ -60,7 +60,7 @@ fn access_for(
 }
 
 // A tool receives neither the model's grant service nor its attempt context.
-fn plan_tool(g: Grants, take args: Bytes) -> Result[Bytes, lash.Fault] waits {
+fn plan_tool(g: Grants, take args: Bytes) -> Result[Bytes, lash.Fault] {
     if option.is_some(g.blobs) || option.is_some(g.context) {
         return Error(Unavailable)
     }
@@ -120,7 +120,7 @@ fn plan_effect(
     _snapshot: store.Snapshot,
     caller: store.Caller,
     take key: lash.EffectKey,
-) -> Result[lash.Worked, Capacity] waits {
+) -> Result[lash.Worked, Capacity] {
     let Some(ctx) = view g.context else {
         fail("no plan attempt")
     }
@@ -401,13 +401,13 @@ fn plan_round(
     terminal: String,
     calls: List[Bytes],
     interrupt_tool: bool,
-) -> Result[u64, String] waits {
+) -> Result[u64, String] {
     provider.with_plan_origin(
         tasks,
         clock,
         expected,
         terminal,
-        fn(origin: Net) -> Result[(), String] waits {
+        fn(origin: Net) -> Result[(), String] {
             let (model, models) = open_model_peer(tasks, list.new(), BYTES)
             let (tool, inbox): (Sender[ToolAsk], Receiver[ToolAsk]) = channel.new(4u64)
             let (seen, arrived): (Sender[()], Receiver[()]) = channel.new(1u64)
@@ -487,7 +487,7 @@ fn check_plan_runner(
     tasks: Tasks,
     net: Net,
     telemetry: Telemetry,
-) -> Result[(), String] waits {
+) -> Result[(), String] {
     let mut name = string.with_capacity(32u64)
     let dir = result.unwrap(host.mkdtemp(parent, mut name))
     let mut db = result.unwrap(store.open(tasks, dir, clock, random, runner.triggers.law_options()))
@@ -540,7 +540,7 @@ fn test_plan_runner_reopen_and_pause(
     tasks: Tasks,
     net: Net,
     telemetry: Telemetry,
-) -> Result[(), String] waits {
+) -> Result[(), String] {
     check_plan_runner(false, parent, clock, random, tasks, net, telemetry)
 }
 
@@ -552,7 +552,7 @@ fn test_plan_runner_failed_after_calls(
     tasks: Tasks,
     net: Net,
     telemetry: Telemetry,
-) -> Result[(), String] waits {
+) -> Result[(), String] {
     check_plan_runner(true, parent, clock, random, tasks, net, telemetry)
 }
 
@@ -638,7 +638,7 @@ fn check_tool_reopen(
     tasks: Tasks,
     net: Net,
     telemetry: Telemetry,
-) -> Result[(), String] waits {
+) -> Result[(), String] {
     let mut name = string.with_capacity(32u64)
     let dir = result.unwrap(host.mkdtemp(parent, mut name))
     let mut posts = 0u64
@@ -719,7 +719,7 @@ fn test_plan_tools_survive_approval_and_reopen(
     tasks: Tasks,
     net: Net,
     telemetry: Telemetry,
-) -> Result[(), String] waits {
+) -> Result[(), String] {
     check_tool_reopen(false, parent, clock, random, tasks, net, telemetry)
 }
 
@@ -731,6 +731,6 @@ fn test_plan_once_tool_interrupted_before_reply(
     tasks: Tasks,
     net: Net,
     telemetry: Telemetry,
-) -> Result[(), String] waits {
+) -> Result[(), String] {
     check_tool_reopen(true, parent, clock, random, tasks, net, telemetry)
 }

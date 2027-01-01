@@ -2,7 +2,7 @@ const OLD_SCHEMA: String = "{\"type\":\"object\"}"
 
 const NEW_SCHEMA: String = "{\"type\":\"object\",\"required\":[\"text\"]}"
 
-fn update_catalog(mut db: store.Db, input: String) -> () waits {
+fn update_catalog(mut db: store.Db, input: String) -> () {
     let h = result.unwrap(store.bind_declaration(mut db, Open, lash.declare_tables))
     let mut page = string.from(
         "{\"tools\":[{\"name\":\"echo\",\"description\":\"Echo text\",\"inputSchema\":",
@@ -27,7 +27,7 @@ fn update_catalog(mut db: store.Db, input: String) -> () waits {
     }
 }
 
-fn ready_catalog_call(mut db: store.Db, round: u64, name: String) -> () waits {
+fn ready_catalog_call(mut db: store.Db, round: u64, name: String) -> () {
     let h = result.unwrap(store.bind_declaration(mut db, Open, lash.declare_tables))
     let ran = store.run(
         mut db,
@@ -74,7 +74,7 @@ fn ready_catalog_call(mut db: store.Db, round: u64, name: String) -> () waits {
     kick(mut db, catalog_agent())
 }
 
-fn held_key(mut db: store.Db, round: u64) -> Bytes waits {
+fn held_key(mut db: store.Db, round: u64) -> Bytes {
     let h = result.unwrap(store.bind_declaration(mut db, Open, lash.declare_tables))
     let key = lash.WaitKey(run: 0u64, slot: 0u64, kind: lash.APPROVAL, generation: round)
     match result
@@ -96,7 +96,7 @@ fn test_mcp_catalog_approval_and_patch(
     clock: Clock,
     random: Random,
     tasks: Tasks,
-) -> Result[(), u64] waits {
+) -> Result[(), u64] {
     let mut old_dir_name = string.with_capacity(32u64)
     let old_dir = result.unwrap(host.mkdtemp(parent, mut old_dir_name))
     let mut new_dir_name = string.with_capacity(32u64)

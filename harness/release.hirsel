@@ -278,7 +278,7 @@ pub fn pending(
     read_handle: store.Reader,
     snap: store.Snapshot,
     t: Tables,
-) -> Result[List[(Bytes, Proposal)], store.Error] waits {
+) -> Result[List[(Bytes, Proposal)], store.Error] {
     let mut rows = store.scan(read_handle, snap, t.proposals, Unbounded, Unbounded)?
     let mut out: List[(Bytes, Proposal)] = list.new()
     while let Some((take id, take p)) = store.next(read_handle, mut rows)? {
@@ -296,7 +296,7 @@ pub fn source(
     snap: store.Snapshot,
     t: Tables,
     tree: Bytes,
-) -> Result[Option[List[places.TreeFile]], store.Error] waits {
+) -> Result[Option[List[places.TreeFile]], store.Error] {
     let mut rows = store.scan(read_handle, snap, t.files, Unbounded, Unbounded)?
     let mut hash = std.sha256.start()
     let mut files: List[places.TreeFile] = list.new()
@@ -494,7 +494,7 @@ fn publish_tree(
     take files: List[places.TreeFile],
     target: Target,
     fates: places.Fates,
-) -> Progress waits {
+) -> Progress {
     let tree = places.Tree(
         package: string.from(build.package),
         grants: clone(build.grants),
@@ -548,7 +548,7 @@ pub fn publish_step[G: send, App: inert + send](
     id: Bytes,
     target: Target,
     fates: places.Fates,
-) -> Result[Progress, PublishError] waits {
+) -> Result[Progress, PublishError] {
     let progress = {
         let r = store.reader(db) ?=> Store
         let snap = store.snapshot(db)

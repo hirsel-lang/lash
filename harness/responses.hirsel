@@ -63,7 +63,7 @@ pub fn create_response(
     p: Provider,
     project: String,
     take req: lash.Request,
-) -> Result[JobStatus, lash.ModelFault] waits {
+) -> Result[JobStatus, lash.ModelFault] {
     let text = match create_body(p.model, req) {
         Ok(take text) => take text,
         Error(take why) => return Error(Rejected(take why))
@@ -79,7 +79,7 @@ pub fn retrieve_response(
     p: Provider,
     project: String,
     id: String,
-) -> Result[JobStatus, lash.ModelFault] waits {
+) -> Result[JobStatus, lash.ModelFault] {
     job_request(n, clock, p, project, ReadJob(string.from(id)), "")
 }
 
@@ -91,7 +91,7 @@ pub fn cancel_response(
     p: Provider,
     project: String,
     id: String,
-) -> Result[JobStatus, lash.ModelFault] waits {
+) -> Result[JobStatus, lash.ModelFault] {
     job_request(n, clock, p, project, CancelJob(string.from(id)), "")
 }
 
@@ -373,7 +373,7 @@ fn job_request(
     project: String,
     take op: JobOperation,
     text: String,
-) -> Result[JobStatus, lash.ModelFault] waits {
+) -> Result[JobStatus, lash.ModelFault] {
     let (take request, take expect) = job_head(p, project, op, string.byte_len(text))?
     let create = expect == None
     let deadline = std.clock.deadline_after_ms(host.mono_ns(clock), p.deadline_ms)

@@ -70,7 +70,7 @@ pub fn read_blob(
     reference: BlobRef,
     max_bytes: u64,
     deadline_ns: u64,
-) -> Result[Bytes, Fault] waits {
+) -> Result[Bytes, Fault] {
     if reference.len > max_bytes {
         return Error(TooLarge)
     }
@@ -102,7 +102,7 @@ pub fn store_payload(
     take body: Bytes,
     take mime: String,
     deadline_ns: u64,
-) -> Result[Payload, Fault] waits {
+) -> Result[Payload, Fault] {
     let size = list.len(body)
     if size <= INLINE_LIMIT {
         return Ok(Inline(take body))
@@ -145,7 +145,7 @@ fn call_attempt[F, A: codec, R: codec](
     ctx: runner.TriggerContext,
     f: StaticFn[F],
     a: A,
-) -> Option[R] waits {
+) -> Option[R] {
     match (attempt_reply(ctx, f, a) : Result[Option[R], Capacity]) {
         Ok(take reply) => take reply,
         Error(_) => None,
@@ -156,7 +156,7 @@ fn attempt_reply[F, A: codec, R: codec](
     ctx: runner.TriggerContext,
     f: StaticFn[F],
     a: A,
-) -> Result[Option[R], Capacity] waits {
+) -> Result[Option[R], Capacity] {
     let ca: std.codec.Codec[A] = std.codec.of()
     let cr: std.codec.Codec[R] = std.codec.of()
     let Ok(take key) = runner.attempt_key(f, ca, cr) else {
@@ -201,7 +201,7 @@ fn attempt_reply[F, A: codec, R: codec](
     }
 }
 
-fn doubt[F](ctx: runner.TriggerContext, settle_entry: StaticFn[F], key: EffectKey) -> Worked waits {
+fn doubt[F](ctx: runner.TriggerContext, settle_entry: StaticFn[F], key: EffectKey) -> Worked {
     let done: Option[Filed] = call_attempt(ctx, settle_entry, Settle(key: key, report: Unknown))
     match done {
         Some(_) => Doubted,
@@ -217,7 +217,7 @@ fn remote_effect[G: send, App: inert + send](
     c: Call,
     a: Agent[G, App],
     port: G,
-) -> Outcome waits {
+) -> Outcome {
     let Some(resolve) = a.mcp_peer else {
         return Gone
     }
@@ -256,7 +256,7 @@ fn tool_result[G: send, App: inert + send](
     port: G,
     a: Agent[G, App],
     take reply: Result[Bytes, Fault],
-) -> Outcome waits {
+) -> Outcome {
     let body = match take reply {
         Ok(take output) => take output,
         Error(take fault) => {
@@ -284,7 +284,7 @@ fn reconcile_tool[G: send, App: inert + send](
     a: Agent[G, App],
     key: EffectKey,
     e: Effect,
-) -> Option[Receipt] waits {
+) -> Option[Receipt] {
     let Some(c) = view e.call else {
         return None
     }
@@ -331,7 +331,7 @@ pub fn effect[G: send, App: inert + send, F](
     a: Agent[G, App],
     settle_entry: StaticFn[F],
     target: Option[preview.Target],
-) -> Result[Worked, Capacity] waits {
+) -> Result[Worked, Capacity] {
     if key.kind == TOOL {
         if let Direct(Subscriber(_, _, project)) = view a.backend.delivery {
             let restrict = code.callable(project)
@@ -350,7 +350,7 @@ fn perform[G: send, App: inert + send, F](
     a: Agent[G, App],
     settle_entry: StaticFn[F],
     target: Option[preview.Target],
-) -> Result[Worked, Capacity] waits {
+) -> Result[Worked, Capacity] {
     if key.kind == CELL_DRIVER {
         let stepped: Option[
             Filed,
@@ -641,7 +641,7 @@ fn job_effect[G: send, App: inert + send, F](
     take read_handle: store.Reader,
     snap: store.Snapshot,
     take e: Effect,
-) -> Result[Worked, Capacity] waits {
+) -> Result[Worked, Capacity] {
     let Ticketed(bg) = view a.backend.delivery else {
         return Ok(doubt(ctx, settle_entry, key))
     }
@@ -777,7 +777,7 @@ fn model_sink(
     h: Handles,
     ctx: runner.TriggerContext,
     key: EffectKey,
-) -> Option[preview.Source] waits {
+) -> Option[preview.Source] {
     if key.kind != MODEL {
         return None
     }
@@ -791,7 +791,7 @@ fn effect_preview(
     h: Handles,
     ctx: runner.TriggerContext,
     key: EffectKey,
-) -> Option[preview.Source] waits {
+) -> Option[preview.Source] {
     let Some(t) = view target else {
         return None
     }

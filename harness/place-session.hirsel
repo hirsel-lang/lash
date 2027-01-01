@@ -120,7 +120,7 @@ pub fn ensure_session(
     room: places.Room,
     template: Option[places.Template],
     intent: places.Intent,
-) -> Result[places.Ensured, places.Refused] waits {
+) -> Result[places.Ensured, places.Refused] {
     if let Some(_) = context.parent {
         return Error(Denied)
     }
@@ -136,7 +136,7 @@ pub fn inspect_session(
     generation: u64,
     id: SessionIdentity,
     expected: Option[places.PlaceKey],
-) -> Result[places.Inspection, places.Refused] waits {
+) -> Result[places.Inspection, places.Refused] {
     places.inspect(sessions, generation, session_key(id), expected)
 }
 
@@ -146,7 +146,7 @@ pub fn resolve_session_cut(
     expected_source: places.PlaceKey,
     version: u64,
     intent: places.Intent,
-) -> Result[places.CutId, places.ForkRefused] waits {
+) -> Result[places.CutId, places.ForkRefused] {
     places.resolve_cut(
         sessions,
         session_key(parent),
@@ -166,7 +166,7 @@ pub fn fork_session(
     expected_source: places.PlaceKey,
     cut: places.CutId,
     intent: places.Intent,
-) -> Result[places.Forked, places.ForkRefused] waits {
+) -> Result[places.Forked, places.ForkRefused] {
     if parent.tenant != id.tenant || parent.session == id.session {
         return Error(Denied)
     }
@@ -194,7 +194,7 @@ pub fn remove_session(
     id: SessionIdentity,
     expected: places.PlaceKey,
     intent: places.Intent,
-) -> Result[(), places.Refused] waits {
+) -> Result[(), places.Refused] {
     places.remove(sessions, session_key(id), expected, intent)
 }
 
@@ -203,7 +203,7 @@ pub fn find_session(
     sessions: places.Places,
     generation: u64,
     id: SessionIdentity,
-) -> Result[Option[places.Child], places.Refused] waits {
+) -> Result[Option[places.Child], places.Refused] {
     let key = session_key(id)
     for take row in places.list(places.within(sessions, key), generation, None, 1u32)? {
         if row.key == key {
@@ -220,7 +220,7 @@ pub fn list_sessions(
     tenant: Bytes,
     after: Option[Bytes],
     limit: u32,
-) -> Result[List[places.Child], places.Refused] waits {
+) -> Result[List[places.Child], places.Refused] {
     let scope = places.within(sessions, tenant_prefix(tenant))
     let page = places.list(scope, generation, after, limit)?
     for row in page {

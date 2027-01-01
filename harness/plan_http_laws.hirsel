@@ -54,13 +54,13 @@ type LawLink: send {
     plan: std.sim.world.Plan
 }
 
-fn law_clock(take input: std.sim.world.World) waits {
+fn law_clock(take input: std.sim.world.World) {
     let mut world = take input
     std.sim.world.run(mut world)
 }
 
 // Serves the simulated network and answers how many secret sends it confirmed.
-fn law_link(take input: LawLink) -> u64 waits {
+fn law_link(take input: LawLink) -> u64 {
     let LawLink(tasks, net, port: take port, clock: clock, plan: take initial) = take input
     let mut plan = take initial
     let mut cfg = std.sim.net.defaults()
@@ -95,7 +95,7 @@ fn law_until(clock: Clock) -> Until {
     At(clock, host.mono_ns(clock) + 30000000000u64)
 }
 
-fn law_peer(take s: LawPeer) -> () waits {
+fn law_peer(take s: LawPeer) -> () {
     let LawPeer(
         listener: take l,
         clock: clock,
@@ -192,7 +192,7 @@ fn law_exchange(
     seed: u64,
     take call: LawCall,
     take script: Option[LawScript],
-) -> LawRun waits {
+) -> LawRun {
     let (initial, clock) = std.sim.world.new(seed, 0u64, 0u64)
     let mut world = take initial
     let plan = std.sim.world.detach(mut world)
@@ -253,7 +253,7 @@ fn law_exchange(
     )
 }
 
-fn law_call(n: Net, clock: Clock, take call: LawCall) -> LawOutcome waits {
+fn law_call(n: Net, clock: Clock, take call: LawCall) -> LawOutcome {
     let mut sink: Option[preview.Source] = None
     match take call {
         Post(
@@ -329,7 +329,7 @@ fn law_seed(seed_grant: Env) -> u64 {
 fn test_plan_post_is_one_request_to_the_fixed_origin(
     tasks: Tasks,
     seed_grant: Env,
-) -> Result[(), u64] waits {
+) -> Result[(), u64] {
     let seed = law_seed(seed_grant)
     let refused = law_exchange(
         tasks,
@@ -461,7 +461,7 @@ fn test_plan_post_is_one_request_to_the_fixed_origin(
 fn test_plan_stream_media_type_and_body_bound(
     tasks: Tasks,
     seed_grant: Env,
-) -> Result[(), u64] waits {
+) -> Result[(), u64] {
     let seed = law_seed(seed_grant)
     let json = law_exchange(
         tasks,
@@ -527,7 +527,7 @@ fn test_plan_stream_media_type_and_body_bound(
 fn test_catalog_lists_visible_models_in_server_order(
     tasks: Tasks,
     seed_grant: Env,
-) -> Result[(), u64] waits {
+) -> Result[(), u64] {
     let seed = law_seed(seed_grant)
     let listing =
         "{\"models\":[{\"slug\":\"gpt-b\",\"display_name\":\"Model B\",\"visibility\":\"list\"},{\"slug\":\"gpt-hidden\",\"display_name\":\"Hidden\",\"visibility\":\"hide\"},7,{\"slug\":\"gpt-a\",\"display_name\":\"Model A\",\"visibility\":\"list\"}]}"
@@ -759,8 +759,8 @@ pub fn with_plan_origin(
     clock: Clock,
     expected: Bytes,
     response: String,
-    run: scoped fn(Net) -> Result[(), String] waits,
-) -> Result[u64, String] waits {
+    run: scoped fn(Net) -> Result[(), String],
+) -> Result[u64, String] {
     let (initial, sim_clock) = std.sim.world.new(0u64, 0u64, 0u64)
     let mut world = take initial
     let plan = std.sim.world.detach(mut world)
@@ -885,7 +885,7 @@ fn plan_exchange(
     deadline_ms: u64,
     limits: PlanLimits,
     mut sink: Option[preview.Source],
-) -> Result[lash.Answer, lash.ModelFault] waits {
+) -> Result[lash.Answer, lash.ModelFault] {
     check_body(body)?
     let line = plan_line(net, clock, take token, deadline_ms)?
     plan_post(take line, take body, limits, mut sink)

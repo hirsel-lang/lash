@@ -29,7 +29,7 @@ fn mcp_blob_model(
     g: Grants,
     take r: lash.Request,
     mut draft: Option[lash.preview.Source],
-) -> Result[lash.Answer, lash.ModelFault] waits {
+) -> Result[lash.Answer, lash.ModelFault] {
     let name = mcp_tools.offered_name("fixture", "echo")
     let mut offered = false
     for t in r.tools {
@@ -74,7 +74,7 @@ fn mcp_blob_effect(
     _snapshot: store.Snapshot,
     caller: store.Caller,
     take key: lash.EffectKey,
-) -> Result[lash.Worked, Capacity] waits {
+) -> Result[lash.Worked, Capacity] {
     let Some(ctx) = view g.context else {
         fail("only an attempt's G reaches an effect; a bind's G has no trigger context")
     }
@@ -113,7 +113,7 @@ fn mcp_blob_place(
     )
 }
 
-fn seed_mcp_blob(dir: Dir, clock: Clock, random: Random, tasks: Tasks, caller: store.Caller) waits {
+fn seed_mcp_blob(dir: Dir, clock: Clock, random: Random, tasks: Tasks, caller: store.Caller) {
     let mut db = result.unwrap(store.open(tasks, dir, clock, random, runner.triggers.law_options()))
     let h = result.unwrap(store.bind_declaration(mut db, Migrate, lash.declare_tables))
     update_catalog(mut db, OLD_SCHEMA)
@@ -152,7 +152,7 @@ fn seed_mcp_blob(dir: Dir, clock: Clock, random: Random, tasks: Tasks, caller: s
 fn read_mcp_request(
     mut r: ReadHalf,
     until: Until,
-) -> Result[(Bytes, std.http1.Head, mcp.rpc.Request), ()] waits {
+) -> Result[(Bytes, std.http1.Head, mcp.rpc.Request), ()] {
     let mut input: Bytes = list.with_capacity(8192u64)
     let mut head = std.http1.head()
     let mut cursor = std.http1.cursor()
@@ -197,7 +197,7 @@ fn write_mcp_response(
     head: Bytes,
     body: Bytes,
     until: Until,
-) -> Result[(), NetError] waits {
+) -> Result[(), NetError] {
     let boundary = list.len(head)
     let end = boundary + list.len(body)
     let mut sent = 0u64
@@ -229,7 +229,7 @@ fn mcp_response(
     status: String,
     fields: String,
     body: Bytes,
-) -> Result[(), NetError] waits {
+) -> Result[(), NetError] {
     let mut head: Bytes = list.new()
     bytebuf.write(
         mut head, "HTTP/1.1 \(status)\r\nConnection: close\r\n\(fields)Content-Length: \(list.len(body))\r\n\r\n",
@@ -247,7 +247,7 @@ fn mcp_exchange(
     status: String,
     headers: String,
     payload: String,
-) waits {
+) {
     let (take conn, _) = result.unwrap(host.accept(mut listener, until))
     let (take input, take output) = net.split(take conn)
     let mut r = take input
@@ -276,7 +276,7 @@ fn mcp_exchange(
 
 const MCP_JSON: String = "Content-Type: application/json\r\n"
 
-fn legacy_handshake(mut listener: Listener, until: Until, sid: String) waits {
+fn legacy_handshake(mut listener: Listener, until: Until, sid: String) {
     mcp_exchange(
         mut listener,
         until,
@@ -321,7 +321,7 @@ type LegacyMcp: send {
     deadline: u64
 }
 
-fn serve_legacy_mcp(take job: LegacyMcp) waits {
+fn serve_legacy_mcp(take job: LegacyMcp) {
     let LegacyMcp(listener: take socket, clock, deadline) = take job
     let mut listener = take socket
     let until = At(clock, deadline)
@@ -392,7 +392,7 @@ fn test_mcp_legacy_session_discovery(
     network: Net,
     clock: Clock,
     tasks: Tasks,
-) -> Result[(), ()] waits {
+) -> Result[(), ()] {
     let (
         take listener,
         address,
@@ -426,7 +426,7 @@ fn test_mcp_legacy_session_discovery(
     if why != "MCP session expired" {
         fail("the session expiration lost its reason")
     }
-    {
+   {
         let refused = mcp_tools.rejected(listing)
         if list.len(refused) != 1u64
             || refused[0u64].tool != Some("bad")
@@ -451,7 +451,7 @@ fn mcp_status(
     tasks: Tasks,
     net: Net,
     socket: std.wsock.Config,
-) -> bool waits {
+) -> bool {
     let keys = result.unwrap(runner.fixture.entry_keys(code.describe(mcp_blob_place)))
     let source = lash.gateway.credential_source(credential)
     let budget = runner.client.client_cost(source)
@@ -491,7 +491,7 @@ fn test_mcp_working_and_blob(
     network: Net,
     telemetry: Telemetry,
     seed_grant: Env,
-) -> Result[(), u64] waits {
+) -> Result[(), u64] {
     let mut name = string.with_capacity(32u64)
     let dir = result.unwrap(host.mkdtemp(parent, mut name))
     let credential = lash.gateway.local_credential(random)
@@ -600,7 +600,7 @@ fn test_mcp_working_and_blob(
     Ok(())
 }
 
-fn admission_catalog(mut db: store.Db, h: lash.Handles) waits {
+fn admission_catalog(mut db: store.Db, h: lash.Handles) {
     let mut pages: List[String] = list.new()
     list.push(
         mut pages,
@@ -633,7 +633,7 @@ fn admission_answer(
     a: lash.Agent[Grants, ()],
     round: u64,
     hidden: Option[String],
-) waits {
+) {
     let saved = store.run(
         mut db,
         None,
@@ -692,7 +692,7 @@ fn admission_entry(
     snap: store.Snapshot,
     h: lash.Handles,
     pos: u64,
-) -> lash.Entry waits {
+) -> lash.Entry {
     option.unwrap(result.unwrap(lash.read_entry(read_handle, snap, h, pos)))
 }
 
@@ -709,7 +709,7 @@ fn test_wave2_catalog_admission_prefix(
     clock: Clock,
     random: Random,
     tasks: Tasks,
-) -> Result[(), u64] waits {
+) -> Result[(), u64] {
     let mut name = string.with_capacity(32u64)
     let dir = result.unwrap(host.mkdtemp(parent, mut name))
     let mut db = fresh(dir, clock, random, tasks)
@@ -824,7 +824,7 @@ fn reconcile_model(
     g: Grants,
     take r: lash.Request,
     mut draft: Option[lash.preview.Source],
-) -> Result[lash.Answer, lash.ModelFault] waits {
+) -> Result[lash.Answer, lash.ModelFault] {
     let mut answer = scripted_model(g, take r, mut draft)?
     if list.len(answer.calls) != 0u64 {
         for id in ["c2", "c3"] {
@@ -841,7 +841,7 @@ fn other_receipt(key: lash.EffectKey) -> lash.Settle {
     lash.Settle(key: key, report: Got(Tool(Failed("competing result"))))
 }
 
-fn competing_settle(ctx: runner.TriggerContext, key: lash.EffectKey) -> bool waits {
+fn competing_settle(ctx: runner.TriggerContext, key: lash.EffectKey) -> bool {
     let arg: std.codec.Codec[lash.Settle] = std.codec.of()
     let reply: std.codec.Codec[lash.Filed] = std.codec.of()
     let Ok(take entry) = runner.attempt_key(code.describe(reconcile_settle), arg, reply) else {
@@ -860,7 +860,7 @@ fn competing_settle(ctx: runner.TriggerContext, key: lash.EffectKey) -> bool wai
     }
 }
 
-fn reconcile_bump(g: Grants, key: lash.EffectKey) -> Result[Option[Bytes], lash.Fault] waits {
+fn reconcile_bump(g: Grants, key: lash.EffectKey) -> Result[Option[Bytes], lash.Fault] {
     if key.run != 0u64 || key.round != 0u64 || key.kind != lash.TOOL {
         fail("unexpected reconciliation key")
     }
@@ -915,7 +915,7 @@ fn reconcile_effect(
     _snapshot: store.Snapshot,
     caller: store.Caller,
     take key: lash.EffectKey,
-) -> Result[lash.Worked, Capacity] waits {
+) -> Result[lash.Worked, Capacity] {
     let Some(ctx) = view g.context else {
         fail("only an attempt's G reaches an effect; a bind's G has no trigger context")
     }
@@ -973,7 +973,7 @@ fn test_wave2_catalog_reconcile_outside_crash(
     net: Net,
     telemetry: Telemetry,
     seed_grant: Env,
-) -> Result[(), u64] waits {
+) -> Result[(), u64] {
     let seed = std.sim.world.test_seed(seed_grant)
     let (
         dir,

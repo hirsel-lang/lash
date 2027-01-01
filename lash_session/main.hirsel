@@ -36,7 +36,7 @@ fn read_preview(
     _snapshot: store.Snapshot,
     caller: runner.Caller,
     take _arg: (),
-) -> Result[Option[lash.preview.Draft], Capacity] waits {
+) -> Result[Option[lash.preview.Draft], Capacity] {
     let Some(child) = view g.place_session else {
         return Ok(None)
     }
@@ -61,7 +61,7 @@ fn read_preview(
 
 fn serve_previews(
     take start: (lash.preview.Door, String, store.Caller, Receiver[notes.main.PreviewAsk]),
-) waits {
+) {
     let (take door, take group, take caller, take inbox) = take start
     let obs = lash.preview.observe(door, group, caller)
     while let Ok(take reply) = channel.receive(inbox) {
@@ -309,7 +309,7 @@ pub fn main(
     telemetry: Telemetry,
     out: Stdout,
     api_key: Secret[Bytes],
-) -> Result[(), Exit] waits {
+) -> Result[(), Exit] {
     let Some(
         _,
     ) = runner.launch_factory(
@@ -336,7 +336,7 @@ fn serve(
     out: Stdout,
     api_key: Secret[Bytes],
     entry: places.ServingEntry,
-) -> Result[(), Exit] waits {
+) -> Result[(), Exit] {
     let child = lash.place_session(seed) ?=> |_| Exit(status: 1u8)
     // This example has no application account resolver. Refuse before DNS.
     if option.is_some(lash.session_plan(child)) {

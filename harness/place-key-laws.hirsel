@@ -66,7 +66,7 @@ fn bind_opening(
     random: Random,
     child: PlaceSession,
     take supplied: Bytes,
-) -> Result[runner.BoundCaller, runner.BindRefusal] waits {
+) -> Result[runner.BoundCaller, runner.BindRefusal] {
     runner.bind_credential(
         tasks,
         clock,
@@ -80,7 +80,7 @@ fn bind_opening(
 }
 
 @test
-fn test_session_wire_callers(tasks: Tasks, clock: Clock, random: Random) waits {
+fn test_session_wire_callers(tasks: Tasks, clock: Clock, random: Random) {
     let opening = branch_opening(false)
     let child = PlaceSession(
         identity: clone(opening.identity),
@@ -111,7 +111,7 @@ fn initialize_branch(
 }
 
 @test
-fn test_session_fork_initialization(clock: Clock, random: Random) -> Result[(), String] waits {
+fn test_session_fork_initialization(clock: Clock, random: Random) -> Result[(), String] {
     let mut settings = runner.triggers.law_options().settings
     settings.pack_bytes = None
     let opening = store.writer_opening(Memory, 268435456u64, settings)

@@ -76,7 +76,7 @@ pub fn models(
     take token: Secret[Bytes],
     account: PlanAccount,
     deadline_ms: u64,
-) -> Result[List[Choice], lash.ModelFault] waits {
+) -> Result[List[Choice], lash.ModelFault] {
     catalog(net, clock, take token, account, deadline_ms, plan_limits())
 }
 
@@ -91,7 +91,7 @@ pub fn plan_send(
     deadline_ms: u64,
     ctx: runner.TriggerContext,
     mut sink: Option[preview.Source],
-) -> Result[lash.Answer, lash.ModelFault] waits {
+) -> Result[lash.Answer, lash.ModelFault] {
     check_body(body)?
     let line = plan_line(net, clock, take token, deadline_ms)?
     if let Error(_) = runner.trigger_boundary(ctx) {
@@ -198,7 +198,7 @@ fn plan_line(
     clock: Clock,
     take token: Secret[Bytes],
     deadline_ms: u64,
-) -> Result[PlanLine, lash.ModelFault] waits {
+) -> Result[PlanLine, lash.ModelFault] {
     let narrowed = plan_token(take token)?
     if deadline_ms == 0u64 {
         return Error(unsent("deadline", RetryLater))
@@ -214,7 +214,7 @@ fn plan_connect(
     net: Net,
     clock: Clock,
     deadline: u64,
-) -> Result[std.http_client.Connection, lash.ModelFault] waits {
+) -> Result[std.http_client.Connection, lash.ModelFault] {
     let mut ips: List[Ip] = list.new()
     match std.net.lookup(net, mut ips, PLAN_HOST, At(clock, deadline)) {
         Ok(()) => (),
@@ -349,7 +349,7 @@ fn event_media(head: std.http_client.ResponseHead) -> bool {
 fn read_all(
     mut c: std.http_client.Connection,
     max: u64,
-) -> Result[Bytes, std.http_client.Error] waits {
+) -> Result[Bytes, std.http_client.Error] {
     let mut raw: Bytes = list.new()
     loop {
         let room = max - list.len(raw)
@@ -372,7 +372,7 @@ fn refusal(
     request_id: String,
     max: u64,
     stage: PlanStage,
-) -> lash.ModelFault waits {
+) -> lash.ModelFault {
     let raw = match read_all(mut c, max) {
         Ok(take raw) => take raw,
         Error(_) => list.new(),
@@ -386,7 +386,7 @@ fn plan_post(
     take body: PlanBody,
     limits: PlanLimits,
     mut sink: Option[preview.Source],
-) -> Result[lash.Answer, lash.ModelFault] waits {
+) -> Result[lash.Answer, lash.ModelFault] {
     let PlanLine(connection: take open, token: take token, deadline: deadline) = take line
     let mut c = take open
     let request = plan_request(token, "POST", RESPONSES_PATH, "text/event-stream", body.size)
@@ -449,7 +449,7 @@ fn catalog(
     account: PlanAccount,
     deadline_ms: u64,
     limits: PlanLimits,
-) -> Result[List[Choice], lash.ModelFault] waits {
+) -> Result[List[Choice], lash.ModelFault] {
     let line = plan_line(net, clock, take token, deadline_ms)?
     let PlanLine(connection: take open, token: take narrowed, deadline: deadline) = take line
     let mut c = take open

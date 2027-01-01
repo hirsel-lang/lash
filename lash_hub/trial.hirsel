@@ -245,7 +245,7 @@ fn trial_lane(tenant: Bytes) -> Bytes {
     take lane
 }
 
-fn read_body(req: std.http.Request, mut out: std.http.Responder) -> Result[Bytes, u16] waits {
+fn read_body(req: std.http.Request, mut out: std.http.Responder) -> Result[Bytes, u16] {
     if let Some(raw) = std.http.inline_body(req) {
         return Ok(clone(raw))
     }
@@ -268,7 +268,7 @@ fn trial_post(
     _r: Region,
     mut out: std.http.Responder,
     state: runner.HttpConnection[Bytes, Tables, App],
-) -> Result[std.http.Outcome, std.http.HandlerError] waits {
+) -> Result[std.http.Outcome, std.http.HandlerError] {
     let app = runner.http_app(state)
     let (principal, credential) = match authenticate(req, app) {
         Ok(take pair) => take pair,
@@ -347,7 +347,7 @@ fn trial_get(
     _r: Region,
     mut _out: std.http.Responder,
     state: runner.HttpConnection[Bytes, Tables, App],
-) -> Result[std.http.Outcome, std.http.HandlerError] waits {
+) -> Result[std.http.Outcome, std.http.HandlerError] {
     let app = runner.http_app(state)
     let (principal, _credential) = match authenticate(req, app) {
         Ok(take pair) => take pair,
@@ -370,7 +370,7 @@ fn trial_get(
     }
 }
 
-fn load_record(app: App, take key: Bytes) -> Result[Option[TrialRecord], u16] waits {
+fn load_record(app: App, take key: Bytes) -> Result[Option[TrialRecord], u16] {
     let (
         to,
         from,
@@ -382,7 +382,7 @@ fn load_record(app: App, take key: Bytes) -> Result[Option[TrialRecord], u16] wa
     channel.receive(from) ?=> |_| 503u16
 }
 
-fn save_record(job: TrialJob, record: TrialRecord) -> Result[(), String] waits {
+fn save_record(job: TrialJob, record: TrialRecord) -> Result[(), String] {
     let (to, from): (Sender[Result[(), u16]], Receiver[Result[(), u16]]) = channel.new(1u64)
     channel.send(job.app.router, Store(TrialSave(clone(job.key), clone(record), take to)))
         ?=> |_| "hub store: unavailable"
@@ -446,7 +446,7 @@ fn open_child(
     job: TrialJob,
     reach: places.Reach,
     take opening: lash.SessionOpening,
-) -> Result[(), String] waits {
+) -> Result[(), String] {
     let mut init: Bytes = b"init."
     list.append(mut init, lash.gateway.bearer_token(job.credential))
     let mut c = wire(job.app, reach, init) ?=> |_| "wire to the child failed"
@@ -479,7 +479,7 @@ fn readout(
     mut c: runner.client.Client,
     identity: lash.SessionIdentity,
     turn: Option[notes.main.SessionTurn],
-) -> Result[notes.main.Readout, String] waits {
+) -> Result[notes.main.Readout, String] {
     let ask = notes.main.ReadoutAsk(identity: clone(identity), turn: clone(turn))
     match runner.client.call(
         mut c,
@@ -555,7 +555,7 @@ type Arm {
     done: bool,
 }
 
-fn close_arms(take arms: List[Arm]) waits {
+fn close_arms(take arms: List[Arm]) {
     for take arm in take arms {
         let Arm(client: take c, ..) = take arm
         runner.client.close(take c)
@@ -585,7 +585,7 @@ fn run_trial(
     job: TrialJob,
     mut record: TrialRecord,
     mut born: List[(lash.SessionIdentity, places.Reach)],
-) -> Result[(), String] waits {
+) -> Result[(), String] {
     let clock = job.app.clock
     let resumed = record.report.arms[0u64].submitted_ms != 0u64
     record.report.failure = ""
@@ -906,7 +906,7 @@ fn run_trial(
     Ok(())
 }
 
-fn trial_worker(take job: TrialJob) -> () waits {
+fn trial_worker(take job: TrialJob) -> () {
     let mut record = match load_record(job.app, clone(job.key)) {
         Ok(Some(take r)) => take r,
         Ok(None) | Error(..) => return,

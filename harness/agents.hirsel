@@ -91,8 +91,8 @@ pub type AgentCall: codec + send =
 // delivery is the first), Unavailable to be asked again later, and any other fault when
 // the asker is gone.
 pub type AgentHost[G: send]: send {
-    call: StaticFn[fn(G, String, take AgentCall) -> Result[Bytes, Fault] waits],
-    deliver: StaticFn[fn(G, take AgentReply) -> Result[(), Fault] waits]
+    call: StaticFn[fn(G, String, take AgentCall) -> Result[Bytes, Fault]],
+    deliver: StaticFn[fn(G, take AgentReply) -> Result[(), Fault]]
 }
 
 const NAME_INPUT: String =
@@ -120,8 +120,8 @@ fn agent_tool[G: send, App: inert + send](
 // session may see, and any limit it wants to keep.
 pub fn add_agent_tools[G: send, App: inert + send](
     mut a: Agent[G, App],
-    call: StaticFn[fn(G, String, take AgentCall) -> Result[Bytes, Fault] waits],
-    deliver: StaticFn[fn(G, take AgentReply) -> Result[(), Fault] waits],
+    call: StaticFn[fn(G, String, take AgentCall) -> Result[Bytes, Fault]],
+    deliver: StaticFn[fn(G, take AgentReply) -> Result[(), Fault]],
 ) {
     a.agents = Some(AgentHost(call: call, deliver: deliver))
     list.push(
@@ -462,7 +462,7 @@ fn deliver_reply[G: send, App: inert + send, F](
     key: EffectKey,
     a: Agent[G, App],
     settle_entry: StaticFn[F],
-) -> Result[Worked, Capacity] waits {
+) -> Result[Worked, Capacity] {
     let attempt = runner.trigger_attempt(ctx)
     let Ok((take reader, snap)) = runner.trigger_snapshot(ctx) else {
         return Ok(Lost)

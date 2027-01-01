@@ -19,7 +19,7 @@ type ScriptedPeer: send {
     steps: List[ScriptedStep]
 }
 
-fn serve_scripted_peer(take peer: ScriptedPeer) waits {
+fn serve_scripted_peer(take peer: ScriptedPeer) {
     let ScriptedPeer(inbox: take inbox, steps: take steps) = take peer
     let mut requests: List[lash.Request] = list.new()
     while let Ok(take ask) = channel.receive(inbox) {
@@ -77,7 +77,7 @@ fn same_messages(actual: List[lash.Entry], expected: List[lash.Entry]) -> bool {
     bytes_of(actual) == bytes_of(expected)
 }
 
-fn serve_scripted_tools(take inbox: Receiver[ToolAsk]) waits {
+fn serve_scripted_tools(take inbox: Receiver[ToolAsk]) {
     let mut mutations: List[Bytes] = list.new()
     while let Ok(take ask) = channel.receive(inbox) {
         match take ask {
@@ -95,13 +95,13 @@ fn serve_scripted_tools(take inbox: Receiver[ToolAsk]) waits {
     }
 }
 
-fn peer_requests(s: Services) -> List[lash.Request] waits {
+fn peer_requests(s: Services) -> List[lash.Request] {
     let (to, from): (Sender[List[lash.Request]], Receiver[List[lash.Request]]) = channel.new(1u64)
     result.unwrap(channel.send(s.model, Requests(take to)))
     result.unwrap(channel.receive(from))
 }
 
-fn peer_mutations(s: Services) -> List[Bytes] waits {
+fn peer_mutations(s: Services) -> List[Bytes] {
     let (to, from): (Sender[List[Bytes]], Receiver[List[Bytes]]) = channel.new(1u64)
     result.unwrap(channel.send(s.tool, Mutations(take to)))
     result.unwrap(channel.receive(from))
@@ -205,7 +205,7 @@ fn mark_effect(
     _snapshot: store.Snapshot,
     caller: store.Caller,
     take key: lash.EffectKey,
-) -> Result[lash.Worked, Capacity] waits {
+) -> Result[lash.Worked, Capacity] {
     let Some(ctx) = view g.context else {
         fail("mark: no attempt context")
     }
@@ -236,7 +236,7 @@ fn mark_place(mut r: runner.Registry[Grants, lash.Handles]) -> Result[(), runner
     )
 }
 
-fn mark_submit(mut db: store.Db, h: lash.Handles, turn: u64, text: String) waits {
+fn mark_submit(mut db: store.Db, h: lash.Handles, turn: u64, text: String) {
     let ran = store.run(
         mut db,
         None,
@@ -289,7 +289,7 @@ pub fn law_wire_mark(
     net: Net,
     telemetry: Telemetry,
     take case: WireCase,
-) -> MarkObserved waits {
+) -> MarkObserved {
     let mut name = string.with_capacity(32u64)
     let dir = result.unwrap(host.mkdtemp(parent, mut name))
     let declaration = if case.composing {

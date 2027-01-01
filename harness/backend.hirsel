@@ -5,7 +5,7 @@ type Renderer[
 ]: send =
     Structured(
         StaticFn[
-            fn(G, take Request, mut Option[preview.Source]) -> Result[Answer, ModelFault] waits,
+            fn(G, take Request, mut Option[preview.Source]) -> Result[Answer, ModelFault],
         ],
     )
     | Prepared(
@@ -15,12 +15,12 @@ type Renderer[
                 G,
                 take provider.Prepared,
                 mut Option[preview.Source],
-            ) -> Result[Answer, ModelFault] waits,
+            ) -> Result[Answer, ModelFault],
         ],
     )
     | Subscriber(
         provider.Choice,
-        StaticFn[fn(G, AccessRequest) -> Result[Access, AccessFault] waits],
+        StaticFn[fn(G, AccessRequest) -> Result[Access, AccessFault]],
         StaticFn[fn(G) -> G],
     )
 
@@ -38,7 +38,7 @@ pub opaque type Backend[G: send]: send {
                 take Request,
                 mut Option[preview.Source],
                 Hedge,
-            ) -> Result[Answer, ModelFault] waits,
+            ) -> Result[Answer, ModelFault],
         ],
     ]
 }
@@ -56,7 +56,7 @@ fn direct[G: send](take route: String, take renderer: Renderer[G]) -> Backend[G]
 pub fn custom[G: send](
     take route: String,
     send_model: StaticFn[
-        fn(G, take Request, mut Option[preview.Source]) -> Result[Answer, ModelFault] waits,
+        fn(G, take Request, mut Option[preview.Source]) -> Result[Answer, ModelFault],
     ],
 ) -> Backend[G] {
     direct(take route, Structured(send_model))
@@ -70,7 +70,7 @@ pub fn prepared[G: send](
             G,
             take provider.Prepared,
             mut Option[preview.Source],
-        ) -> Result[Answer, ModelFault] waits,
+        ) -> Result[Answer, ModelFault],
     ],
 ) -> Backend[G] {
     direct(take route, Prepared(take model, send_model))
@@ -79,7 +79,7 @@ pub fn prepared[G: send](
 pub fn repeatable[G: send](
     take route: String,
     send_model: StaticFn[
-        fn(G, take Request, mut Option[preview.Source]) -> Result[Answer, ModelFault] waits,
+        fn(G, take Request, mut Option[preview.Source]) -> Result[Answer, ModelFault],
     ],
     duplicates: u64,
 ) -> Backend[G] {
@@ -93,11 +93,11 @@ pub fn repeatable[G: send](
 pub fn raced[G: send](
     take route: String,
     send_model: StaticFn[
-        fn(G, take Request, mut Option[preview.Source]) -> Result[Answer, ModelFault] waits,
+        fn(G, take Request, mut Option[preview.Source]) -> Result[Answer, ModelFault],
     ],
     duplicates: u64,
     race: StaticFn[
-        fn(G, take Request, mut Option[preview.Source], Hedge) -> Result[Answer, ModelFault] waits,
+        fn(G, take Request, mut Option[preview.Source], Hedge) -> Result[Answer, ModelFault],
     ],
 ) -> Backend[G] {
     let mut b = repeatable(take route, send_model, duplicates)
@@ -108,7 +108,7 @@ pub fn raced[G: send](
 pub fn warmed[G: send](
     take route: String,
     send_model: StaticFn[
-        fn(G, take Request, mut Option[preview.Source]) -> Result[Answer, ModelFault] waits,
+        fn(G, take Request, mut Option[preview.Source]) -> Result[Answer, ModelFault],
     ],
     take config: KeepWarm,
 ) -> Backend[G] {
@@ -165,7 +165,7 @@ fn binding_route(choice: provider.Choice) -> String {
 // function projects its grants down to the tool-only subset for every tool.
 pub fn chatgpt[G: send](
     take choice: provider.Choice,
-    authorize: StaticFn[fn(G, AccessRequest) -> Result[Access, AccessFault] waits],
+    authorize: StaticFn[fn(G, AccessRequest) -> Result[Access, AccessFault]],
     tools_only: StaticFn[fn(G) -> G],
 ) -> Result[Backend[G], Refused] {
     let mut selected = take choice
@@ -194,8 +194,8 @@ pub fn models[G: send](
     g: G,
     account: provider.PlanAccount,
     deadline: u64,
-    authorize: StaticFn[fn(G, AccessRequest) -> Result[Access, AccessFault] waits],
-) -> Result[List[provider.Choice], ModelFault] waits {
+    authorize: StaticFn[fn(G, AccessRequest) -> Result[Access, AccessFault]],
+) -> Result[List[provider.Choice], ModelFault] {
     if !valid_account(account) {
         return Error(access_fault(Disconnected))
     }
@@ -405,7 +405,7 @@ fn dispatch_allowed(
 fn generate[G: send](
     ctx: runner.TriggerContext,
     port: G,
-    authorize: StaticFn[fn(G, AccessRequest) -> Result[Access, AccessFault] waits],
+    authorize: StaticFn[fn(G, AccessRequest) -> Result[Access, AccessFault]],
     b: PlanBinding,
     id: runner.triggers.Id,
     k: EffectKey,
@@ -413,7 +413,7 @@ fn generate[G: send](
     take body: provider.PlanBody,
     take prefix: Bytes,
     mut sink: Option[preview.Source],
-) -> Result[Answer, ModelFault] waits {
+) -> Result[Answer, ModelFault] {
     let resolve = code.callable(authorize)
     let grant = resolve(
         port,

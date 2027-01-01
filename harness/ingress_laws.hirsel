@@ -1,6 +1,6 @@
 // Offline laws for the session ingress, on the laws.hirsel fixtures.
 // ---- session ingress ----
-fn lodging(mut db: store.Db, take item: lash.Item, take key: String) -> lash.Disposition waits {
+fn lodging(mut db: store.Db, take item: lash.Item, take key: String) -> lash.Disposition {
     let h = result.unwrap(store.bind_declaration(mut db, Open, lash.declare_tables))
     let w = result.unwrap(wired())
     let ran = store.run(
@@ -43,7 +43,7 @@ fn lodging(mut db: store.Db, take item: lash.Item, take key: String) -> lash.Dis
     }
 }
 
-fn disposition(mut db: store.Db, take key: String) -> Option[lash.Disposition] waits {
+fn disposition(mut db: store.Db, take key: String) -> Option[lash.Disposition] {
     let h = result.unwrap(store.bind_declaration(mut db, Open, lash.declare_tables))
     let k = lash.InboxKey(caller: alice(), client_key: take key)
     match result
@@ -53,7 +53,7 @@ fn disposition(mut db: store.Db, take key: String) -> Option[lash.Disposition] w
     }
 }
 
-fn asked_at(mut db: store.Db, run: u64, round: u64) -> lash.Request waits {
+fn asked_at(mut db: store.Db, run: u64, round: u64) -> lash.Request {
     let h = result.unwrap(store.bind_declaration(mut db, Open, lash.declare_tables))
     let snap = store.snapshot(db)
     let key = lash.EffectKey(run: run, round: round, kind: lash.MODEL, ordinal: 0u64)
@@ -88,7 +88,7 @@ pub fn law_ingress_orders_at_boundaries(
     clock: Clock,
     random: Random,
     tasks: Tasks,
-) -> u64 waits {
+) -> u64 {
     let mut name = string.with_capacity(32u64)
     let dir = result.unwrap(host.mkdtemp(parent, mut name))
     let mut db = result.unwrap(store.open(tasks, dir, clock, random, runner.triggers.law_options()))
@@ -240,7 +240,7 @@ fn test_ingress_orders_at_boundaries(
     clock: Clock,
     random: Random,
     tasks: Tasks,
-) -> Result[(), u64] waits {
+) -> Result[(), u64] {
     let bad = law_ingress_orders_at_boundaries(parent, clock, random, tasks)
     if bad == 0u64 {
         Ok(())
@@ -254,7 +254,7 @@ fn open_scripted_chat(
     clock: Clock,
     random: Random,
     tasks: Tasks,
-) -> (Dir, String) waits {
+) -> (Dir, String) {
     open_scripted_session(parent, clock, random, tasks, Only(list.new()))
 }
 
@@ -264,7 +264,7 @@ fn open_scripted_session(
     random: Random,
     tasks: Tasks,
     narrow: lash.Narrow,
-) -> (Dir, String) waits {
+) -> (Dir, String) {
     let mut name = string.with_capacity(32u64)
     let dir = result.unwrap(host.mkdtemp(parent, mut name))
     initialize_chat(dir, clock, random, tasks, narrow)
@@ -277,7 +277,7 @@ fn initialize_chat(
     random: Random,
     tasks: Tasks,
     narrow: lash.Narrow,
-) waits {
+) {
     let mut db = result.unwrap(store.open(tasks, dir, clock, random, runner.triggers.law_options()))
     let h = result.unwrap(store.bind_declaration(mut db, Migrate, lash.declare_tables))
     let opened = store.run(
@@ -317,7 +317,7 @@ fn scripted_chat_life(
     net: Net,
     telemetry: Telemetry,
     peer: Services,
-) waits {
+) {
     let (
         life,
         _stop,
@@ -347,7 +347,7 @@ fn chat_lodge(
     tasks: Tasks,
     key: String,
     take item: lash.Item,
-) -> Result[lash.Disposition, lash.Refused] waits {
+) -> Result[lash.Disposition, lash.Refused] {
     chat_lodge_using(dir, clock, random, tasks, key, take item, crash_agent())
 }
 
@@ -359,7 +359,7 @@ fn chat_lodge_using(
     key: String,
     take item: lash.Item,
     a: lash.Agent[Grants, ()],
-) -> Result[lash.Disposition, lash.Refused] waits {
+) -> Result[lash.Disposition, lash.Refused] {
     chat_lodge_as(dir, clock, random, tasks, key, take item, a, alice())
 }
 
@@ -372,7 +372,7 @@ fn chat_lodge_as(
     take item: lash.Item,
     a: lash.Agent[Grants, ()],
     caller: store.Caller,
-) -> Result[lash.Disposition, lash.Refused] waits {
+) -> Result[lash.Disposition, lash.Refused] {
     let mut db = result.unwrap(store.open(tasks, dir, clock, random, runner.triggers.law_options()))
     let h = result.unwrap(store.bind_declaration(mut db, Open, lash.declare_tables))
     let w = result.unwrap(wired())
@@ -429,7 +429,7 @@ fn chat_lodge_as(
     take value
 }
 
-fn chat_log(dir: Dir, clock: Clock, random: Random, tasks: Tasks) -> List[lash.Entry] waits {
+fn chat_log(dir: Dir, clock: Clock, random: Random, tasks: Tasks) -> List[lash.Entry] {
     let mut db = result.unwrap(store.open(tasks, dir, clock, random, runner.triggers.law_options()))
     let h = result.unwrap(store.bind_declaration(mut db, Open, lash.declare_tables))
     let reader = result.unwrap(store.reader(db))
@@ -493,7 +493,7 @@ fn test_chat_history_and_duplicate_ingress(
     tasks: Tasks,
     net: Net,
     telemetry: Telemetry,
-) -> Result[(), String] waits {
+) -> Result[(), String] {
     let texts: List[String] = ["my color is red", "change to blue", "which?"]
     let replies: List[String] = ["noted", "updated", "blue"]
     let mut steps: List[ScriptedStep] = list.new()
@@ -549,7 +549,7 @@ fn test_ingress_preserves_empty_and_bounds_utf8(
     tasks: Tasks,
     net: Net,
     telemetry: Telemetry,
-) -> Result[(), String] waits {
+) -> Result[(), String] {
     let limit = repeated_text("é", 32768u64)
     let mut beyond = clone(limit)
     string.push(mut beyond, "x")
@@ -650,7 +650,7 @@ fn online_chat_client(
     ready: Latest[runner.Status],
     socket: std.wsock.Config,
     raw: Bytes,
-) -> runner.fixture.Client waits {
+) -> runner.fixture.Client {
     let place = latest.read(ready)
     let at = option.unwrap(place.addr)
     result
@@ -680,7 +680,7 @@ fn online_chat_lodge(
     mut c: runner.fixture.Client,
     key: String,
     take item: lash.Item,
-) -> lash.Disposition waits {
+) -> lash.Disposition {
     let entry = runner.fixture.transact_entry(code.describe(scripted_ingress))
     let r = result
         .unwrap(runner.fixture.call(
@@ -699,7 +699,7 @@ fn disposition_as(
     mut db: store.Db,
     caller: store.Caller,
     key: String,
-) -> Option[lash.Disposition] waits {
+) -> Option[lash.Disposition] {
     let h = result.unwrap(store.bind_declaration(mut db, Open, lash.declare_tables))
     let raw = lash.InboxKey(caller: clone(caller), client_key: clone(key))
     match result
@@ -715,7 +715,7 @@ type HeldSteeringTool: send {
     release: Receiver[()],
 }
 
-fn held_steering_tool(take seed: HeldSteeringTool) waits {
+fn held_steering_tool(take seed: HeldSteeringTool) {
     let HeldSteeringTool(inbox: take inbox, seen: take seen, release: take release) = take seed
     let Run(b"{}", to) = result.unwrap(channel.receive(inbox)) else {
         fail("the expected checkpoint tool did not run")
@@ -733,7 +733,7 @@ fn test_early_input_joins_only_its_callers_checkpoint(
     tasks: Tasks,
     net: Net,
     telemetry: Telemetry,
-) -> Result[(), String] waits {
+) -> Result[(), String] {
     for tool_checkpoint in [true, false] {
         let (dir, name) = open_scripted_session(parent, clock, random, tasks, All)
         let alice = result.unwrap(lash.gateway.local_identity(steer_alice()))

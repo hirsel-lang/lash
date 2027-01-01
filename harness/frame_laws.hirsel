@@ -22,7 +22,7 @@ fn framing_with_view() -> lash.Agent[Grants, ()] {
 }
 
 // Run 0 at `round`, ready to prepare.
-fn at_round(mut db: store.Db, round: u64) -> () waits {
+fn at_round(mut db: store.Db, round: u64) -> () {
     let h = result.unwrap(store.bind_declaration(mut db, Open, lash.declare_tables))
     let set = store.run(
         mut db,
@@ -52,7 +52,7 @@ fn at_round(mut db: store.Db, round: u64) -> () waits {
     }
 }
 
-fn frame_rows(mut db: store.Db) -> List[(u64, lash.Frame)] waits {
+fn frame_rows(mut db: store.Db) -> List[(u64, lash.Frame)] {
     let h = result.unwrap(store.bind_declaration(mut db, Open, lash.declare_tables))
     let mut out: List[(u64, lash.Frame)] = list.new()
     let mut rows = result
@@ -71,13 +71,13 @@ fn frame_rows(mut db: store.Db) -> List[(u64, lash.Frame)] waits {
     take out
 }
 
-fn entry_at(mut db: store.Db, p: u64) -> Option[lash.Entry] waits {
+fn entry_at(mut db: store.Db, p: u64) -> Option[lash.Entry] {
     let h = result.unwrap(store.bind_declaration(mut db, Open, lash.declare_tables))
     result.unwrap(lash.read_entry(result.unwrap(store.reader(db)), store.snapshot(db), h, p))
 }
 
 // The four hand-placed entries: 0 "first", 1 the baseline, 2 "a", 3 "u2".
-fn log_unchanged(mut db: store.Db) -> bool waits {
+fn log_unchanged(mut db: store.Db) -> bool {
     is_user_text(entry_at(mut db, 0u64), "first")
         && offers_bump(entry_at(mut db, 1u64))
         && match entry_at(mut db, 2u64) {
@@ -128,7 +128,7 @@ fn seeded_with(r: lash.Request, seed: String) -> bool {
 // system text and tools (a baseline follows the open), and a view that omits
 // position 3 removes it from one request. The transcript keeps both positions.
 // Oracle: positions and messages derived by hand from the four entries.
-pub fn law_frames_open_once(parent: Dir, clock: Clock, random: Random, tasks: Tasks) -> u64 waits {
+pub fn law_frames_open_once(parent: Dir, clock: Clock, random: Random, tasks: Tasks) -> u64 {
     let mut name = string.with_capacity(32u64)
     let dir = result.unwrap(host.mkdtemp(parent, mut name))
     let mut db = result.unwrap(store.open(tasks, dir, clock, random, runner.triggers.law_options()))
@@ -259,7 +259,7 @@ fn test_frames_open_once(
     clock: Clock,
     random: Random,
     tasks: Tasks,
-) -> Result[(), u64] waits {
+) -> Result[(), u64] {
     let bad = law_frames_open_once(parent, clock, random, tasks)
     if bad == 0u64 {
         Ok(())
@@ -304,7 +304,7 @@ fn test_explicit_compaction_replays_latest_fact(
     tasks: Tasks,
     net: Net,
     telemetry: Telemetry,
-) -> Result[(), String] waits {
+) -> Result[(), String] {
     let (dir, name) = open_scripted_chat(parent, clock, random, tasks)
     let mut steps: List[ScriptedStep] = list.new()
     let mut history: List[lash.Entry] = list.new()
@@ -378,7 +378,7 @@ fn adopt_chat(
     random: Random,
     tasks: Tasks,
     take prefix: lash.Prefix,
-) -> (Dir, String) waits {
+) -> (Dir, String) {
     let mut name = string.with_capacity(32u64)
     let dir = result.unwrap(host.mkdtemp(parent, mut name))
     let mut db = result.unwrap(store.open(tasks, dir, clock, random, runner.triggers.law_options()))
@@ -407,7 +407,7 @@ fn test_fork_cuts_either_side_of_frame(
     tasks: Tasks,
     net: Net,
     telemetry: Telemetry,
-) -> Result[(), String] waits {
+) -> Result[(), String] {
     let (source, source_name) = open_scripted_chat(parent, clock, random, tasks)
     let (
         source_peer,
@@ -525,7 +525,7 @@ fn pressure_result() -> lash.Entry {
     ToolResult("c1", Returned(Inline(b"1")), lash.Presented(text: "1", error: false))
 }
 
-fn seed_pressure_history(mut db: store.Db, n: u64) waits {
+fn seed_pressure_history(mut db: store.Db, n: u64) {
     let h = result.unwrap(store.bind_declaration(mut db, Open, lash.declare_tables))
     let used = store.run(
         mut db,
@@ -557,7 +557,7 @@ fn test_pressure_threshold_and_tool_pair_cut(
     clock: Clock,
     random: Random,
     tasks: Tasks,
-) -> Result[(), String] waits {
+) -> Result[(), String] {
     for (n, split) in [(5u64, false), (6u64, false), (7u64, false), (7u64, true)] {
         let mut name = string.with_capacity(32u64)
         let dir = result.unwrap(host.mkdtemp(parent, mut name))
@@ -618,7 +618,7 @@ fn test_pressure_threshold_and_tool_pair_cut(
     Ok(())
 }
 
-fn route_summary_fixture(take env: (Receiver[ModelAsk], Sender[ModelAsk], Sender[ModelAsk])) waits {
+fn route_summary_fixture(take env: (Receiver[ModelAsk], Sender[ModelAsk], Sender[ModelAsk])) {
     let (take inbox, summary, chat) = take env
     while let Ok(take message) = channel.receive(inbox) {
         if let Ask(take request, take to) = take message {
@@ -660,7 +660,7 @@ fn test_generated_compaction_prefix(
     tasks: Tasks,
     net: Net,
     telemetry: Telemetry,
-) -> Result[(), String] waits {
+) -> Result[(), String] {
     for (
         first,
         last,
@@ -764,7 +764,7 @@ type WindowObserved: send {
     resumed: u64,
 }
 
-fn context_peer(take inbox: Receiver[ModelAsk]) -> WindowObserved waits {
+fn context_peer(take inbox: Receiver[ModelAsk]) -> WindowObserved {
     let model = provider.Model(
         dialect: Anthropic,
         name: "scripted",
@@ -870,7 +870,7 @@ fn context_peer(take inbox: Receiver[ModelAsk]) -> WindowObserved waits {
     observed
 }
 
-fn context_tools(take seed: (Receiver[ToolAsk], u64)) -> u64 waits {
+fn context_tools(take seed: (Receiver[ToolAsk], u64)) -> u64 {
     let (take inbox, size) = take seed
     let body = string.into_bytes(repeated_text("r", size))
     let mut calls = 0u64
@@ -908,7 +908,7 @@ fn window_submit(
     h: lash.Handles,
     turn: u64,
     take text: String,
-) -> Result[(), String] waits {
+) -> Result[(), String] {
     let sent = store.run(
         mut db,
         None,
@@ -950,7 +950,7 @@ fn check_window_storage(
     h: lash.Handles,
     turns: u64,
     tool_bytes: u64,
-) -> Result[(), String] waits {
+) -> Result[(), String] {
     let reader = result.unwrap(store.reader(db))
     let snap = store.snapshot(db)
     let session = option.unwrap(result.unwrap(store.get(reader, snap, h.session, 0u64)))
@@ -1098,7 +1098,7 @@ fn test_default_window_compacts_at_tool_boundaries(
     tasks: Tasks,
     net: Net,
     telemetry: Telemetry,
-) -> Result[(), String] waits {
+) -> Result[(), String] {
     for (
         input_bytes,
         tool_bytes,
@@ -1249,7 +1249,7 @@ fn test_result_detail_zstd_round_trip(
     clock: Clock,
     random: Random,
     tasks: Tasks,
-) -> Result[(), String] waits {
+) -> Result[(), String] {
     let mut name = string.with_capacity(32u64)
     let dir = result.unwrap(host.mkdtemp(parent, mut name))
     let small_text = repeated_text("s", 320u64)
@@ -1488,7 +1488,7 @@ fn test_overflow_entries_fast_skip_and_read_through(
     clock: Clock,
     random: Random,
     tasks: Tasks,
-) -> Result[(), String] waits {
+) -> Result[(), String] {
     // Part A: non-overflow session skips scanning h.entries while still reading System rows;
     // deleting META_OVERFLOW_ENTRIES restores conservative legacy scan through h.entries.
     let mut name_a = string.with_capacity(32u64)

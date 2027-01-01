@@ -3,7 +3,7 @@
 fn offline_access(
     _grants: (),
     _request: lash.AccessRequest,
-) -> Result[lash.Access, lash.AccessFault] waits {
+) -> Result[lash.Access, lash.AccessFault] {
     Error(Disconnected)
 }
 
@@ -27,7 +27,7 @@ pub fn create_selected(
     identity: lash.SessionIdentity,
     agent: lash.Agent[(), ()],
     registration: lash.provider.PlanAccount,
-) -> Result[u64, lash.gateway.Refused] waits {
+) -> Result[u64, lash.gateway.Refused] {
     lash.gateway.create_plan(
         door,
         identity.session,

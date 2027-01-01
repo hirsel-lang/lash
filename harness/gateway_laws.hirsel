@@ -79,13 +79,13 @@ fn finished() -> lash.Answer {
 }
 
 // The model must wait (LANG-8), so it asks a service that answers every ask at once.
-fn model_service(take inbox: Inbox[Client[()]]) -> () waits {
+fn model_service(take inbox: Inbox[Client[()]]) -> () {
     while let Ok(reply) = conn.receive(inbox) {
         let _ = conn.send(reply, ())
     }
 }
 
-fn ask_service(to: Client[Client[()]]) -> Result[(), lash.Fault] waits {
+fn ask_service(to: Client[Client[()]]) -> Result[(), lash.Fault] {
     let (reply, replied): (Client[()], Inbox[()]) = conn.new(1u64, bytes 0u64) ?=> |_| Unavailable
     if let Error(_) = conn.send(to, take reply) {
         return Error(Unavailable)
@@ -102,7 +102,7 @@ fn scripted_model(
     g: Grants,
     take r: lash.Request,
     mut sink: Option[lash.preview.Source],
-) -> Result[lash.Answer, lash.ModelFault] waits {
+) -> Result[lash.Answer, lash.ModelFault] {
     if let Some(case) = interrupted_preview(r) {
         return interrupted_preview_model(g, take r, case, mut sink)
     }
@@ -199,7 +199,7 @@ fn streaming_model(
     g: Grants,
     take r: lash.Request,
     mut sink: Option[lash.preview.Source],
-) -> Result[lash.Answer, lash.ModelFault] waits {
+) -> Result[lash.Answer, lash.ModelFault] {
     let answer = preview_answer()
     let width = 10000u64 / g.s.chunks
     ask_service(g.s.model) ?=> |_| Rejected("scripted model unavailable")
@@ -214,7 +214,7 @@ fn streaming_model(
     Ok(take answer)
 }
 
-fn bump(g: Grants, take args: Bytes) -> Result[Bytes, lash.Fault] waits {
+fn bump(g: Grants, take args: Bytes) -> Result[Bytes, lash.Fault] {
     if let Some(_) = view g.s.preview {
         ask_service(g.s.tallies)?
     } else {
@@ -241,12 +241,12 @@ fn large_tool_text() -> String {
 }
 
 // Answers when the test lets it; the test counts each run.
-fn tally(g: Grants, take args: Bytes) -> Result[Bytes, lash.Fault] waits {
+fn tally(g: Grants, take args: Bytes) -> Result[Bytes, lash.Fault] {
     ask_service(g.s.tallies)?
     Ok(string.into_bytes("1"))
 }
 
-fn fail_me(g: Grants, take args: Bytes) -> Result[Bytes, lash.Fault] waits {
+fn fail_me(g: Grants, take args: Bytes) -> Result[Bytes, lash.Fault] {
     ask_service(g.s.model)?
     Error(Refused("tool exploded"))
 }
@@ -266,7 +266,7 @@ fn relayed(
     take key: String,
     take what: Bytes,
     reply: bool,
-) -> Result[Bytes, lash.Fault] waits {
+) -> Result[Bytes, lash.Fault] {
     let Some(agents) = view g.s.agents else {
         return Error(Unavailable)
     }
@@ -298,11 +298,11 @@ fn call_agents(
     g: Grants,
     key: String,
     take call: lash.AgentCall,
-) -> Result[Bytes, lash.Fault] waits {
+) -> Result[Bytes, lash.Fault] {
     relayed(g, string.from(key), bytes_of(call), false)
 }
 
-fn deliver_reply(g: Grants, take r: lash.AgentReply) -> Result[(), lash.Fault] waits {
+fn deliver_reply(g: Grants, take r: lash.AgentReply) -> Result[(), lash.Fault] {
     let _ = relayed(g, string.new(), bytes_of(r), true)?
     Ok(())
 }
@@ -349,7 +349,7 @@ fn effect(
     _snapshot: store.Snapshot,
     caller: store.Caller,
     take key: lash.EffectKey,
-) -> Result[lash.Worked, Capacity] waits {
+) -> Result[lash.Worked, Capacity] {
     let target = match g.s.preview {
         Some(p) => Some(lash.preview.producer_target(p, g.s.name, g.s.clock)),
         None => None,
@@ -612,7 +612,7 @@ fn call_routed[A: codec, R: codec](
     clock: Clock,
     random: Random,
     net: Net,
-) -> Result[(R, runner.wire_client.Resume), u64] waits {
+) -> Result[(R, runner.wire_client.Resume), u64] {
     let lease = match lash.gateway.route(door, id) {
         Ok(take l) => take l,
         Error(Place(_)) => return Error(101u64),
@@ -661,7 +661,7 @@ fn call_routed[A: codec, R: codec](
     }
 }
 
-fn captured_wake(catalog: Dir, clock: Clock, id: u64) -> platform.WakeRow waits {
+fn captured_wake(catalog: Dir, clock: Clock, id: u64) -> platform.WakeRow {
     let opening = result.unwrap(store.read_only_opening(catalog))
     let reading = result.unwrap(store.open_read_only(catalog, clock, opening))
     let wake: store.Table[
@@ -686,7 +686,7 @@ fn stopped(
     id: u64,
     after: u64,
     exact: bool,
-) -> bool waits {
+) -> bool {
     let Ok(count) = lash.gateway.await_down(door, id, after) else {
         return false
     }
@@ -708,7 +708,7 @@ fn stopped(
     }
 }
 
-fn transcript_of(dir: Dir, clock: Clock, random: Random, tasks: Tasks) -> List[Bytes] waits {
+fn transcript_of(dir: Dir, clock: Clock, random: Random, tasks: Tasks) -> List[Bytes] {
     let mut db = result.unwrap(store.open(tasks, dir, clock, random, runner.triggers.law_options()))
     let h = result.unwrap(store.bind_declaration(mut db, Open, lash.declare_tables))
     let snap = store.snapshot(db)
@@ -794,7 +794,7 @@ pub fn law_wake_resumes_transcript(
     tasks: Tasks,
     net: Net,
     telemetry: Telemetry,
-) -> u64 waits {
+) -> u64 {
     let mut name = string.with_capacity(32u64)
     let root = result.unwrap(host.mkdtemp(parent, mut name))
     let (
@@ -922,7 +922,7 @@ fn test_wake_resumes_transcript(
     tasks: Tasks,
     net: Net,
     telemetry: Telemetry,
-) -> Result[(), u64] waits {
+) -> Result[(), u64] {
     let bad = law_wake_resumes_transcript(parent, clock, random, tasks, net, telemetry)
     if bad == 0u64 {
         Ok(())
@@ -949,7 +949,7 @@ fn relay_submit[A: codec](
     id: u64,
     e: runner.fixture.Callee[A, Result[lash.Disposition, lash.Refused]],
     a: A,
-) -> bool waits {
+) -> bool {
     let codec: std.codec.Codec[A] = std.codec.of()
     let raw = bytes_of(a)
     for _ in 0u64 .. 100u64 {
@@ -977,7 +977,7 @@ fn relay_submit[A: codec](
 
 // The host side of the agent tools. It does every job it is given, but leaves the first
 // create unanswered and answers the first delivery as if it had not happened.
-fn relay_agents(take r: AgentRelay) -> () waits {
+fn relay_agents(take r: AgentRelay) -> () {
     let mut unanswered: Option[Client[Result[Bytes, lash.Fault]]] = None
     let mut delivered = false
     while let Ok(take job) = conn.receive(r.inbox) {
@@ -1045,7 +1045,7 @@ fn relay_agents(take r: AgentRelay) -> () waits {
     }
 }
 
-fn messages_to(dir: Dir, clock: Clock, random: Random, tasks: Tasks) -> List[String] waits {
+fn messages_to(dir: Dir, clock: Clock, random: Random, tasks: Tasks) -> List[String] {
     let codec: std.codec.Codec[lash.Entry] = std.codec.of()
     let mut out: List[String] = list.new()
     for raw in transcript_of(dir, clock, random, tasks) {
@@ -1069,7 +1069,7 @@ fn test_agent_created_once_across_a_crash(
     tasks: Tasks,
     net: Net,
     telemetry: Telemetry,
-) -> Result[(), u64] waits {
+) -> Result[(), u64] {
     let mut name = string.with_capacity(32u64)
     let root = result.unwrap(host.mkdtemp(parent, mut name))
     let (

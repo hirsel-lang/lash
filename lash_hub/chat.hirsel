@@ -29,7 +29,7 @@ fn chat_route(
     _r: Region,
     mut out: std.http.Responder,
     state: runner.HttpConnection[Bytes, Tables, App],
-) -> Result[std.http.Outcome, std.http.HandlerError] waits {
+) -> Result[std.http.Outcome, std.http.HandlerError] {
     let app = runner.http_app(state)
     let (principal, credential) = match authenticate(req, app) {
         Ok(take pair) => take pair,
@@ -132,25 +132,25 @@ fn sse(
     Ok(Stream(take spec))
 }
 
-fn drive_stream(take work: std.stream.Work, take state: App) waits {
+fn drive_stream(take work: std.stream.Work, take state: App) {
     let App(delivery: take delivery, ..) = take state
     if let Some(take from) = take delivery {
         std.stream.drive_contextual(take work, take from, produce)
     }
 }
 
-fn produce(take seed: std.stream.Seed, _clock: Clock, take from: Receiver[Delivery]) waits {
+fn produce(take seed: std.stream.Seed, _clock: Clock, take from: Receiver[Delivery]) {
     std.stream.produce_owned(take seed, take from, next_event)
 }
 
-fn next_event(mut from: Receiver[Delivery]) -> Result[Option[Bytes], ()] waits {
+fn next_event(mut from: Receiver[Delivery]) -> Result[Option[Bytes], ()] {
     match channel.receive(from) {
         Ok(Event(take frame)) => Ok(Some(take frame)),
         Ok(main.Ready(..) | main.Completed(..) | main.Failed(..)) | Error(..) => Ok(None),
     }
 }
 
-fn emit_event(to: Sender[Delivery], take item: Option[Bytes]) -> bool waits {
+fn emit_event(to: Sender[Delivery], take item: Option[Bytes]) -> bool {
     if let Some(take frame) = take item {
         return result.is_ok(channel.send(to, Event(take frame)))
     }
@@ -165,7 +165,7 @@ fn start_session(
     job: ChatJob,
     key: Bytes,
     fork: Option[(lash.SessionIdentity, places.PlaceKey, places.CutId, u64, bool)],
-) -> Result[places.Reach, u16] waits {
+) -> Result[places.Reach, u16] {
     let identity = session_identity(job, key)
     let reader = lash.gateway.local_identity(job.credential) ?=> |_| 503u16
     let seed = lash.SessionSeed(
@@ -326,7 +326,7 @@ fn approve(chat: lash.gateway_http.ChatRequest) -> bool {
     chat.prompt == "/approve" || chat.prompt == "/deny"
 }
 
-fn refused_fork(job: ChatJob, mut binding: Chat, status: u16) -> Result[bool, u16] waits {
+fn refused_fork(job: ChatJob, mut binding: Chat, status: u16) -> Result[bool, u16] {
     if status == 409u16 {
         binding.pending = None
         checkpoint(job, binding)?
@@ -334,7 +334,7 @@ fn refused_fork(job: ChatJob, mut binding: Chat, status: u16) -> Result[bool, u1
     Error(status)
 }
 
-fn route(job: ChatJob, mut binding: Chat) -> Result[bool, u16] waits {
+fn route(job: ChatJob, mut binding: Chat) -> Result[bool, u16] {
     if approve(job.chat) {
         if option.is_some(binding.pending) || list.len(binding.branches) == 0u64 {
             return Error(409u16)
@@ -450,7 +450,7 @@ fn route(job: ChatJob, mut binding: Chat) -> Result[bool, u16] waits {
     Ok(false)
 }
 
-fn chat_worker(take work: (ChatJob, Option[Chat])) -> () waits {
+fn chat_worker(take work: (ChatJob, Option[Chat])) -> () {
     let (take job, take stored) = take work
     let mut binding = match take stored {
         Some(take binding) => take binding,
@@ -494,7 +494,7 @@ fn deadline(clock: Clock, ms: u64) -> u64 {
 fn pending_waits(
     app: App,
     mut c: runner.client.Client,
-) -> Result[List[lash.PendingWait], u16] waits {
+) -> Result[List[lash.PendingWait], u16] {
     let image = runner.client.fence(
         mut c,
         lash.gateway_http.waits_entry(),
@@ -514,7 +514,7 @@ type TurnStart {
     version: u64,
 }
 
-fn admit(job: ChatJob, mut c: runner.client.Client, from: u64) -> Result[TurnStart, u16] waits {
+fn admit(job: ChatJob, mut c: runner.client.Client, from: u64) -> Result[TurnStart, u16] {
     if approve(job.chat) {
         let waits = pending_waits(job.app, mut c)?
         if list.len(waits) != 1u64 {
@@ -587,7 +587,7 @@ fn admit(job: ChatJob, mut c: runner.client.Client, from: u64) -> Result[TurnSta
     }
 }
 
-fn run_chat(job: ChatJob, mut binding: Chat, replay: bool) -> Result[(), u16] waits {
+fn run_chat(job: ChatJob, mut binding: Chat, replay: bool) -> Result[(), u16] {
     let index = binding.active
     let branch = clone(binding.branches[index])
     let n = list.len(branch.anchors) -
@@ -662,7 +662,7 @@ fn follow_chat(
     mut c: runner.client.Client,
     start: TurnStart,
     mut turn: lash.gateway_http.OpenAiTurn,
-) -> Result[(), u16] waits {
+) -> Result[(), u16] {
     if job.chat.stream && !emit_event(job.to, lash.gateway_http.role_event(job.chat, turn)) {
         return Error(503u16)
     }
@@ -698,13 +698,13 @@ fn follow_windows(
     mut turn: lash.gateway_http.OpenAiTurn,
     statuses: runner.client.Subscription[Option[String]],
     rows: runner.client.Subscription[Option[String]],
-) -> Result[(), u16] waits {
+) -> Result[(), u16] {
     let _ = runner.client.changed(mut c, rows, 0u64, WITHIN_MS) ?=> |_| 503u16
     let _ = runner.client.changed(mut c, statuses, 0u64, WITHIN_MS) ?=> |_| 503u16
     let end = deadline(job.app.clock, 120000u64)
     let mut heartbeat = deadline(job.app.clock, HEARTBEAT_MS)
     let mut next = start.version
-    let emit = scoped fn(take frame: Bytes) -> bool waits {
+    let emit = scoped fn(take frame: Bytes) -> bool {
         emit_event(job.to, Some(take frame))
     }
     while host.mono_ns(job.app.clock) < end {
@@ -773,7 +773,7 @@ fn finish_turn(
     job: ChatJob,
     turn: lash.gateway_http.OpenAiTurn,
     result: Result[(), u16],
-) -> Result[(), u16] waits {
+) -> Result[(), u16] {
     if !job.chat.stream {
         result?
         channel.send(job.to, Completed(lash.gateway_http.completion(job.chat, turn))) ?=> |_| 503u16

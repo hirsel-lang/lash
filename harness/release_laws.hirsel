@@ -6,7 +6,7 @@ fn answered_with(
     random: Random,
     tasks: Tasks,
     take call: lash.Call,
-) -> store.Db waits {
+) -> store.Db {
     answered_calls(dir, clock, random, tasks, [take call])
 }
 
@@ -16,7 +16,7 @@ fn answered_calls(
     random: Random,
     tasks: Tasks,
     take calls: List[lash.Call],
-) -> store.Db waits {
+) -> store.Db {
     let mut db = result.unwrap(store.open(tasks, dir, clock, random, runner.triggers.law_options()))
     let h = result.unwrap(store.bind_declaration(mut db, Migrate, lash.declare_tables))
     let filled = store.run(
@@ -114,7 +114,7 @@ fn inline_text(take s: String) -> lash.Payload {
     Inline(string.into_bytes(take s))
 }
 
-fn put_file(mut db: store.Db, take path: String, take text: String) -> () waits {
+fn put_file(mut db: store.Db, take path: String, take text: String) -> () {
     let opened = result.unwrap(store.bind_declaration(mut db, Open, lash.declare_tables))
     let t = view opened.source
     let ran = store.run(
@@ -143,7 +143,7 @@ fn law_release_proposal_settles(
     tasks: Tasks,
     sessions: places.Places,
     changed: bool,
-) -> bool waits {
+) -> bool {
     let a = release_agent()
     let mut name = string.with_capacity(32u64)
     let dir = result.unwrap(host.mkdtemp(parent, mut name))
@@ -307,7 +307,7 @@ fn test_release_proposal_settles(
     random: Random,
     tasks: Tasks,
     sessions: places.Places,
-) -> Result[(), ()] waits {
+) -> Result[(), ()] {
     if law_release_proposal_settles(parent, clock, random, tasks, sessions, false)
         && law_release_proposal_settles(parent, clock, random, tasks, sessions, true) {
         Ok(())
@@ -354,7 +354,7 @@ fn projected_agent(kind: u8) -> lash.Agent[Grants, ()] {
     a
 }
 
-fn projecting(mut db: store.Db, a: lash.Agent[Grants, ()]) -> lash.Projection waits {
+fn projecting(mut db: store.Db, a: lash.Agent[Grants, ()]) -> lash.Projection {
     let h = result.unwrap(store.bind_declaration(mut db, Open, lash.declare_tables))
     let ran = store.run(
         mut db,
@@ -385,7 +385,7 @@ pub fn law_project_cache_diff(
     clock: Clock,
     random: Random,
     tasks: Tasks,
-) -> bool waits {
+) -> bool {
     let mut name = string.with_capacity(32u64)
     let dir = result.unwrap(host.mkdtemp(parent, mut name))
     let mut db = answered(
@@ -418,7 +418,7 @@ fn test_project_cache_diff(
     clock: Clock,
     random: Random,
     tasks: Tasks,
-) -> Result[(), ()] waits {
+) -> Result[(), ()] {
     if law_project_cache_diff(parent, clock, random, tasks) {
         Ok(())
     } else {
@@ -463,7 +463,7 @@ fn word(n: u64, fill: u8) -> Bytes {
 const FORK_BASE: String = "session-base"
 
 // The submit adds a row after the caller pins its original head.
-fn pin_and_submit(mut db: store.Db) waits {
+fn pin_and_submit(mut db: store.Db) {
     let base = result.unwrap(store.snapshot_of(db, store.main_branch(db)))
     let ticket = result.unwrap(store.set_pin(mut db, FORK_BASE, base))
     result.unwrap(store.durable(mut db, ticket))
@@ -487,7 +487,7 @@ fn fork_diff_is(
 // s2 from its row renders what the live agent renders, so it breaks nothing; the candidate
 // that changes s1's text breaks the cache at s1 and changes s1 alone. Projected at the head,
 // both would also show s2.
-pub fn law_fork_cache_diff(parent: Dir, clock: Clock, random: Random, tasks: Tasks) -> bool waits {
+pub fn law_fork_cache_diff(parent: Dir, clock: Clock, random: Random, tasks: Tasks) -> bool {
     let mut name = string.with_capacity(32u64)
     let dir = result.unwrap(host.mkdtemp(parent, mut name))
     let mut db = answered_with(
@@ -542,7 +542,7 @@ fn test_fork_cache_diff(
     clock: Clock,
     random: Random,
     tasks: Tasks,
-) -> Result[(), ()] waits {
+) -> Result[(), ()] {
     if law_fork_cache_diff(parent, clock, random, tasks) {
         Ok(())
     } else {
@@ -550,7 +550,7 @@ fn test_fork_cache_diff(
     }
 }
 
-fn fork_projection_steps(mut db: store.Db) -> u64 waits {
+fn fork_projection_steps(mut db: store.Db) -> u64 {
     put_file(mut db, "s2", "beta")
     pin_and_submit(mut db)
     let h = result.unwrap(store.bind_declaration(mut db, Open, lash.declare_tables))
@@ -606,7 +606,7 @@ fn test_fork_cache_diff_depth(
     clock: Clock,
     random: Random,
     tasks: Tasks,
-) -> Result[(), (u64, u64)] waits {
+) -> Result[(), (u64, u64)] {
     let mut root_name = string.with_capacity(32u64)
     let root_dir = result.unwrap(host.mkdtemp(parent, mut root_name))
     let mut root = answered_with(

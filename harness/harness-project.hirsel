@@ -124,7 +124,7 @@ pub fn fork_cache_diff[G: send, App: inert + send, N: send](
     h: Handles,
     live: Agent[G, App],
     next: Agent[N, App],
-) -> Result[CacheDiff, ForkDiffError] waits {
+) -> Result[CacheDiff, ForkDiffError] {
     let before = projected_at(read_handle, base, bytes_limit, steps, h, live)?
     let after = projected_at(read_handle, base, bytes_limit, steps, h, next)?
     Ok(cache_diff(before, after))
@@ -137,7 +137,7 @@ fn projected_at[G: send, App: inert + send](
     steps: u64,
     h: Handles,
     a: Agent[G, App],
-) -> Result[Projection, ForkDiffError] waits {
+) -> Result[Projection, ForkDiffError] {
     let ran = bound bytes bytes_limit {
         store.look(
             read_handle,

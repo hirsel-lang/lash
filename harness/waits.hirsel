@@ -2,7 +2,7 @@
 pub fn cold_reader_allowed(
     reader: store.ReadOnly,
     caller: store.Caller,
-) -> Result[bool, store.Error] waits {
+) -> Result[bool, store.Error] {
     let key = reader_key(caller) ?=> |_| Missing("reader identity")
     let readers = store.read_only_table(
         reader,
@@ -52,7 +52,7 @@ fn wait_call_at(
     snap: store.Snapshot,
     h: Handles,
     k: WaitKey,
-) -> Result[(String, String), Refused] waits {
+) -> Result[(String, String), Refused] {
     let key = EffectKey(run: k.run, round: k.generation, kind: TOOL, ordinal: k.slot)
     if let Some(e) = kept(read_effect(read_handle, snap, h, key))? {
         if let Some(call) = view e.call {
@@ -173,7 +173,7 @@ pub fn pending_approvals(
     snap: store.Snapshot,
     h: Handles,
     caller: store.Caller,
-) -> Result[List[PendingWait], Refused] waits {
+) -> Result[List[PendingWait], Refused] {
     let mut pending: List[PendingWait] = list.new()
     let key = reader_key(caller) ?=> |_| NotAllowed
     if kept(store.get(read_handle, snap, h.readers, key))? != Some(true) {

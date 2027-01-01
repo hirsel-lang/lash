@@ -4,7 +4,7 @@ pub fn verified_openai(
     jwt_key: Secret[Bytes],
     auth: Bytes,
     signed_user: Option[Bytes],
-) -> Result[(store.Caller, Bytes), u16] waits {
+) -> Result[(store.Caller, Bytes), u16] {
     if list.len(auth) <= 7u64 || !std.http1.equal_ascii(list.slice(auth, 0u64, 7u64), b"Bearer ") {
         return Error(401u16)
     }
@@ -330,7 +330,7 @@ pub type OpenAiTurn: send {
     preview: Option[(preview.Key, u64)],
 }
 
-pub fn new_turn(clock: Clock, random: Random, from: u64) -> OpenAiTurn waits {
+pub fn new_turn(clock: Clock, random: Random, from: u64) -> OpenAiTurn {
     let id = hex_bytes(lash.gateway.local_credential(random))
     OpenAiTurn(
         id: "chatcmpl-\(id)",
@@ -500,8 +500,8 @@ pub fn fold_rows(
     image: runner.client.Seen[Option[String]],
     chat: ChatRequest,
     mut turn: OpenAiTurn,
-    emit: scoped fn(take Bytes) -> bool waits,
-) -> bool waits {
+    emit: scoped fn(take Bytes) -> bool,
+) -> bool {
     let codec: std.codec.Codec[lash.View] = std.codec.of()
     for row in image.rows {
         let Some(at) = position(row) else {
@@ -619,8 +619,8 @@ pub fn fold_draft(
     run: u64,
     chat: ChatRequest,
     mut turn: OpenAiTurn,
-    emit: scoped fn(take Bytes) -> bool waits,
-) -> bool waits {
+    emit: scoped fn(take Bytes) -> bool,
+) -> bool {
     if draft.key.run != run || draft.key.entry + 1u64 <= turn.rows_at {
         return true
     }
@@ -659,8 +659,8 @@ pub fn fold_activity(
     chat: ChatRequest,
     turn: OpenAiTurn,
     text: String,
-    emit: scoped fn(take Bytes) -> bool waits,
-) -> bool waits {
+    emit: scoped fn(take Bytes) -> bool,
+) -> bool {
     if !chat.stream {
         return true
     }
@@ -674,8 +674,8 @@ pub fn fold_text(
     chat: ChatRequest,
     mut turn: OpenAiTurn,
     text: String,
-    emit: scoped fn(take Bytes) -> bool waits,
-) -> bool waits {
+    emit: scoped fn(take Bytes) -> bool,
+) -> bool {
     if string.byte_len(text) == 0u64 {
         return true
     }

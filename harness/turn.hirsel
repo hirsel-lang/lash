@@ -2296,7 +2296,7 @@ fn active_at(
     snap: store.Snapshot,
     h: Handles,
     run: u64,
-) -> Result[bool, store.Error] waits {
+) -> Result[bool, store.Error] {
     if let Some(a) = get_active_run(read_handle, snap, h)? {
         return Ok(a.id == run)
     }
@@ -2507,7 +2507,7 @@ pub fn share_hedge(h: Hedge) -> Hedge {
     Hedge(context: runner.share_trigger_context(h.context), key: h.key, dispatches: h.dispatches)
 }
 
-pub fn try_hedge(h: Hedge) -> bool waits {
+pub fn try_hedge(h: Hedge) -> bool {
     let allowed: Option[
         bool,
     ] = call_attempt(h.context, code.describe(hedge_attempt), (h.key, h.dispatches))
@@ -2639,7 +2639,7 @@ pub fn register_standard[G: send, H: shareable + inert + send](
             store.Snapshot,
             store.Caller,
             take EffectKey,
-        ) -> Result[Worked, Capacity] waits,
+        ) -> Result[Worked, Capacity],
     ],
     settle_entry: StaticFn[
         fn(mut store.Tx, H, runner.triggers.Attempt, take Settle) -> Result[Filed, store.Error],

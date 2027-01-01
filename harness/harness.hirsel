@@ -744,9 +744,9 @@ pub type ToolRun[
     App: inert + send,
 ]: send =
     Outside(
-        StaticFn[fn(G, take Bytes) -> Result[Bytes, Fault] waits],
+        StaticFn[fn(G, take Bytes) -> Result[Bytes, Fault]],
         Repeat,
-        Option[StaticFn[fn(G, EffectKey) -> Result[Option[Bytes], Fault] waits]],
+        Option[StaticFn[fn(G, EffectKey) -> Result[Option[Bytes], Fault]]],
     )
     | Inside(StaticFn[fn(mut store.Tx, Handles, App, Invoke) -> Result[Reply, Fault]])
     | Cell
@@ -836,9 +836,9 @@ pub type KeepWarm: send {
 pub type Background[G: send]: send {
     adapter: String,
     account: String,
-    create: StaticFn[fn(G, take Request) -> Result[provider.JobStatus, ModelFault] waits],
-    retrieve: StaticFn[fn(G, String) -> Result[provider.JobStatus, ModelFault] waits],
-    cancel: StaticFn[fn(G, String) -> Result[provider.JobStatus, ModelFault] waits],
+    create: StaticFn[fn(G, take Request) -> Result[provider.JobStatus, ModelFault]],
+    retrieve: StaticFn[fn(G, String) -> Result[provider.JobStatus, ModelFault]],
+    cancel: StaticFn[fn(G, String) -> Result[provider.JobStatus, ModelFault]],
     deadline_ms: u64,
     first_poll_ms: u64,
     max_poll_ms: u64,
@@ -849,9 +849,9 @@ pub type Background[G: send]: send {
 pub fn background[G: send](
     take adapter: String,
     take account: String,
-    create: StaticFn[fn(G, take Request) -> Result[provider.JobStatus, ModelFault] waits],
-    retrieve: StaticFn[fn(G, String) -> Result[provider.JobStatus, ModelFault] waits],
-    cancel: StaticFn[fn(G, String) -> Result[provider.JobStatus, ModelFault] waits],
+    create: StaticFn[fn(G, take Request) -> Result[provider.JobStatus, ModelFault]],
+    retrieve: StaticFn[fn(G, String) -> Result[provider.JobStatus, ModelFault]],
+    cancel: StaticFn[fn(G, String) -> Result[provider.JobStatus, ModelFault]],
 ) -> Background[G] {
     Background(
         adapter: take adapter,
@@ -881,7 +881,7 @@ pub type Agent[G: send, App: inert + send]: send {
     // The per-request prompt view, sealed into the cutoff at prepare.
     prompt_view: Option[StaticFn[fn(store.Tx, Pressure) -> List[Omit]]],
     // The app supplies object authority when a result outgrows the journal.
-    store_result: Option[StaticFn[fn(G, take Bytes) -> Result[BlobRef, Fault] waits]],
+    store_result: Option[StaticFn[fn(G, take Bytes) -> Result[BlobRef, Fault]]],
     tools: List[Tool[G, App]],
     mcp_peer: Option[StaticFn[fn(G, String) -> Option[mcp_tools.Peer]]],
     agents: Option[AgentHost[G]],
@@ -935,7 +935,7 @@ pub fn outside[G: send, App: inert + send](
     take about: String,
     take input: String,
     repeat: Repeat,
-    f: StaticFn[fn(G, take Bytes) -> Result[Bytes, Fault] waits],
+    f: StaticFn[fn(G, take Bytes) -> Result[Bytes, Fault]],
 ) -> Tool[G, App] {
     Tool(
         name: take name,
@@ -990,7 +990,7 @@ pub fn wiring[H, G, R, E, W](
             store.Snapshot,
             store.Caller,
             take EffectKey,
-        ) -> Result[W, Capacity] waits,
+        ) -> Result[W, Capacity],
     ],
 ) -> Result[Wiring, Refused] {
     let a = runner.triggers.transact(advance_fn) ?=> |_| Malformed("advance target")
@@ -1393,7 +1393,7 @@ fn get_active_run(
     read_handle: store.Reader,
     snap: store.Snapshot,
     h: Handles,
-) -> Result[Option[ActiveRun], store.Error] waits {
+) -> Result[Option[ActiveRun], store.Error] {
     let Some(raw) = store.get(read_handle, snap, h.active, 0u64)? else {
         return Ok(None)
     }
@@ -1449,7 +1449,7 @@ fn read_run(
     snap: store.Snapshot,
     h: Handles,
     id: u64,
-) -> Result[Option[Run], store.Error] waits {
+) -> Result[Option[Run], store.Error] {
     if let Some(take a) = get_active_run(read_handle, snap, h)? {
         if a.id == id {
             return Ok(Some(run_from_active(take a)))
@@ -1541,7 +1541,7 @@ fn effective_next_pos_at(
     snap: store.Snapshot,
     h: Handles,
     s: Session,
-) -> Result[u64, store.Error] waits {
+) -> Result[u64, store.Error] {
     let mut pos = s.next_pos
     if let Some(a) = get_active_run(read_handle, snap, h)? {
         if a.next_pos > pos {
@@ -1598,7 +1598,7 @@ fn session_at(
     read_handle: store.Reader,
     snap: store.Snapshot,
     h: Handles,
-) -> Result[Option[Session], store.Error] waits {
+) -> Result[Option[Session], store.Error] {
     let Some(take s) = store.get(read_handle, snap, h.session, 0u64)? else {
         return Ok(None)
     }
@@ -1684,7 +1684,7 @@ pub fn export(
     snap: store.Snapshot,
     h: Handles,
     upto: u64,
-) -> Result[Prefix, Refused] waits {
+) -> Result[Prefix, Refused] {
     let Some(s) = kept(session_at(read_handle, snap, h))? else {
         return Error(Malformed("no session"))
     }
@@ -1899,7 +1899,7 @@ pub fn test_read_session(
     reader: store.Reader,
     snap: store.Snapshot,
     h: Handles,
-) -> Result[Option[Session], store.Error] waits {
+) -> Result[Option[Session], store.Error] {
     session_at(reader, snap, h)
 }
 
@@ -1908,7 +1908,7 @@ pub fn test_read_run(
     snap: store.Snapshot,
     h: Handles,
     id: u64,
-) -> Result[Option[Run], store.Error] waits {
+) -> Result[Option[Run], store.Error] {
     read_run(reader, snap, h, id)
 }
 

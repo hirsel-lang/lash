@@ -51,7 +51,7 @@ fn job_answer(text: String) -> lash.Answer {
     )
 }
 
-fn job_peer(take seed: JobPeer) -> () waits {
+fn job_peer(take seed: JobPeer) -> () {
     let JobPeer(
         inbox: take inbox,
         clock,
@@ -117,7 +117,7 @@ fn job_peer(take seed: JobPeer) -> () waits {
     }
 }
 
-fn job_call(g: Grants, take call: JobCall) -> Result[provider.JobStatus, lash.ModelFault] waits {
+fn job_call(g: Grants, take call: JobCall) -> Result[provider.JobStatus, lash.ModelFault] {
     let calls: std.codec.Codec[JobCall] = std.codec.of()
     let wires: std.codec.Codec[JobWire] = std.codec.of()
     let mut raw: Bytes = list.new()
@@ -142,16 +142,16 @@ fn job_call(g: Grants, take call: JobCall) -> Result[provider.JobStatus, lash.Mo
 fn job_create(
     g: Grants,
     take r: lash.Request,
-) -> Result[provider.JobStatus, lash.ModelFault] waits {
+) -> Result[provider.JobStatus, lash.ModelFault] {
     let _ = take r
     job_call(g, CallCreate)
 }
 
-fn job_retrieve(g: Grants, id: String) -> Result[provider.JobStatus, lash.ModelFault] waits {
+fn job_retrieve(g: Grants, id: String) -> Result[provider.JobStatus, lash.ModelFault] {
     job_call(g, CallGet(clone(id)))
 }
 
-fn job_cancel(g: Grants, id: String) -> Result[provider.JobStatus, lash.ModelFault] waits {
+fn job_cancel(g: Grants, id: String) -> Result[provider.JobStatus, lash.ModelFault] {
     job_call(g, CallStop(clone(id)))
 }
 
@@ -161,7 +161,7 @@ type Ledger {
     stops: u64
 }
 
-fn ledger(s: Services) -> Ledger waits {
+fn ledger(s: Services) -> Ledger {
     let mut l = Ledger(creates: 0u64, gets: 0u64, stops: 0u64)
     for call in peer_mutations(s) {
         match call[0] {
@@ -233,7 +233,7 @@ fn bg_effect(
     _snapshot: store.Snapshot,
     caller: store.Caller,
     take key: lash.EffectKey,
-) -> Result[lash.Worked, Capacity] waits {
+) -> Result[lash.Worked, Capacity] {
     let Some(ctx) = view g.context else {
         fail("only an attempt's G reaches an effect; a bind's G has no trigger context")
     }
@@ -287,7 +287,7 @@ fn late_effect(
     _snapshot: store.Snapshot,
     caller: store.Caller,
     take key: lash.EffectKey,
-) -> Result[lash.Worked, Capacity] waits {
+) -> Result[lash.Worked, Capacity] {
     let Some(ctx) = view g.context else {
         fail("only an attempt's G reaches an effect; a bind's G has no trigger context")
     }
@@ -334,7 +334,7 @@ fn model_key() -> lash.EffectKey {
     lash.EffectKey(run: 0u64, round: 0u64, kind: lash.MODEL, ordinal: 0u64)
 }
 
-fn job_end(mut db: store.Db, s: Services) -> JobEnd waits {
+fn job_end(mut db: store.Db, s: Services) -> JobEnd {
     let snap = store.snapshot(db)
     let h = result.unwrap(store.bind_declaration(mut db, Open, lash.declare_tables))
     let reader = result.unwrap(store.reader(db))
@@ -409,7 +409,7 @@ fn job_services(
     (Services(model: take model, tool: take tool, blobs: None), take models, take peers)
 }
 
-fn drop_services(take s: Services, take models: Task[()], take peers: Task[()]) -> () waits {
+fn drop_services(take s: Services, take models: Task[()], take peers: Task[()]) -> () {
     let Services(model: take m, tool: take t, ..) = take s
     let _ = take m
     let _ = take t
@@ -429,7 +429,7 @@ fn job_case(
     pending: u64,
     text: String,
     hold_ms: u64,
-) -> Result[JobEnd, String] waits {
+) -> Result[JobEnd, String] {
     let (clock, take hand) = provide.clock(0u64, 1000000u64)
     let ticking = task.spawn(tasks, bytes 65536u64, take hand, job_matrix_time)
     let w = if late {
@@ -495,7 +495,7 @@ fn test_background_job_answer_over_capacity_polls_and_never_recreates(
     tasks: Tasks,
     net: Net,
     telemetry: Telemetry,
-) -> Result[(), String] waits {
+) -> Result[(), String] {
     let huge = repeated_text("over-the-settle-budget-", 8192u64)
     let e = job_case(random, tasks, net, telemetry, false, bg_agent(), 0u64, huge, 0u64)?
     if e.ledger.creates != 1u64 || e.ledger.gets != 3u64 || e.ledger.stops != 1u64 {
@@ -527,7 +527,7 @@ fn test_background_job_deadline_turns_to_cleanup(
     tasks: Tasks,
     net: Net,
     telemetry: Telemetry,
-) -> Result[(), String] waits {
+) -> Result[(), String] {
     let e = job_case(random, tasks, net, telemetry, true, late_agent(), NEVER, "late", 250u64)?
     if e.ledger.creates != 1u64 || e.ledger.gets == 0u64 || e.ledger.stops != 1u64 {
         return Error("expected one create, some polls and one cancel")
@@ -554,7 +554,7 @@ fn test_background_job_changed_binding_sends_nothing(
     tasks: Tasks,
     net: Net,
     telemetry: Telemetry,
-) -> Result[(), String] waits {
+) -> Result[(), String] {
     let e = job_case(
         random,
         tasks,
@@ -588,7 +588,7 @@ fn test_background_job_reopen_at_ticket(
     tasks: Tasks,
     net: Net,
     telemetry: Telemetry,
-) -> Result[(), String] waits {
+) -> Result[(), String] {
     for saved in [false, true] {
         let mut name = string.with_capacity(32u64)
         let dir = result.unwrap(host.mkdtemp(parent, mut name))
@@ -689,7 +689,7 @@ type JobCut: send = JobReached(bool, bool, bool, bool) | JobBeyond | JobStalled(
 
 // Store schedules polls against wall time. Runner arms monotonic timers.
 // Advance both only when the Place and its providers are all waiting.
-fn job_matrix_time(take ticks: ClockHand) waits {
+fn job_matrix_time(take ticks: ClockHand) {
     let mut hand = take ticks
     loop {
         if let Some(at) = clock.idle_armed(mut hand) {
@@ -703,7 +703,7 @@ fn job_matrix_life(
     tasks: Tasks,
     take config: runner.PlaceConfig[Grants, lash.Handles, Services, ()],
     phase: String,
-) -> Result[Result[runner.Ended, runner.StartError], String] waits {
+) -> Result[Result[runner.Ended, runner.StartError], String] {
     let (take listen, _dialing) = result.unwrap(runner.local_listen())
     let mut local = take config
     local.listen = take listen
@@ -738,7 +738,7 @@ fn job_matrix_case(
     telemetry: Telemetry,
     site: u64,
     cut_seed: u64,
-) -> JobCut waits {
+) -> JobCut {
     let (seed_dir, seed_server) = mount(tasks, clock, std.sim.fs.new(), std.sim.world.plan(0u64))
     seed_with(seed_dir, clock, random, tasks, bg_agent(), result.unwrap(bg_wired()))
     let (seeded, _) = unmount(take seed_dir, take seed_server)
@@ -848,7 +848,7 @@ type JobMatrixJob: send {
     cut: u64
 }
 
-fn job_matrix_job(take job: JobMatrixJob) -> JobCut waits {
+fn job_matrix_job(take job: JobMatrixJob) -> JobCut {
     let (time, take hand) = provide.clock(0u64, 1000000u64)
     let ticking = task.spawn(job.tasks, bytes 65536u64, take hand, job_matrix_time)
     let result = job_matrix_case(
@@ -870,7 +870,7 @@ fn test_background_job_crash_matrix(
     tasks: Tasks,
     net: Net,
     telemetry: Telemetry,
-) -> Result[(), String] waits {
+) -> Result[(), String] {
     let mut site = 0u64
     let mut answers = 0u64
     let mut doubts = 0u64
@@ -917,7 +917,7 @@ fn bg_cancelling(
     mut db: store.Db,
     h: lash.Handles,
     who: store.Caller,
-) -> Result[lash.Finish, lash.Refused] waits {
+) -> Result[lash.Finish, lash.Refused] {
     let w = bg_wired()?
     let ran = store.run(
         mut db,
@@ -939,7 +939,7 @@ fn bg_cancelling(
 }
 
 // The model effect's current trigger, which a place would start next.
-fn effect_trigger(mut db: store.Db, h: lash.Handles) -> runner.triggers.Pending waits {
+fn effect_trigger(mut db: store.Db, h: lash.Handles) -> runner.triggers.Pending {
     let ran = store.run(
         mut db,
         None,
@@ -969,7 +969,7 @@ fn begin(
     h: lash.Handles,
     clock: Clock,
     p: runner.triggers.Pending,
-) -> runner.triggers.Attempt waits {
+) -> runner.triggers.Attempt {
     std.clock.sleep_ns(clock, 20000000u64)
     let ran = store.run(
         mut db,
@@ -1006,7 +1006,7 @@ fn gate(
     h: lash.Handles,
     attempt: runner.triggers.Attempt,
     take ask: lash.JobAsk,
-) -> Option[lash.Permit] waits {
+) -> Option[lash.Permit] {
     let mut reg: runner.Registry[Grants, lash.Handles] = runner.registry()
     result.unwrap(bg_place(mut reg))
     let c: std.codec.Codec[lash.JobAsk] = std.codec.of()
@@ -1051,7 +1051,7 @@ fn report(
     h: lash.Handles,
     attempt: runner.triggers.Attempt,
     take rep: lash.Report,
-) -> bool waits {
+) -> bool {
     let mut reg: runner.Registry[Grants, lash.Handles] = runner.registry()
     result.unwrap(bg_place(mut reg))
     let c: std.codec.Codec[lash.Settle] = std.codec.of()
@@ -1082,7 +1082,7 @@ type Stepped {
     next_pos: u64
 }
 
-fn stepped(db: store.Db, h: lash.Handles) -> Stepped waits {
+fn stepped(db: store.Db, h: lash.Handles) -> Stepped {
     let reader = result.unwrap(store.reader(db))
     let snap = store.snapshot(db)
     let session = option.unwrap(result.unwrap(store.get(reader, snap, h.session, 0u64)))
@@ -1123,7 +1123,7 @@ fn holds(s: Stepped, known: u64, unresolved: u64) -> bool {
     s.spend.known == known && s.spend.reserved == 0u64 && s.spend.unresolved == unresolved
 }
 
-fn job_phase(db: store.Db, h: lash.Handles) -> lash.EffectPhase waits {
+fn job_phase(db: store.Db, h: lash.Handles) -> lash.EffectPhase {
     let e = option
         .unwrap(result
         .unwrap(lash.read_effect(
@@ -1148,7 +1148,7 @@ fn job_race(
     random: Random,
     tasks: Tasks,
     race: Race,
-) -> Result[(), String] waits {
+) -> Result[(), String] {
     let mut name = string.with_capacity(32u64)
     let dir = result.unwrap(host.mkdtemp(parent, mut name))
     let agent = if race == LateCompletion {
@@ -1338,7 +1338,7 @@ fn test_background_job_races(
     clock: Clock,
     random: Random,
     tasks: Tasks,
-) -> Result[(), String] waits {
+) -> Result[(), String] {
     job_race(parent, clock, random, tasks, RestartAfterFence)?
     job_race(parent, clock, random, tasks, CancelBeforeId)?
     job_race(parent, clock, random, tasks, CancelWhilePolling)?

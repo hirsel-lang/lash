@@ -1,4 +1,4 @@
-pub fn main(sessions: places.Places, clock: Clock) -> Result[(), Exit] waits {
+pub fn main(sessions: places.Places, clock: Clock) -> Result[(), Exit] {
     let source = lash.SessionIdentity(tenant: b"a", session: b"root")
     let target = lash.SessionIdentity(tenant: b"a", session: b"arm")
     let seed = lash.SessionSeed(

@@ -5,7 +5,7 @@ type Life: send {
     status: Latest[runner.Status]
 }
 
-fn live(take life: Life) -> Result[runner.Ended, runner.StartError] waits {
+fn live(take life: Life) -> Result[runner.Ended, runner.StartError] {
     let Life(config: take config, stop: take stop, status: take status) = take life
     runner.operate(take config, take stop, status, None)
 }

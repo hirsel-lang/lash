@@ -973,7 +973,7 @@ pub fn ask(
     clock: Clock,
     p: Provider,
     take req: lash.Request,
-) -> Result[lash.Answer, lash.ModelFault] waits {
+) -> Result[lash.Answer, lash.ModelFault] {
     let mut sink: Option[preview.Source] = None
     ask_with_preview(n, clock, p, take req, mut sink)
 }
@@ -984,7 +984,7 @@ pub fn ask_with_preview(
     p: Provider,
     take req: lash.Request,
     mut sink: Option[preview.Source],
-) -> Result[lash.Answer, lash.ModelFault] waits {
+) -> Result[lash.Answer, lash.ModelFault] {
     let ready = match prepare(p.model, req) {
         Ok(take ready) => take ready,
         Error(take why) => return Error(Rejected(take why))
@@ -1001,7 +1001,7 @@ pub fn send(
     p: Provider,
     take body: Prepared,
     mut sink: Option[preview.Source],
-) -> Result[lash.Answer, lash.ModelFault] waits {
+) -> Result[lash.Answer, lash.ModelFault] {
     if !same_model(p.model, body.model) {
         return Error(Rejected("the request body was prepared for another model"))
     }
@@ -1041,7 +1041,7 @@ fn connect_provider(
     clock: Clock,
     p: Provider,
     deadline: u64,
-) -> Result[std.http_client.Connection, lash.ModelFault] waits {
+) -> Result[std.http_client.Connection, lash.ModelFault] {
     let opened = match p.endpoint.security {
         Plain => std.http_client.open(n, p.endpoint.address, p.endpoint.authority, clock, deadline),
         Https(
@@ -1071,7 +1071,7 @@ fn open_response(
     take body: Prepared,
     deadline: u64,
     history: Option[Sender[HistoryMessage]],
-) -> Result[Response, lash.ModelFault] waits {
+) -> Result[Response, lash.ModelFault] {
     let mut c = connect_provider(n, clock, p, deadline)?
     let request = std.http_client.Request(
         method: "POST",
@@ -1122,7 +1122,7 @@ fn open_response(
     Ok(Response(connection: take c, status: status, events: events, delay: delay))
 }
 
-fn read_body(mut c: std.http_client.Connection, max: u64) -> Result[Bytes, lash.ModelFault] waits {
+fn read_body(mut c: std.http_client.Connection, max: u64) -> Result[Bytes, lash.ModelFault] {
     let mut raw: Bytes = list.new()
     loop {
         let remaining = max - list.len(raw)
@@ -1154,7 +1154,7 @@ fn read_body(mut c: std.http_client.Connection, max: u64) -> Result[Bytes, lash.
 }
 
 // HTTP status still classifies the fault when the body is missing or invalid.
-fn http_fault(mut c: std.http_client.Connection, status: u16, delay: u64) -> lash.ModelFault waits {
+fn http_fault(mut c: std.http_client.Connection, status: u16, delay: u64) -> lash.ModelFault {
     if let Ok(take raw) = read_body(mut c, 8192u64) {
         if let Ok(take text) = string.from_utf8(take raw) {
             region r {
@@ -1175,7 +1175,7 @@ fn read_stream(
     mut sink: Option[preview.Source],
     take first: Bytes,
     take timing: Option[TokenTiming],
-) -> Result[lash.Answer, lash.ModelFault] waits {
+) -> Result[lash.Answer, lash.ModelFault] {
     let mut dec = decoder(limits)
     let mut st = stream(d, limits)
     st.retry_delay = delay
@@ -1207,7 +1207,7 @@ fn read_stream(
 fn stream_chunk(
     mut c: std.http_client.Connection,
     mut chunk: Bytes,
-) -> Result[u64, lash.ModelFault] waits {
+) -> Result[u64, lash.ModelFault] {
     match std.http_client.read(mut c, mut chunk) {
         Ok(n) => Ok(n),
         Error(TooLarge) => Error(Rejected("response body exceeds its bound")),

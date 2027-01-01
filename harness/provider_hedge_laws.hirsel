@@ -6,7 +6,7 @@ type HedgePeer: send {
     hedge: bool
 }
 
-fn provider_socket(mut listener: Listener) -> (ReadHalf, WriteHalf) waits {
+fn provider_socket(mut listener: Listener) -> (ReadHalf, WriteHalf) {
     let Ok((take c, _)) = host.accept(mut listener, Never) else {
         fail("hedge peer: accept failed")
     }
@@ -41,7 +41,7 @@ fn complete_request(raw: Bytes) -> bool {
     }
 }
 
-fn serve_hedge_peer(take job: HedgePeer) -> u64 waits {
+fn serve_hedge_peer(take job: HedgePeer) -> u64 {
     let HedgePeer(listener: take l, clock: clock, hedge: hedge) = take job
     let mut listener = take l
     let head = reply_with("200 OK", "text/event-stream", "")
@@ -140,7 +140,7 @@ fn model_single(
     g: HedgeGrants,
     take req: lash.Request,
     mut sink: Option[lash.preview.Source],
-) -> Result[lash.Answer, lash.ModelFault] waits {
+) -> Result[lash.Answer, lash.ModelFault] {
     let s = view g.service
     provider.ask_with_preview(s.net, s.clock, route(OpenAi, s.address), take req, mut sink)
 }
@@ -150,7 +150,7 @@ fn model_hedged(
     take req: lash.Request,
     mut sink: Option[lash.preview.Source],
     permit: lash.Hedge,
-) -> Result[lash.Answer, lash.ModelFault] waits {
+) -> Result[lash.Answer, lash.ModelFault] {
     let s = view g.service
     if !s.enabled {
         return Error(Rejected("guaranteed model entered the hedge worker"))
@@ -200,7 +200,7 @@ fn hedge_effect(
     _snapshot: store.Snapshot,
     caller: store.Caller,
     take key: lash.EffectKey,
-) -> Result[lash.Worked, Capacity] waits {
+) -> Result[lash.Worked, Capacity] {
     lash.effect(
         g.context,
         g.handles,
@@ -256,7 +256,7 @@ fn hedge_submit(
     Ok(())
 }
 
-fn seed_hedge(dir: Dir, clock: Clock, random: Random, tasks: Tasks, enabled: bool) waits {
+fn seed_hedge(dir: Dir, clock: Clock, random: Random, tasks: Tasks, enabled: bool) {
     let mut db = result.unwrap(store.open(tasks, dir, clock, random, runner.triggers.law_options()))
     let h = result.unwrap(store.bind_declaration(mut db, Migrate, lash.declare_tables))
     let setup = store.run(
@@ -291,7 +291,7 @@ fn law_hedge_charge(
     telemetry: Telemetry,
     enabled: bool,
     seed: u64,
-) -> Result[(), u64] waits {
+) -> Result[(), u64] {
     let mut name = string.with_capacity(32u64)
     let dir = result.unwrap(host.mkdtemp(parent, mut name))
     seed_hedge(dir, clock, random, tasks, enabled)
@@ -479,7 +479,7 @@ fn test_warm_and_hedge(
     net: Net,
     telemetry: Telemetry,
     seed_grant: Env,
-) -> Result[(), u64] waits {
+) -> Result[(), u64] {
     let seed = std.sim.world.test_seed(seed_grant)
     let wire_seed = match seed {
         Some(n) => n,

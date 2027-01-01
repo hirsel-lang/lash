@@ -19,7 +19,7 @@ fn retry_fork(
     end: u64,
     mut uncertain: bool,
     why: places.ForkRefused,
-) -> Result[(), places.ForkRefused] waits {
+) -> Result[(), places.ForkRefused] {
     match why {
         InDoubt => {
             uncertain = true
@@ -64,7 +64,7 @@ fn resolve_retrying(
     expected: places.PlaceKey,
     version: u64,
     intent: places.Intent,
-) -> Result[places.CutId, places.ForkRefused] waits {
+) -> Result[places.CutId, places.ForkRefused] {
     let mut uncertain = replay
     loop {
         if host.mono_ns(clock) >= end {
@@ -91,7 +91,7 @@ fn fork_retrying(
     expected: places.PlaceKey,
     cut: places.CutId,
     intent: places.Intent,
-) -> Result[places.Forked, places.ForkRefused] waits {
+) -> Result[places.Forked, places.ForkRefused] {
     let mut uncertain = replay
     loop {
         if host.mono_ns(clock) >= end {

@@ -3,7 +3,7 @@ pub type Unencodable: codec {
     at: f64
 }
 
-pub fn reply_unencodable(take socket: Socket, f: Front, committed: bool) -> () waits {
+pub fn reply_unencodable(take socket: Socket, f: Front, committed: bool) -> () {
     let (_, w) = net.split(take socket)
     let mut write = take w
     let v = Unencodable(at: float.NAN)

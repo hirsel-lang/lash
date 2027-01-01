@@ -140,7 +140,7 @@ fn has_bytes(hay: Bytes, needle: Bytes) -> bool {
 // Every reader returns the stored Answer exactly: transaction point and range
 // reads, snapshot point and scan reads, with and without overflow entries.
 @test
-fn test_ordered_answers_roundtrip(clock: Clock, random: Random) -> Result[(), String] waits {
+fn test_ordered_answers_roundtrip(clock: Clock, random: Random) -> Result[(), String] {
     let mut settings = runner.triggers.law_options().settings
     settings.pack_bytes = None
     let opening = store.writer_opening(Memory, 268435456u64, settings)
@@ -225,7 +225,7 @@ fn test_ordered_answers_roundtrip(clock: Clock, random: Random) -> Result[(), St
 // fields; the detail never repeats public bytes; a missing detail is an error
 // even with zero calls; a layout that does not own every byte and call is refused.
 @test
-fn test_ordered_answer_privacy(clock: Clock, random: Random) -> Result[(), String] waits {
+fn test_ordered_answer_privacy(clock: Clock, random: Random) -> Result[(), String] {
     let mut settings = runner.triggers.law_options().settings
     settings.pack_bytes = None
     let opening = store.writer_opening(Memory, 268435456u64, settings)

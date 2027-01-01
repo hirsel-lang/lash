@@ -24,7 +24,7 @@ fn test_step_identity() {
 }
 
 @test
-fn test_fork_lost_confirmation(clock: Clock) -> Result[(), String] waits {
+fn test_fork_lost_confirmation(clock: Clock) -> Result[(), String] {
     let mut uncertain = false
     retry_fork(clock, deadline(clock, 1000u64), mut uncertain, InDoubt) ?=> |_| "did not replay"
     if !uncertain {

@@ -591,12 +591,12 @@ type FakeLink: send {
     plan: std.sim.world.Plan
 }
 
-fn fake_clock(take input: std.sim.world.World) waits {
+fn fake_clock(take input: std.sim.world.World) {
     let mut world = take input
     std.sim.world.run(mut world)
 }
 
-fn fake_link(take input: FakeLink) waits {
+fn fake_link(take input: FakeLink) {
     let FakeLink(tasks, net, port: take port, clock: clock, plan: take initial) = take input
     let mut plan = take initial
     let mut cfg = std.sim.net.defaults()
@@ -622,7 +622,7 @@ fn fake_until(clock: Clock) -> Until {
     At(clock, host.mono_ns(clock) + 5000000000u64)
 }
 
-fn fake_provider(take s: FakeJob) -> () waits {
+fn fake_provider(take s: FakeJob) -> () {
     let FakeJob(
         listener: take l,
         clock: clock,
@@ -705,7 +705,7 @@ fn fake_exchange(
     seed: u64,
     take call: JobCall,
     take reply: Option[Bytes],
-) -> (Result[JobStatus, lash.ModelFault], String, u64) waits {
+) -> (Result[JobStatus, lash.ModelFault], String, u64) {
     let (initial, clock) = std.sim.world.new(seed, 0u64, 0u64)
     let mut world = take initial
     let plan = std.sim.world.detach(mut world)
@@ -769,7 +769,7 @@ fn run_call(
     clock: Clock,
     p: Provider,
     take call: JobCall,
-) -> Result[JobStatus, lash.ModelFault] waits {
+) -> Result[JobStatus, lash.ModelFault] {
     match take call {
         WrongProject => create_response(n, clock, p, "proj_one\r\nOther: two", laws_request()),
         CreateCall => create_response(n, clock, p, "proj_offline", laws_request()),
@@ -806,7 +806,7 @@ fn is_doubt(got: Result[JobStatus, lash.ModelFault]) -> bool {
 fn test_create_is_sent_once_and_doubted_after_send(
     tasks: Tasks,
     seed_grant: Env,
-) -> Result[(), u64] waits {
+) -> Result[(), u64] {
     let seed = match std.sim.world.test_seed(seed_grant) {
         Some(n) => n,
         None => 0u64

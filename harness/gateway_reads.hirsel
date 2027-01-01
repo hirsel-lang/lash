@@ -1,12 +1,12 @@
 // Authorized reads for the HTTP front.
-fn allowed(d: lash.gateway.Door, f: Front, id: u64, identity: Identity) -> Result[(), u16] waits {
+fn allowed(d: lash.gateway.Door, f: Front, id: u64, identity: Identity) -> Result[(), u16] {
     if let Some(take client) = reach(d, f, id, identity, None, false)? {
         runner.client.close(take client)
     }
     Ok(())
 }
 
-fn checked_status(mut client: runner.client.Client, f: Front) -> Result[String, u16] waits {
+fn checked_status(mut client: runner.client.Client, f: Front) -> Result[String, u16] {
     let head = read_cover(mut client, f.within_ms, window_entry(), Status)?
     match visible_status(head) {
         Some(take status) => Ok(take status),
@@ -19,7 +19,7 @@ fn read_cover[A: codec, R: codec](
     within_ms: u64,
     entry: runner.client.ViewEntry[A, R],
     take arg: A,
-) -> Result[runner.client.Seen[R], u16] waits {
+) -> Result[runner.client.Seen[R], u16] {
     let Ok(sub) = runner.client.subscribe(mut client, entry, take arg, within_ms) else {
         return Error(503u16)
     }
@@ -32,7 +32,7 @@ fn read_tool(
     mut client: runner.client.Client,
     within_ms: u64,
     take ask: lash.ToolRead,
-) -> Result[Option[lash.EntrySlice], u16] waits {
+) -> Result[Option[lash.EntrySlice], u16] {
     let image = read_cover(mut client, within_ms, window_entry(), ReadTool(take ask))?
     let Some(value) = view image.value else {
         return Error(403u16)
@@ -53,7 +53,7 @@ fn read_tool_bytes(
     within_ms: u64,
     at: u64,
     detail: bool,
-) -> Result[Option[Bytes], u16] waits {
+) -> Result[Option[Bytes], u16] {
     let mut raw: Bytes = list.new()
     loop {
         let offset = list.len(raw)
@@ -85,7 +85,7 @@ pub fn tool_entry(
     mut client: runner.client.Client,
     within_ms: u64,
     at: u64,
-) -> Result[lash.Entry, u16] waits {
+) -> Result[lash.Entry, u16] {
     if at == 0u64 {
         return Error(404u16)
     }
@@ -103,7 +103,7 @@ pub fn transcript_line(
     within_ms: u64,
     at: u64,
     take line: lash.View,
-) -> Result[lash.View, u16] waits {
+) -> Result[lash.View, u16] {
     if let ToolEvent(id, name, "", error) = view line {
         let detail = read_tool_bytes(mut client, within_ms, at, true)?
         let entry = lash.decode_tool_result(clone(line), detail) ?=> |_| 503u16
@@ -120,7 +120,7 @@ fn history_page(
     f: Front,
     before: u64,
     lines: u64,
-) -> Result[Page, u16] waits {
+) -> Result[Page, u16] {
     let mut from = lash.page_from(before, lines)
     let cuts = runner.client.query_as_entry(
         code.describe(lash.history_cuts),
@@ -159,7 +159,7 @@ fn history_page(
 fn waits_page(
     mut client: runner.client.Client,
     f: Front,
-) -> Result[List[lash.PendingWait], u16] waits {
+) -> Result[List[lash.PendingWait], u16] {
     let image = read_cover(mut client, f.within_ms, waits_entry(), ())?
     let _ = checked_status(mut client, f)?
     decode_waits(image)
@@ -182,7 +182,7 @@ fn visible_sessions(
     d: lash.gateway.Door,
     f: Front,
     identity: Identity,
-) -> Result[List[u64], u16] waits {
+) -> Result[List[u64], u16] {
     let mut visible: List[u64] = list.new()
     for id in lash.gateway.listing(d) {
         match allowed(d, f, id, identity) {
@@ -198,7 +198,7 @@ fn visible_sessions(
 fn releases_page(
     mut client: runner.client.Client,
     f: Front,
-) -> Result[List[release.FiledProposal], u16] waits {
+) -> Result[List[release.FiledProposal], u16] {
     let codec: std.codec.Codec[release.Proposal] = std.codec.of()
     let entry = runner.client.query_as_entry(
         code.describe(release.dev_proposals),
@@ -229,7 +229,7 @@ fn release_route(
     method: Bytes,
     req: Request,
     mut write: WriteHalf,
-) -> () waits {
+) -> () {
     let Some(entry) = view f.settle else {
         return reply(mut write, f, 404u16, list.new())
     }
@@ -274,7 +274,7 @@ pub type ForkEdge: codec + send {
 fn read_parent(
     mut client: runner.client.Client,
     f: Front,
-) -> Result[Option[lash.ForkParent], u16] waits {
+) -> Result[Option[lash.ForkParent], u16] {
     let entry = runner.client.query_as_entry(
         code.describe(lash.parent_link),
         result.unwrap(lash.parent_slots()),
@@ -296,7 +296,7 @@ fn fork_tree(
     f: Front,
     root: u64,
     identity: Identity,
-) -> Result[List[ForkEdge], u16] waits {
+) -> Result[List[ForkEdge], u16] {
     allowed(d, f, root, identity)?
     let mut children: Map[u64, List[ForkEdge]] = map.new()
     for id in lash.gateway.listing(d) {

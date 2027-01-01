@@ -328,7 +328,7 @@ fn context_size(
     let mut omitted_bytes = 0u64
     let mut omitted_prefix = 0u64
     if estimate.next < end {
-        {
+       {
             let span = entry_in_range(tx, h, estimate.next, end)?
             for (pos, entry) in span {
                 match entry {

@@ -5,7 +5,7 @@ fn browser(
     clock: Clock,
     port: u16,
     credential: Bytes,
-) -> Result[std.http_client.Connection, u64] waits {
+) -> Result[std.http_client.Connection, u64] {
     browser_at(net, clock, port, credential, "/sessions/0/events")
 }
 
@@ -15,7 +15,7 @@ fn browser_at(
     port: u16,
     credential: Bytes,
     target: String,
-) -> Result[std.http_client.Connection, u64] waits {
+) -> Result[std.http_client.Connection, u64] {
     let request = std.http_client.Request(
         method: "GET",
         target: string.from(target),
@@ -48,7 +48,7 @@ fn browser_at(
 fn first_draft(
     mut c: std.http_client.Connection,
     mut dec: std.sse.Decoder,
-) -> Option[lash.preview.Draft] waits {
+) -> Option[lash.preview.Draft] {
     let format: std.json.Format[lash.preview.Draft] = result.unwrap(std.json.interop(IgnoreUnknown))
     let mut chunk: Bytes = list.with_capacity(8192u64)
     loop {
@@ -92,7 +92,7 @@ fn fold_drafts(
     take first: lash.preview.Draft,
     mut rows: List[(u64, Bytes)],
     at: u64,
-) -> u64 waits {
+) -> u64 {
     let snapshot: std.json.Format[
         lash.preview.Draft,
     ] = result.unwrap(std.json.interop(IgnoreUnknown))
@@ -187,7 +187,7 @@ fn answer_rows() -> List[(u64, Bytes)] {
 
 // The turn's model effect reached its granted trigger's terminal record, and that
 // record is on disk once the place is down.
-fn effect_returned(dir: Dir, clock: Clock, random: Random, tasks: Tasks) -> bool waits {
+fn effect_returned(dir: Dir, clock: Clock, random: Random, tasks: Tasks) -> bool {
     let mut db = result.unwrap(store.open(tasks, dir, clock, random, runner.triggers.law_options()))
     let h = result.unwrap(store.bind_declaration(mut db, Open, lash.declare_tables))
     let snap = store.snapshot(db)
@@ -251,7 +251,7 @@ fn preview_run(
     enabled: bool,
     revoke: bool,
     cut: Option[PreviewCut],
-) -> Result[(), u64] waits {
+) -> Result[(), u64] {
     let mut name = string.with_capacity(32u64)
     let root = result.unwrap(host.mkdtemp(parent, mut name))
     let hub = lash.preview.start(tasks, 1048576u64, 4096u64)
@@ -650,7 +650,7 @@ fn preview_run(
 
 // No status, transcript or preview bytes reach a denied Caller. The live run
 // is held after its first draft so the ACL commit alone must end its stream.
-fn ended_without_rows(mut c: std.http_client.Connection) -> bool waits {
+fn ended_without_rows(mut c: std.http_client.Connection) -> bool {
     let mut chunk: Bytes = list.with_capacity(8192u64)
     let mut dec = std.sse.decoder(65536u64)
     loop {
@@ -674,7 +674,7 @@ fn ended_without_rows(mut c: std.http_client.Connection) -> bool waits {
     }
 }
 
-fn denied_history(net: Net, clock: Clock, port: u16, who: Bytes) -> bool waits {
+fn denied_history(net: Net, clock: Clock, port: u16, who: Bytes) -> bool {
     let (
         status,
         page,
@@ -701,7 +701,7 @@ fn test_preview_journal_and_reconnect(
     tasks: Tasks,
     net: Net,
     telemetry: Telemetry,
-) -> Result[(), u64] waits {
+) -> Result[(), u64] {
     preview_run(parent, clock, random, tasks, net, telemetry, 10u64, false, false, None)
         ?=> |n| (100u64 + n)
     preview_run(parent, clock, random, tasks, net, telemetry, 10u64, true, false, None)
@@ -720,7 +720,7 @@ fn test_preview_journal_and_reconnect(
 // draft is the last 16 bytes, at offset 8(i + 1) - 16. A retry replaces the
 // old key before its first delta.
 @test
-fn test_preview_slow_observer_and_retry(tasks: Tasks, clock: Clock) -> Result[(), u64] waits {
+fn test_preview_slow_observer_and_retry(tasks: Tasks, clock: Clock) -> Result[(), u64] {
     let hub = lash.preview.start(tasks, 1048576u64, 16u64)
     let d = lash.preview.door(hub)
     let owner = store.Caller(issuer: 2u8, subject: string.into_bytes("run owner"))
@@ -860,7 +860,7 @@ fn interrupted_preview_model(
     take r: lash.Request,
     cut: PreviewCut,
     mut sink: Option[lash.preview.Source],
-) -> Result[lash.Answer, lash.ModelFault] waits {
+) -> Result[lash.Answer, lash.ModelFault] {
     let n = list.len(r.messages)
     if n > 1u64 {
         // Only a reopened request with the literal expected history earns
@@ -936,7 +936,7 @@ fn interrupted_preview_model(
     provider.answer(take stream)
 }
 
-fn cut_spend(dir: Dir, clock: Clock, random: Random, tasks: Tasks, mode: PreviewCut) -> bool waits {
+fn cut_spend(dir: Dir, clock: Clock, random: Random, tasks: Tasks, mode: PreviewCut) -> bool {
     let mut db = result.unwrap(store.open(tasks, dir, clock, random, runner.triggers.law_options()))
     let h = result.unwrap(store.bind_declaration(mut db, Open, lash.declare_tables))
     let rd = result.unwrap(store.reader(db))

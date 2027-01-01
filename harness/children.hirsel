@@ -256,7 +256,7 @@ fn authorize_child_dispatch[G: send, App: inert + send](
     h: Handles,
     a: Agent[G, App],
     key: EffectKey,
-) -> bool waits {
+) -> bool {
     if let None = h.children {
         return true
     }

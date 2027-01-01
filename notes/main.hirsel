@@ -360,7 +360,7 @@ fn bound_caller(
 }
 
 // ---- Outside tools: they run in a worker, off the write lock ----
-fn clock_tool(g: Grants, take args: Bytes) -> Result[Bytes, lash.Fault] waits {
+fn clock_tool(g: Grants, take args: Bytes) -> Result[Bytes, lash.Fault] {
     if let Some(child) = view g.place_session {
         if lash.session_model(child) == "scripted" && args == b"{\"pause\":true}" {
             std.clock.sleep_ns(g.clock, 4000000000u64)
@@ -370,7 +370,7 @@ fn clock_tool(g: Grants, take args: Bytes) -> Result[Bytes, lash.Fault] waits {
 }
 
 // Asks the helper place and returns its final answer.
-fn summarize(g: Grants, take args: Bytes) -> Result[Bytes, lash.Fault] waits {
+fn summarize(g: Grants, take args: Bytes) -> Result[Bytes, lash.Fault] {
     let line = text_arg(args, "text")?
     let (
         reply,
@@ -574,7 +574,7 @@ fn provider_script(
 }
 
 // Three rounds, chosen by how many tool results the request carries.
-fn scripted_model(g: Grants, take r: lash.Request) -> Result[lash.Answer, lash.ModelFault] waits {
+fn scripted_model(g: Grants, take r: lash.Request) -> Result[lash.Answer, lash.ModelFault] {
     let class = option.is_some(g.place_session)
     let test_script = class
         || match g.stream {
@@ -755,7 +755,7 @@ fn scripted_release(r: lash.Request) -> Option[(bool, Option[String])] {
     }
 }
 
-fn preview_step(step: Client[Client[()]]) -> Result[(), lash.ModelFault] waits {
+fn preview_step(step: Client[Client[()]]) -> Result[(), lash.ModelFault] {
     let (
         reply,
         replied,
@@ -773,7 +773,7 @@ fn scripted_stream(
     g: Grants,
     take request: lash.Request,
     mut sink: Option[lash.preview.Source],
-) -> Result[lash.Answer, lash.ModelFault] waits {
+) -> Result[lash.Answer, lash.ModelFault] {
     let answer = scripted_model(g, take request)?
     if answer.text == "Completion should be cancelled" {
         if let Some(mut p) = sink {
@@ -830,7 +830,7 @@ fn model(
     g: Grants,
     take request: lash.Request,
     mut draft: Option[lash.preview.Source],
-) -> Result[lash.Answer, lash.ModelFault] waits {
+) -> Result[lash.Answer, lash.ModelFault] {
     if option.is_some(g.live) {
         return Error(Rejected("the live provider requires its bound protocol"))
     }
@@ -854,7 +854,7 @@ fn live_send(
     g: Grants,
     take body: lash.provider.Prepared,
     mut draft: Option[lash.preview.Source],
-) -> Result[lash.Answer, lash.ModelFault] waits {
+) -> Result[lash.Answer, lash.ModelFault] {
     let Some(live) = view g.live else {
         return Error(Rejected("the session has no live model"))
     }
@@ -915,7 +915,7 @@ fn effect(
     _snapshot: store.Snapshot,
     caller: store.Caller,
     take key: lash.EffectKey,
-) -> Result[lash.Worked, Capacity] waits {
+) -> Result[lash.Worked, Capacity] {
     let mut target: Option[lash.preview.Target] = None
     if let Some(d) = view g.stream {
         target = Some(lash.preview.producer_target(d.door, d.group, g.clock))
@@ -1205,7 +1205,7 @@ fn helper_model(
     g: HelperGrants,
     take r: lash.Request,
     mut draft: Option[lash.preview.Source],
-) -> Result[lash.Answer, lash.ModelFault] waits {
+) -> Result[lash.Answer, lash.ModelFault] {
     let mut last = string.new()
     for e in r.messages {
         if let User(t) = e {
@@ -1262,7 +1262,7 @@ fn helper_effect(
     _snapshot: store.Snapshot,
     caller: store.Caller,
     take key: lash.EffectKey,
-) -> Result[lash.Worked, Capacity] waits {
+) -> Result[lash.Worked, Capacity] {
     lash.effect(
         g.context,
         g.handles,
@@ -1304,7 +1304,7 @@ fn helper_place(
 // submits the text, runs the place until it is idle and reads the answer.
 pub type HelperAsk: cross = Summarize(Shared[String], Client[Option[Shared[Bytes]]])
 
-pub fn summarize_service(take inbox: Inbox[HelperAsk]) waits {
+pub fn summarize_service(take inbox: Inbox[HelperAsk]) {
     while let Ok(take ask) = conn.receive(inbox) {
         let Summarize(take line, reply) = take ask
         let result = string.into_bytes(first_sentence(line))
@@ -1377,7 +1377,7 @@ fn helper_settings(
     )
 }
 
-fn helper_ask(seed: HelperSeed, n: u64, take line: String) -> Result[String, String] waits {
+fn helper_ask(seed: HelperSeed, n: u64, take line: String) -> Result[String, String] {
     let mut db = match store.open(seed.tasks, seed.dir, seed.clock, seed.random, options()) {
         Ok(take v) => take v,
         Error(_) => return Error("helper: open")
@@ -1463,7 +1463,7 @@ fn helper_ask(seed: HelperSeed, n: u64, take line: String) -> Result[String, Str
     answer
 }
 
-pub fn helper_service(take seed: HelperSeed) -> () waits {
+pub fn helper_service(take seed: HelperSeed) -> () {
     let mut n = 0u64
     while let Ok(take ask) = conn.receive(seed.inbox) {
         let Summarize(take line, reply) = take ask
@@ -1491,7 +1491,7 @@ pub fn wire() -> runner.WireConfig {
 // timer, so `operate` returns.
 fn until_idle[G: send, H: shareable + inert + send, S: send](
     take config: runner.PlaceConfig[G, H, S, ()],
-) -> Result[(), String] waits {
+) -> Result[(), String] {
     let (stop, stopped): (Sender[()], Receiver[()]) = channel.new(1u64)
     let Ok(status) = runner.status_root() else {
         return Error("place: status")
@@ -1628,11 +1628,11 @@ fn place_settings(
 }
 
 // ---- printing ----
-fn say(out: Stdout, s: String) -> () waits {
+fn say(out: Stdout, s: String) -> () {
     let _ = stdout.write(out, s)
 }
 
-pub fn emit(out: Stdout, take head: String, rest: String) -> () waits {
+pub fn emit(out: Stdout, take head: String, rest: String) -> () {
     let mut s = take head
     string.push(mut s, rest)
     string.push(mut s, "\n")
@@ -1649,7 +1649,7 @@ fn args_text(p: lash.Payload) -> String {
     }
 }
 
-fn show_entry(out: Stdout, e: lash.Entry) -> () waits {
+fn show_entry(out: Stdout, e: lash.Entry) -> () {
     match e {
         User(t) => emit(out, "  user: ", t),
         Assistant(a) => {
@@ -1686,7 +1686,7 @@ fn show_entry(out: Stdout, e: lash.Entry) -> () waits {
     }
 }
 
-pub fn quit(out: Stdout, why: String) -> Result[(), Exit] waits {
+pub fn quit(out: Stdout, why: String) -> Result[(), Exit] {
     emit(out, "notes: ", why)
     Error(Exit(status: 1u8))
 }
@@ -1695,7 +1695,7 @@ const LIVE_GRANT_BYTES: u64 = 4194304u64
 
 pub const HTTP_MS: u64 = 5000u64
 
-pub fn count(out: Stdout, label: String, value: u64) -> () waits {
+pub fn count(out: Stdout, label: String, value: u64) -> () {
     let mut text = string.new()
     string.push(mut text, "\(value)")
     emit(out, string.from(label), text)
@@ -1708,7 +1708,7 @@ fn seed_place(
     random: Random,
     tasks: Tasks,
     prompt: String,
-) -> Result[(), String] waits {
+) -> Result[(), String] {
     let mut db = match store.open(tasks, dir, clock, random, options()) {
         Ok(take v) => take v,
         Error(_) => return Error("open")
@@ -1764,7 +1764,7 @@ fn approve(
     clock: Clock,
     random: Random,
     tasks: Tasks,
-) -> Result[(), String] waits {
+) -> Result[(), String] {
     let mut db = match store.open(tasks, dir, clock, random, options()) {
         Ok(take v) => take v,
         Error(_) => return Error("open")
@@ -1837,7 +1837,7 @@ fn report(
     clock: Clock,
     random: Random,
     tasks: Tasks,
-) -> Result[(), String] waits {
+) -> Result[(), String] {
     let Ok(take opened) = store.open(tasks, dir, clock, random, options()) else {
         return Error("open")
     }
@@ -1902,7 +1902,7 @@ pub fn main(
     tasks: Tasks,
     net: Net,
     telemetry: Telemetry,
-) -> Result[(), Exit] waits {
+) -> Result[(), Exit] {
     let prompt = "The team meeting moved to Thursday. Please note it and tidy up."
     let mut parent_name = string.with_capacity(32u64)
     let Ok(parent) = host.mkdtemp(data, mut parent_name) else {

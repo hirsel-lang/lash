@@ -108,7 +108,7 @@ fn request_after_tool(r: lash.Request) -> bool {
     false
 }
 
-fn model_service(take inbox: Receiver[ModelAsk]) -> () waits {
+fn model_service(take inbox: Receiver[ModelAsk]) -> () {
     let mut asked = 0u64
     while let Ok(take request) = channel.receive(inbox) {
         match take request {
@@ -132,7 +132,7 @@ type ToolSeed: send {
 
 // The first call is seen and then held forever: its reply never comes, as
 // if the process died while the call was in flight.
-fn tool_service(take seed: ToolSeed) -> () waits {
+fn tool_service(take seed: ToolSeed) -> () {
     let ToolSeed(inbox: take inbox, seen: take seen, hold: hold) = take seed
     let mut mutations: List[Bytes] = list.new()
     let mut held: List[Sender[Bytes]] = list.new()
@@ -197,7 +197,7 @@ fn scripted_model(
     g: Grants,
     take r: lash.Request,
     mut draft: Option[lash.preview.Source],
-) -> Result[lash.Answer, lash.ModelFault] waits {
+) -> Result[lash.Answer, lash.ModelFault] {
     let (
         reply,
         replied,
@@ -214,7 +214,7 @@ fn scripted_model(
     }
 }
 
-fn bump(g: Grants, take args: Bytes) -> Result[Bytes, lash.Fault] waits {
+fn bump(g: Grants, take args: Bytes) -> Result[Bytes, lash.Fault] {
     let (reply, replied): (Sender[Bytes], Receiver[Bytes]) = channel.new(1u64)
     if let Error(_) = channel.send(g.tool, Run(take args, take reply)) {
         return Error(Unavailable)
@@ -253,7 +253,7 @@ fn effect(
     _snapshot: store.Snapshot,
     caller: store.Caller,
     take key: lash.EffectKey,
-) -> Result[lash.Worked, Capacity] waits {
+) -> Result[lash.Worked, Capacity] {
     let Some(ctx) = view g.context else {
         fail("only an attempt's G reaches an effect; a bind's G has no trigger context")
     }
@@ -285,7 +285,7 @@ fn place(mut r: runner.Registry[Grants, lash.Handles]) -> Result[(), runner.Regi
 }
 
 // One user message, committed before any place runs.
-fn seed_session(dir: Dir, clock: Clock, random: Random, tasks: Tasks) -> () waits {
+fn seed_session(dir: Dir, clock: Clock, random: Random, tasks: Tasks) -> () {
     seed_with(dir, clock, random, tasks, crash_agent(), result.unwrap(wired()))
 }
 
@@ -298,7 +298,7 @@ fn seed_with(
     tasks: Tasks,
     a: lash.Agent[Grants, ()],
     w: lash.Wiring,
-) -> () waits {
+) -> () {
     let mut db = result.unwrap(store.open(tasks, dir, clock, random, runner.triggers.law_options()))
     let h = result.unwrap(store.bind_declaration(mut db, Migrate, lash.declare_tables))
     let ran = store.run(
@@ -327,13 +327,13 @@ fn seed_with(
     result.unwrap(store.close(take db))
 }
 
-fn model_asked(s: Services) -> u64 waits {
+fn model_asked(s: Services) -> u64 {
     let (reply, replied): (Sender[u64], Receiver[u64]) = channel.new(1u64)
     result.unwrap(channel.send(s.model, Asked(take reply)))
     result.unwrap(channel.receive(replied))
 }
 
-fn tool_ran(s: Services) -> u64 waits {
+fn tool_ran(s: Services) -> u64 {
     let (reply, replied): (Sender[u64], Receiver[u64]) = channel.new(1u64)
     result.unwrap(channel.send(s.tool, Ran(take reply)))
     result.unwrap(channel.receive(replied))
@@ -437,7 +437,7 @@ pub fn law_once_tool_crash(
     tasks: Tasks,
     net: Net,
     telemetry: Telemetry,
-) -> bool waits {
+) -> bool {
     let mut name = string.with_capacity(32u64)
     let dir = result.unwrap(host.mkdtemp(parent, mut name))
     seed_session(dir, clock, random, tasks)
@@ -540,7 +540,7 @@ fn test_once_tool_crash(
     tasks: Tasks,
     net: Net,
     telemetry: Telemetry,
-) -> Result[(), ()] waits {
+) -> Result[(), ()] {
     if law_once_tool_crash(parent, clock, random, tasks, net, telemetry) {
         Ok(())
     } else {
@@ -550,7 +550,7 @@ fn test_once_tool_crash(
 
 // ---- journal bytes ----
 // A session with `n` earlier entries, each a 200-byte user line, and no run.
-fn history(dir: Dir, clock: Clock, random: Random, tasks: Tasks, n: u64) -> store.Db waits {
+fn history(dir: Dir, clock: Clock, random: Random, tasks: Tasks, n: u64) -> store.Db {
     let mut db = result.unwrap(store.open(tasks, dir, clock, random, runner.triggers.law_options()))
     let h = result.unwrap(store.bind_declaration(mut db, Migrate, lash.declare_tables))
     let filled = store.run(
@@ -586,7 +586,7 @@ fn history(dir: Dir, clock: Clock, random: Random, tasks: Tasks, n: u64) -> stor
 
 // The bytes one submit transaction writes: the key and value of every row it
 // changed, from the store's own diff of the snapshots around it.
-fn round_bytes(dir: Dir, clock: Clock, random: Random, tasks: Tasks, n: u64) -> u64 waits {
+fn round_bytes(dir: Dir, clock: Clock, random: Random, tasks: Tasks, n: u64) -> u64 {
     let mut db = history(dir, clock, random, tasks, n)
     let h = result.unwrap(store.bind_declaration(mut db, Open, lash.declare_tables))
     let w = result.unwrap(wired())
@@ -635,7 +635,7 @@ pub fn law_round_bytes_bounded(
     clock: Clock,
     random: Random,
     tasks: Tasks,
-) -> bool waits {
+) -> bool {
     let mut small_name = string.with_capacity(32u64)
     let small = result.unwrap(host.mkdtemp(parent, mut small_name))
     let mut large_name = string.with_capacity(32u64)
@@ -662,7 +662,7 @@ fn test_round_bytes_bounded(
     net: Net,
     telemetry: Telemetry,
     seed_grant: Env,
-) -> Result[(), ()] waits {
+) -> Result[(), ()] {
     if law_round_bytes_bounded(parent, clock, random, tasks)
         && law_blob_results(
             parent,
@@ -731,7 +731,7 @@ fn logged(
     random: Random,
     tasks: Tasks,
     log: List[lash.Entry],
-) -> store.Db waits {
+) -> store.Db {
     let mut db = result.unwrap(store.open(tasks, dir, clock, random, runner.triggers.law_options()))
     let h = result.unwrap(store.bind_declaration(mut db, Migrate, lash.declare_tables))
     let ran = store.run(
@@ -781,7 +781,7 @@ fn bytes_of[A: codec](a: A) -> Bytes {
     take raw
 }
 
-fn exported(mut db: store.Db, upto: u64) -> Result[lash.Prefix, lash.Refused] waits {
+fn exported(mut db: store.Db, upto: u64) -> Result[lash.Prefix, lash.Refused] {
     let h = result.unwrap(store.bind_declaration(mut db, Open, lash.declare_tables))
     lash.export(result.unwrap(store.reader(db)), store.snapshot(db), h, upto)
 }
@@ -797,7 +797,7 @@ pub fn law_fork_shares_prefix(
     clock: Clock,
     random: Random,
     tasks: Tasks,
-) -> u64 waits {
+) -> u64 {
     let mut from_name = string.with_capacity(32u64)
     let from = result.unwrap(host.mkdtemp(parent, mut from_name))
     let mut to_name = string.with_capacity(32u64)
@@ -955,7 +955,7 @@ fn test_fork_shares_prefix(
     clock: Clock,
     random: Random,
     tasks: Tasks,
-) -> Result[(), u64] waits {
+) -> Result[(), u64] {
     // The law answers the first check that failed, or 0.
     let bad = law_fork_shares_prefix(parent, clock, random, tasks)
     if bad == 0u64 {
@@ -1021,7 +1021,7 @@ pub fn law_gates_fold_by_maximum(
     clock: Clock,
     random: Random,
     tasks: Tasks,
-) -> bool waits {
+) -> bool {
     let mut name = string.with_capacity(32u64)
     let dir = result.unwrap(host.mkdtemp(parent, mut name))
     let mut db = fresh(dir, clock, random, tasks)
@@ -1091,7 +1091,7 @@ fn test_gates_fold_by_maximum(
     clock: Clock,
     random: Random,
     tasks: Tasks,
-) -> Result[(), ()] waits {
+) -> Result[(), ()] {
     if law_gates_fold_by_maximum(parent, clock, random, tasks) {
         Ok(())
     } else {
@@ -1158,11 +1158,11 @@ fn answered(
     random: Random,
     tasks: Tasks,
     take call: lash.Call,
-) -> store.Db waits {
+) -> store.Db {
     answered_with(dir, clock, random, tasks, take call)
 }
 
-fn kick(mut db: store.Db, a: lash.Agent[Grants, ()]) -> () waits {
+fn kick(mut db: store.Db, a: lash.Agent[Grants, ()]) -> () {
     let h = result.unwrap(store.bind_declaration(mut db, Open, lash.declare_tables))
     let w = result.unwrap(wired())
     let ran = store.run(
@@ -1180,7 +1180,7 @@ fn kick(mut db: store.Db, a: lash.Agent[Grants, ()]) -> () waits {
     }
 }
 
-fn waking(mut db: store.Db, a: lash.Agent[Grants, ()], take wake: lash.Wake) -> () waits {
+fn waking(mut db: store.Db, a: lash.Agent[Grants, ()], take wake: lash.Wake) -> () {
     let h = result.unwrap(store.bind_declaration(mut db, Open, lash.declare_tables))
     let w = result.unwrap(wired())
     let ran = store.run(
@@ -1203,7 +1203,7 @@ fn deciding(
     a: lash.Agent[Grants, ()],
     who: store.Caller,
     take d: lash.Decision,
-) -> Result[lash.Ruling, lash.Refused] waits {
+) -> Result[lash.Ruling, lash.Refused] {
     let h = result.unwrap(store.bind_declaration(mut db, Open, lash.declare_tables))
     let w = result.unwrap(wired())
     let ran = store.run(
@@ -1228,7 +1228,7 @@ fn deciding(
     }
 }
 
-fn member(mut db: store.Db) -> lash.EffectPhase waits {
+fn member(mut db: store.Db) -> lash.EffectPhase {
     let h = result.unwrap(store.bind_declaration(mut db, Open, lash.declare_tables))
     let key = lash.EffectKey(run: 0u64, round: 0u64, kind: lash.TOOL, ordinal: 0u64)
     let Some(
@@ -1260,7 +1260,7 @@ pub fn law_approval_bound_to_arguments(
     clock: Clock,
     random: Random,
     tasks: Tasks,
-) -> bool waits {
+) -> bool {
     let mut name = string.with_capacity(32u64)
     let dir = result.unwrap(host.mkdtemp(parent, mut name))
     let mut hold_only: List[u8] = list.new()
@@ -1379,7 +1379,7 @@ fn test_approval_bound_to_arguments(
     clock: Clock,
     random: Random,
     tasks: Tasks,
-) -> Result[(), ()] waits {
+) -> Result[(), ()] {
     if law_approval_bound_to_arguments(parent, clock, random, tasks) {
         Ok(())
     } else {
@@ -1395,7 +1395,7 @@ fn inside_case(
     random: Random,
     tasks: Tasks,
     kind: u8,
-) -> (bool, lash.EffectPhase) waits {
+) -> (bool, lash.EffectPhase) {
     let mut name = string.with_capacity(32u64)
     let dir = result.unwrap(host.mkdtemp(parent, mut name))
     let mut a = crash_agent()
@@ -1446,7 +1446,7 @@ pub fn law_inside_rolls_back_on_error(
     clock: Clock,
     random: Random,
     tasks: Tasks,
-) -> bool waits {
+) -> bool {
     let (kept_row, ok_phase) = inside_case(parent, clock, random, tasks, 0u8)
     let (bad_row, bad_phase) = inside_case(parent, clock, random, tasks, 1u8)
     let (spun_row, spun_phase) = inside_case(parent, clock, random, tasks, 2u8)
@@ -1522,7 +1522,7 @@ fn test_inside_rolls_back_on_error(
     clock: Clock,
     random: Random,
     tasks: Tasks,
-) -> Result[(), ()] waits {
+) -> Result[(), ()] {
     if law_inside_rolls_back_on_error(parent, clock, random, tasks)
         && check_mixed_round(parent, clock, random, tasks) {
         Ok(())
@@ -1590,7 +1590,7 @@ fn put_shows(mut tx: store.Tx, h: lash.Handles, k: u64, s: Shows) -> Result[(), 
     }
 }
 
-fn fresh(dir: Dir, clock: Clock, random: Random, tasks: Tasks) -> store.Db waits {
+fn fresh(dir: Dir, clock: Clock, random: Random, tasks: Tasks) -> store.Db {
     let mut db = result.unwrap(store.open(tasks, dir, clock, random, runner.triggers.law_options()))
     let h = result.unwrap(store.bind_declaration(mut db, Migrate, lash.declare_tables))
     let filled = store.run(
@@ -1644,7 +1644,7 @@ fn prepared(
     round: u64,
     take shows: List[Shows],
     narrow: bool,
-) -> Prepared waits {
+) -> Prepared {
     let h = result.unwrap(store.bind_declaration(mut db, Open, lash.declare_tables))
     let before = option
         .unwrap(result
@@ -1754,7 +1754,7 @@ pub fn law_system_patches_fold_to_sections(
     clock: Clock,
     random: Random,
     tasks: Tasks,
-) -> u64 waits {
+) -> u64 {
     let mut name = string.with_capacity(32u64)
     let dir = result.unwrap(host.mkdtemp(parent, mut name))
     let mut db = fresh(dir, clock, random, tasks)
@@ -1840,7 +1840,7 @@ fn test_system_patches_fold_to_sections(
     clock: Clock,
     random: Random,
     tasks: Tasks,
-) -> Result[(), u64] waits {
+) -> Result[(), u64] {
     // The law answers the first step whose request or patch is wrong, or 0.
     let bad = law_system_patches_fold_to_sections(parent, clock, random, tasks)
     if bad == 0u64 {
@@ -1888,7 +1888,7 @@ pub fn law_reactions_commit_with_entry(
     clock: Clock,
     random: Random,
     tasks: Tasks,
-) -> bool waits {
+) -> bool {
     let mut name = string.with_capacity(32u64)
     let dir = result.unwrap(host.mkdtemp(parent, mut name))
     let mut db = result.unwrap(store.open(tasks, dir, clock, random, runner.triggers.law_options()))
@@ -1978,7 +1978,7 @@ fn test_reactions_commit_with_entry(
     clock: Clock,
     random: Random,
     tasks: Tasks,
-) -> Result[(), ()] waits {
+) -> Result[(), ()] {
     if law_reactions_commit_with_entry(parent, clock, random, tasks) {
         Ok(())
     } else {
@@ -2021,7 +2021,7 @@ fn hold_case(
     tasks: Tasks,
     hold_ms: u64,
     timer: bool,
-) -> (bool, Result[lash.Ruling, lash.Refused], lash.EffectPhase) waits {
+) -> (bool, Result[lash.Ruling, lash.Refused], lash.EffectPhase) {
     let mut name = string.with_capacity(32u64)
     let dir = result.unwrap(host.mkdtemp(parent, mut name))
     let mut hold_only: List[u8] = list.new()
@@ -2051,7 +2051,7 @@ pub fn law_late_decisions_lapse(
     clock: Clock,
     random: Random,
     tasks: Tasks,
-) -> bool waits {
+) -> bool {
     let (before_1, ruling_1, after_1) = hold_case(parent, clock, random, tasks, 0u64, false)
     let late = !before_1
         && match ruling_1 {
@@ -2095,7 +2095,7 @@ fn test_late_decisions_lapse(
     clock: Clock,
     random: Random,
     tasks: Tasks,
-) -> Result[(), ()] waits {
+) -> Result[(), ()] {
     if law_late_decisions_lapse(parent, clock, random, tasks) {
         Ok(())
     } else {
@@ -2130,7 +2130,7 @@ fn park(
     Ok(Later)
 }
 
-fn resuming(mut db: store.Db, a: lash.Agent[Grants, ()], take out: String) -> lash.Filed waits {
+fn resuming(mut db: store.Db, a: lash.Agent[Grants, ()], take out: String) -> lash.Filed {
     let h = result.unwrap(store.bind_declaration(mut db, Open, lash.declare_tables))
     let w = result.unwrap(wired())
     let key = lash.EffectKey(run: 0u64, round: 0u64, kind: lash.TOOL, ordinal: 0u64)
@@ -2172,7 +2172,7 @@ pub fn law_parked_call_resumes_once(
     clock: Clock,
     random: Random,
     tasks: Tasks,
-) -> bool waits {
+) -> bool {
     let mut name = string.with_capacity(32u64)
     let dir = result.unwrap(host.mkdtemp(parent, mut name))
     let mut a = crash_agent()
@@ -2268,7 +2268,7 @@ fn test_parked_call_resumes_once(
     clock: Clock,
     random: Random,
     tasks: Tasks,
-) -> Result[(), ()] waits {
+) -> Result[(), ()] {
     if law_parked_call_resumes_once(parent, clock, random, tasks) {
         Ok(())
     } else {
@@ -2415,7 +2415,7 @@ fn matrix_effect(
     _snapshot: store.Snapshot,
     caller: store.Caller,
     take key: lash.EffectKey,
-) -> Result[lash.Worked, Capacity] waits {
+) -> Result[lash.Worked, Capacity] {
     let Some(ctx) = view g.context else {
         fail("only an attempt's G reaches an effect; a bind's G has no trigger context")
     }
@@ -2481,7 +2481,7 @@ type MatrixModel: send {
     scenario: MatrixScenario
 }
 
-fn matrix_model(take seed: MatrixModel) -> () waits {
+fn matrix_model(take seed: MatrixModel) -> () {
     let MatrixModel(inbox: take inbox, scenario) = take seed
     let mut asked = 0u64
     while let Ok(take request) = channel.receive(inbox) {
@@ -2507,7 +2507,7 @@ fn matrix_model(take seed: MatrixModel) -> () waits {
 }
 
 // A tool that always answers, so the first life reaches every later boundary.
-fn answering_tools(take inbox: Receiver[ToolAsk]) -> () waits {
+fn answering_tools(take inbox: Receiver[ToolAsk]) -> () {
     let mut ran = 0u64
     while let Ok(take request) = channel.receive(inbox) {
         match take request {
@@ -2530,7 +2530,7 @@ type Mount: send {
     clock: Clock
 }
 
-fn mounted(take m: Mount) -> (std.sim.fs.Fs, std.sim.world.Plan) waits {
+fn mounted(take m: Mount) -> (std.sim.fs.Fs, std.sim.world.Plan) {
     let Mount(fs: take image, plan: take scripted, port: take port, clock) = take m
     let mut fs = take image
     let mut plan = take scripted
@@ -2559,7 +2559,7 @@ fn mount(
 fn unmount(
     take d: Dir,
     take server: Task[(std.sim.fs.Fs, std.sim.world.Plan)],
-) -> (std.sim.fs.Fs, std.sim.world.Plan) waits {
+) -> (std.sim.fs.Fs, std.sim.world.Plan) {
     drop(take d)
     result.unwrap(task.join(take server))
 }
@@ -2580,7 +2580,7 @@ fn blob_bytes(size: u64) -> Bytes {
     take body
 }
 
-fn blob_tools(take inbox: Receiver[ToolAsk]) waits {
+fn blob_tools(take inbox: Receiver[ToolAsk]) {
     let mut ran = 0u64
     while let Ok(take req) = channel.receive(inbox) {
         match take req {
@@ -2619,7 +2619,7 @@ fn blob_fixture(
     random: Random,
     capacity: u64,
     seed: u64,
-) -> (BlobFixture, Task[s3.sim.Report]) waits {
+) -> (BlobFixture, Task[s3.sim.Report]) {
     let address = std.net.localhost(8080u16)
     let mut network = std.sim.net.new(std.sim.net.defaults())
     let mut ips: List[Ip] = list.new()
@@ -2698,7 +2698,7 @@ fn blob_fixture(
     )
 }
 
-fn blob_client(f: BlobFixture) -> Result[s3.Client, lash.Fault] waits {
+fn blob_client(f: BlobFixture) -> Result[s3.Client, lash.Fault] {
     let bucket = s3.Bucket(
         endpoint: "http://s3.test:8080",
         aws_region: "us-east-1",
@@ -2741,7 +2741,7 @@ fn blob_client(f: BlobFixture) -> Result[s3.Client, lash.Fault] waits {
     }
 }
 
-fn stage_blob(g: Grants, take body: Bytes) -> Result[lash.BlobRef, lash.Fault] waits {
+fn stage_blob(g: Grants, take body: Bytes) -> Result[lash.BlobRef, lash.Fault] {
     let Some(f) = view g.blobs else {
         return Error(TooLarge)
     }
@@ -2802,7 +2802,7 @@ type FirstBlobLife: send {
     checkpoint: Sender[BlobCut]
 }
 
-fn first_blob_life(take start: FirstBlobLife) waits {
+fn first_blob_life(take start: FirstBlobLife) {
     let FirstBlobLife(life: take life, checkpoint: take at) = take start
     let _ = live(take life)
     let _ = channel.send(at, PlaceEnded)
@@ -2814,7 +2814,7 @@ fn stored_blob(
     random: Random,
     tasks: Tasks,
     cut: bool,
-) -> Option[lash.BlobRef] waits {
+) -> Option[lash.BlobRef] {
     let mut db = result.unwrap(store.open(tasks, dir, clock, random, runner.triggers.law_options()))
     let h = result.unwrap(store.bind_declaration(mut db, Open, lash.declare_tables))
     let snap = store.snapshot(db)
@@ -2894,7 +2894,7 @@ fn stored_blob(
     }
 }
 
-fn check_blob(f: BlobFixture, reference: lash.BlobRef) -> bool waits {
+fn check_blob(f: BlobFixture, reference: lash.BlobRef) -> bool {
     let mut client = result.unwrap(blob_client(f))
     let until = s3.deadline_after_ms(client, 1000u64)
     let inline = result
@@ -2934,7 +2934,7 @@ type KeepServer: send {
     stop: Receiver[()]
 }
 
-fn keep_blob_server(take input: KeepServer) waits {
+fn keep_blob_server(take input: KeepServer) {
     let KeepServer(world: take world, real, stop: take stop) = take input
     let mut idle = take world
     loop {
@@ -2964,7 +2964,7 @@ fn check_peer_prompt(
     h: lash.Handles,
     take request: lash.Request,
     take step: ScriptedStep,
-) -> bool waits {
+) -> bool {
     let (peer, model, tools) = open_peer(tasks, [take step], 1048576u64)
     let grants = result.unwrap(bind_grants(peer, h, ()))
     let mut sink: Option[lash.preview.Source] = None
@@ -2989,7 +2989,7 @@ fn fixture_status(
     Ok(())
 }
 
-fn read_fixture_status(db: store.Db, h: lash.Handles, row: u64) -> String waits {
+fn read_fixture_status(db: store.Db, h: lash.Handles, row: u64) -> String {
     match result
         .unwrap(store.get(result.unwrap(store.reader(db)), store.snapshot(db), h.views, row)) {
         Some(Status(text)) => clone(text),
@@ -3036,7 +3036,7 @@ fn tool_answer(calls: List[lash.Call]) -> lash.Entry {
     ))
 }
 
-fn check_mixed_round(parent: Dir, clock: Clock, random: Random, tasks: Tasks) -> bool waits {
+fn check_mixed_round(parent: Dir, clock: Clock, random: Random, tasks: Tasks) -> bool {
     let mut name = string.with_capacity(32u64)
     let dir = result.unwrap(host.mkdtemp(parent, mut name))
     let mut calls: List[lash.Call] = list.new()

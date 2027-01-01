@@ -74,7 +74,7 @@ const PAGE_LINES_MAX: u64 = 256u64
 // `narrow`. Each connection's task spends `conn_bytes`, which must hold a wire client.
 pub type Front: send {
     bind: StaticFn[
-        fn((), Bytes) -> Result[runner.BindAnswer[runner.BoundCaller], runner.BindRefusal] waits,
+        fn((), Bytes) -> Result[runner.BindAnswer[runner.BoundCaller], runner.BindRefusal],
     ],
     bind_bytes: u64,
     bind_steps: u64,
@@ -162,7 +162,7 @@ fn turned(why: lash.gateway.Refused) -> u16 {
     }
 }
 
-fn creation_refused(mut w: WriteHalf, f: Front, why: lash.gateway.Refused) -> () waits {
+fn creation_refused(mut w: WriteHalf, f: Front, why: lash.gateway.Refused) -> () {
     let body = match why {
         CatalogFull => b"{\"error\":\"catalog_full\"}",
         gateway.Unknown
@@ -186,7 +186,7 @@ fn reach(
     identity: Identity,
     resume: Option[runner.wire_client.Resume],
     wake: bool,
-) -> Result[Option[runner.client.Client], u16] waits {
+) -> Result[Option[runner.client.Client], u16] {
     let until = deadline_ms(f.clock, f.within_ms)
     let mut backoff_ms = RECONNECT_MS
     loop {
@@ -250,7 +250,7 @@ pub fn connect_reader(
     f: Front,
     id: u64,
     take credential: Bytes,
-) -> Result[runner.client.Client, u16] waits {
+) -> Result[runner.client.Client, u16] {
     let identity = bind_identity(f, take credential) ?=> |_| 403u16
     let Some(take client) = reach(d, f, id, identity, None, true)? else {
         return Error(404u16)
@@ -278,7 +278,7 @@ fn request_position(req: Request, caller: store.Caller) -> Result[runner.wire_cl
     Ok(runner.wire_client.Resume(caller: clone(caller), stream: stream, next: p))
 }
 
-fn bearer(f: Front, req: Request) -> Result[Identity, runner.BindRefusal] waits {
+fn bearer(f: Front, req: Request) -> Result[Identity, runner.BindRefusal] {
     let Some(auth) = field(req, "authorization") else {
         return Error(Rejected)
     }
@@ -292,7 +292,7 @@ fn bearer(f: Front, req: Request) -> Result[Identity, runner.BindRefusal] waits 
     bind_identity(f, take credential)
 }
 
-fn bind_identity(f: Front, take credential: Bytes) -> Result[Identity, runner.BindRefusal] waits {
+fn bind_identity(f: Front, take credential: Bytes) -> Result[Identity, runner.BindRefusal] {
     let runner.BoundCaller(
         caller: take caller,
         ..,
@@ -319,7 +319,7 @@ fn call_place[A: codec, R: codec](
     at: runner.wire_client.Resume,
     e: runner.client.Callee[A, Result[R, lash.Refused]],
     take a: A,
-) -> PlaceCall[R] waits {
+) -> PlaceCall[R] {
     let mut client = match reach(d, f, id, identity, Some(clone(at)), true) {
         Ok(take opened) => option.unwrap(take opened),
         Error(code) => return Uncommitted(code),
@@ -396,7 +396,7 @@ fn follow_from(
     identity: Identity,
     tail: u64,
     mut first: Option[u64],
-) -> Result[Option[Following], u16] waits {
+) -> Result[Option[Following], u16] {
     let Some(take opened) = reach(d, f, id, identity, None, wake)? else {
         return Ok(None)
     }
@@ -474,14 +474,14 @@ fn follow_from(
     )))
 }
 
-fn send_out(mut w: WriteHalf, f: Front, take out: Bytes) -> bool waits {
+fn send_out(mut w: WriteHalf, f: Front, take out: Bytes) -> bool {
     match std.http.write_wire(mut w, out, list.new(), f.clock, deadline_ms(f.clock, f.within_ms)) {
         Ok(()) => true,
         Error(_) => false
     }
 }
 
-fn beat(mut w: WriteHalf, f: Front) -> bool waits {
+fn beat(mut w: WriteHalf, f: Front) -> bool {
     let mut buffer = std.sse.buffer(16u64)
     if let Error(_) = std.sse.comment(mut buffer, "beat") {
         return false
@@ -527,7 +527,7 @@ fn send_status(
     f: Front,
     status: String,
     mut sent: Map[u64, Bytes],
-) -> bool waits {
+) -> bool {
     let raw = string.as_bytes(status)
     if let Some(old) = map.get(sent, 0u64) {
         if old == raw {
@@ -550,7 +550,7 @@ fn send_rows(
     mut client: runner.client.Client,
     image: runner.client.Seen[Option[String]],
     mut sent: Map[u64, Bytes],
-) -> bool waits {
+) -> bool {
     let codec: std.codec.Codec[lash.View] = std.codec.of()
     for r in image.rows {
         let Some(raw) = view r.value else {
@@ -603,13 +603,13 @@ fn watching(watch: PreviewWatch) -> bool {
     }
 }
 
-fn unwatch(mut watch: PreviewWatch) -> () waits {
+fn unwatch(mut watch: PreviewWatch) -> () {
     if let Some(take obs) = replace(mut watch.observer, None) {
         preview.unobserve(take obs)
     }
 }
 
-fn clear_preview(mut w: WriteHalf, f: Front, mut watch: PreviewWatch) -> bool waits {
+fn clear_preview(mut w: WriteHalf, f: Front, mut watch: PreviewWatch) -> bool {
     if let Some(_) = replace(mut watch.sent, None) {
         return send_out(mut w, f, string.into_bytes("event: preview-clear\ndata: null\n\n"))
     }
@@ -622,7 +622,7 @@ fn send_preview(
     mut client: runner.client.Client,
     sent: Map[u64, Bytes],
     mut watch: PreviewWatch,
-) -> bool waits {
+) -> bool {
     let next = {
         let Some(obs) = view watch.observer else {
             return true
@@ -677,7 +677,7 @@ fn send_preview(
     send_out(mut w, f, take event)
 }
 
-fn send_batch(mut w: WriteHalf, f: Front, version: u64) -> bool waits {
+fn send_batch(mut w: WriteHalf, f: Front, version: u64) -> bool {
     let mut out = string.from("event: batch\ndata: ")
     string.push(mut out, "\(version)")
     string.push(mut out, "\n\n")
@@ -702,7 +702,7 @@ fn follow(
     quit: Receiver[()],
     identity: Identity,
     tail: u64,
-) -> () waits {
+) -> () {
     let (notify, changed): (Sender[()], Receiver[()]) = channel.new(1u64)
     let Some(token) = lash.gateway.watch_marks(d, id, notify) else {
         return reply(mut w, f, 503u16, list.new())
@@ -724,7 +724,7 @@ fn follow_loop(
     notify: Sender[()],
     changed: Receiver[()],
     mut watch: PreviewWatch,
-) -> () waits {
+) -> () {
     let mut last = lash.gateway.marks(d, id)
     let mut first: Option[u64] = None
     let initial = follow_from(d, f, id, true, false, identity, tail, mut first)
@@ -789,7 +789,7 @@ fn follow_loop(
     }
 }
 
-fn heartbeat(mut w: WriteHalf, f: Front, mut at: u64) -> bool waits {
+fn heartbeat(mut w: WriteHalf, f: Front, mut at: u64) -> bool {
     if host.mono_ns(f.clock) < at {
         return true
     }
@@ -809,7 +809,7 @@ fn place_stream(
     mut watch: PreviewWatch,
     mut beat_at: u64,
     mut marks: platform.local.Marks,
-) -> bool waits {
+) -> bool {
     let group = platform.local.name_of(id)
     let mut active = false
     let mut draft_changed = false
@@ -912,7 +912,7 @@ type Conn: send {
     quit: Receiver[()]
 }
 
-fn connection(take job: Conn) -> () waits {
+fn connection(take job: Conn) -> () {
     let Conn(
         door: take d,
         front: take f,
@@ -933,7 +933,7 @@ fn serve_one(
     take read: ReadHalf,
     mut write: WriteHalf,
     quit: Receiver[()],
-) -> () waits {
+) -> () {
     let mut read = take read
     let req = match read_request(mut read, f) {
         Ok(take q) => take q,
@@ -1120,7 +1120,7 @@ type Acceptor: send {
     to: Sender[FrontEvent]
 }
 
-fn accept_sockets(take job: Acceptor) waits {
+fn accept_sockets(take job: Acceptor) {
     let Acceptor(listener: take listener, permit: take permit, to: take to) = take job
     let mut l = take listener
     while let Ok(()) = channel.receive(permit) {
@@ -1144,7 +1144,7 @@ type FrontJob: send {
     inbox: Receiver[FrontEvent]
 }
 
-fn serve_front(take job: FrontJob) -> () waits {
+fn serve_front(take job: FrontJob) -> () {
     let FrontJob(
         door: take d,
         front: take f,
@@ -1158,7 +1158,7 @@ fn serve_front(take job: FrontJob) -> () waits {
     let _ = channel.try_send(permit, ())
     let mut conns: Map[u64, (Sender[()], Task[()])] = map.new()
     let mut next = 0u64
-    let run: fn(take Conn) -> () waits = connection
+    let run: fn(take Conn) -> () = connection
     while let Ok(take event) = channel.receive(inbox) {
         match take event {
             Accepted(take socket) => {
@@ -1235,7 +1235,7 @@ pub fn try_serve(
         to: channel.sender(to),
         inbox: take inbox,
     )
-    let run: fn(take FrontJob) -> () waits = serve_front
+    let run: fn(take FrontJob) -> () = serve_front
     let serving = task.try_spawn(tasks, bytes room, take job, run) ?=> |(cap, _)| cap
     Ok(Served(to: take to, serving: take serving))
 }
@@ -1246,7 +1246,7 @@ pub fn serve(d: lash.gateway.Door, take front: Front, take listener: Listener) -
 }
 
 // Stops accepting, ends every open stream and waits for every connection's task.
-pub fn halt(take s: Served) -> () waits {
+pub fn halt(take s: Served) -> () {
     let Served(to: take to, serving: take serving) = take s
     let _ = channel.send(to, Halt)
     let _ = task.join(take serving)

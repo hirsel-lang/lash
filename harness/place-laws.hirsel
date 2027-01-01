@@ -17,7 +17,7 @@ fn law_ensure(
     id: lash.SessionIdentity,
     seed: lash.SessionSeed,
     step: u8,
-) -> Result[places.Ensured, places.Refused] waits {
+) -> Result[places.Ensured, places.Refused] {
     lash.ensure_session(
         sessions,
         id,
@@ -30,7 +30,7 @@ fn law_ensure(
 }
 
 @test
-fn test_place_session_lifecycle(sessions: places.Places) -> Result[(), String] waits {
+fn test_place_session_lifecycle(sessions: places.Places) -> Result[(), String] {
     let a = lash.SessionIdentity(tenant: b"a", session: b"same")
     let b = lash.SessionIdentity(tenant: b"a\x00nested", session: b"same")
     let seed = law_seed("scripted", "a")
@@ -120,7 +120,7 @@ fn read_local_meter(
     h: lash.Handles,
     id: lash.SessionIdentity,
     caller: store.Caller,
-) -> Result[lash.UsageTotals, lash.Refused] waits {
+) -> Result[lash.UsageTotals, lash.Refused] {
     let looked = store.look(
         reader,
         snap,
@@ -146,7 +146,7 @@ fn test_place_session_meter(
     net: Net,
     telemetry: Telemetry,
     seed: places.Seed,
-) -> Result[(), String] waits {
+) -> Result[(), String] {
     let child = lash.place_session(seed) ?=> |_| "class seed did not decode"
     let owner = store.Caller(issuer: 1u8, subject: list.new())
     let mut name = string.with_capacity(32u64)
@@ -253,7 +253,7 @@ fn test_place_session_meter(
 }
 
 @test
-fn test_place_session_pages(sessions: places.Places) -> Result[(), String] waits {
+fn test_place_session_pages(sessions: places.Places) -> Result[(), String] {
     let seed = law_seed("scripted", "a")
     let generation = places.generation(sessions)
     let foreign = lash.SessionIdentity(tenant: b"ab", session: b"foreign")

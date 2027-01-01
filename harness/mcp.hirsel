@@ -150,7 +150,7 @@ pub fn replace(
     next: Listing,
 ) -> Result[(), store.Error] {
     let mut removed: List[String] = list.new()
-    {
+   {
         let mut old = store.range(tx, table, Unbounded, Unbounded)?
         while let Some((take key, remote)) = store.next_in(tx, mut old)? {
             if remote.server == next.server && !map.contains(next.rows, key) {
@@ -191,8 +191,8 @@ fn with_session[T](
     deadline: u64,
     request: scoped fn(
         take mcp.streamable_http.Session,
-    ) -> Result[T, mcp.streamable_http.Error] waits,
-) -> Result[T, mcp.streamable_http.Error] waits {
+    ) -> Result[T, mcp.streamable_http.Error],
+) -> Result[T, mcp.streamable_http.Error] {
     let mut retried = false
     loop {
         let response = match mcp.streamable_http.connect(
@@ -223,7 +223,7 @@ fn discover_pages(
     take session: mcp.streamable_http.Session,
     limit: u64,
     deadline: u64,
-) -> Result[List[String], mcp.streamable_http.Error] waits {
+) -> Result[List[String], mcp.streamable_http.Error] {
     let mut session = take session
     let mut pages: List[String] = list.new()
     let mut cursors: Map[String, bool] = map.new()
@@ -271,7 +271,7 @@ pub fn discover(
     server: String,
     limit: u64,
     deadline: u64,
-) -> Result[Listing, lash.Fault] waits {
+) -> Result[Listing, lash.Fault] {
     // Cursors belong to the session that issued them. Restart at page one
     // after expiration and publish only the listing from the new session.
     let pages = match with_session(
@@ -280,7 +280,7 @@ pub fn discover(
         deadline,
         scoped fn(
             take session: mcp.streamable_http.Session,
-        ) -> Result[List[String], mcp.streamable_http.Error] waits {
+        ) -> Result[List[String], mcp.streamable_http.Error] {
             discover_pages(peer, take session, limit, deadline)
         },
     ) {
@@ -375,7 +375,7 @@ pub fn call(
     take args: Bytes,
     limit: u64,
     deadline: u64,
-) -> Result[Bytes, lash.Fault] waits {
+) -> Result[Bytes, lash.Fault] {
     let Ok(take arguments) = string.from_utf8(take args) else {
         return Error(BadArgs("invalid MCP arguments"))
     }
@@ -392,7 +392,7 @@ pub fn call(
             deadline,
             scoped fn(
                 take session: mcp.streamable_http.Session,
-            ) -> Result[mcp.streamable_http.Reply, mcp.streamable_http.Error] waits {
+            ) -> Result[mcp.streamable_http.Reply, mcp.streamable_http.Error] {
                 let mut session = take session
                 mcp.streamable_http.call_tool(
                     peer.net,

@@ -8,7 +8,7 @@ fn http(
     target: String,
     take headers: List[std.http_client.Header],
     take payload: Bytes,
-) -> (u16, Bytes) waits {
+) -> (u16, Bytes) {
     let req = std.http_client.Request(
         method: string.from(method),
         target: string.from(target),
@@ -93,7 +93,7 @@ fn read_until(
     mut decoder: std.sse.Decoder,
     mut rows: List[(u64, Bytes)],
     until: String,
-) -> bool waits {
+) -> bool {
     read_until_row(mut c, mut decoder, mut rows, until, 0u64)
 }
 
@@ -103,7 +103,7 @@ fn read_until_row(
     mut rows: List[(u64, Bytes)],
     until: String,
     at: u64,
-) -> bool waits {
+) -> bool {
     let format: std.json.Format[
         lash.gateway_http.Shown,
     ] = result.unwrap(std.json.interop(IgnoreUnknown))
@@ -203,7 +203,7 @@ fn down_within(
     door: lash.gateway.Door,
     id: u64,
     clock: Clock,
-) -> Option[platform.local.Marks] waits {
+) -> Option[platform.local.Marks] {
     for i in 0u64 .. 100u64 {
         let m = lash.gateway.marks(door, id)
         if m.downs >= 1u64 && m.ups == m.downs {
@@ -230,7 +230,7 @@ fn tool_stream(
     telemetry: Telemetry,
     enabled: bool,
     fork: bool,
-) -> u64 waits {
+) -> u64 {
     let mut name = string.with_capacity(32u64)
     let root = result.unwrap(host.mkdtemp(parent, mut name))
     let (
@@ -516,7 +516,7 @@ fn fork_history(
     clock: Clock,
     port: u16,
     me: Bytes,
-) -> u64 waits {
+) -> u64 {
     let (
         forked,
         fork_id,
@@ -652,7 +652,7 @@ fn test_front_fork_history(
     tasks: Tasks,
     net: Net,
     telemetry: Telemetry,
-) -> Result[(), u64] waits {
+) -> Result[(), u64] {
     let bad = tool_stream(parent, clock, random, tasks, net, telemetry, false, true)
     if bad == 0u64 {
         Ok(())
@@ -669,7 +669,7 @@ fn test_front_shows_tool_progress(
     tasks: Tasks,
     net: Net,
     telemetry: Telemetry,
-) -> Result[(), u64] waits {
+) -> Result[(), u64] {
     let bad = tool_stream(parent, clock, random, tasks, net, telemetry, true, false)
     if bad == 0u64 {
         Ok(())
@@ -687,7 +687,7 @@ type ConcurrentSend: send {
     stream: store.StreamId,
 }
 
-fn send_concurrent_message(take job: ConcurrentSend) -> u16 waits {
+fn send_concurrent_message(take job: ConcurrentSend) -> u16 {
     let ConcurrentSend(
         net: net,
         clock: clock,
@@ -782,7 +782,7 @@ fn catalog_config(
     )
 }
 
-fn catalog_start(take config: lash.gateway.GatewayConfig[Services]) -> Result[bool, String] waits {
+fn catalog_start(take config: lash.gateway.GatewayConfig[Services]) -> Result[bool, String] {
     match lash.gateway.gateway(lash.gateway.doorway(lash.declare_tables), take config) {
         Ok(take g) => {
             let _ = lash.gateway.stop(take g)
@@ -809,7 +809,7 @@ fn test_gateway_host_reservation(
     tasks: Tasks,
     net: Net,
     telemetry: Telemetry,
-) -> Result[(), String] waits {
+) -> Result[(), String] {
     let options = runner.triggers.law_options()
     let front = result.unwrap(runner.front_grant_bytes(4u64, 0u64, wire().socket.max_frame))
     let small = result
@@ -860,7 +860,7 @@ fn test_gateway_retained_sessions(
     tasks: Tasks,
     net: Net,
     telemetry: Telemetry,
-) -> Result[(), String] waits {
+) -> Result[(), String] {
     let mut name = string.with_capacity(32u64)
     let root = result.unwrap(host.mkdtemp(parent, mut name))
     let me = lash.gateway.local_credential(random)
@@ -912,7 +912,7 @@ fn catalog_requests(
     port: u16,
     me: Bytes,
     restart: bool,
-) -> Result[(), String] waits {
+) -> Result[(), String] {
     let n = f.net
     let c = f.clock
     if restart && list.len(lash.gateway.listing(door)) != 18u64 {
@@ -1000,7 +1000,7 @@ fn catalog_requests(
 
 fn create_competing(
     take job: (lash.gateway.Door, Bytes),
-) -> Result[u64, lash.gateway.Refused] waits {
+) -> Result[u64, lash.gateway.Refused] {
     let (take door, take key) = take job
     lash.gateway.create(door, take key, Fresh("scripted", All))
 }
@@ -1013,7 +1013,7 @@ fn test_retained_limit_is_shared_across_doors(
     tasks: Tasks,
     net: Net,
     telemetry: Telemetry,
-) -> Result[(), String] waits {
+) -> Result[(), String] {
     let mut name = string.with_capacity(32u64)
     let root = result.unwrap(host.mkdtemp(parent, mut name))
     let way = lash.gateway.doorway(lash.declare_tables)
@@ -1047,7 +1047,7 @@ fn test_concurrent_fresh_sessions_wake_without_503_storm(
     tasks: Tasks,
     net: Net,
     telemetry: Telemetry,
-) -> Result[(), String] waits {
+) -> Result[(), String] {
     let mut name = string.with_capacity(32u64)
     let root = result.unwrap(host.mkdtemp(parent, mut name))
     let (
@@ -1158,7 +1158,7 @@ fn test_gateway_config_rejects_undersized_place_units(
     tasks: Tasks,
     net: Net,
     telemetry: Telemetry,
-) -> Result[(), String] waits {
+) -> Result[(), String] {
     let mut name = string.with_capacity(32u64)
     let root = result.unwrap(host.mkdtemp(parent, mut name))
     let (
@@ -1251,7 +1251,7 @@ fn test_gateway_http_try_serve_refuses_oversized_front(
     tasks: Tasks,
     net: Net,
     telemetry: Telemetry,
-) -> Result[(), String] waits {
+) -> Result[(), String] {
     let mut name = string.with_capacity(32u64)
     let root = result.unwrap(host.mkdtemp(parent, mut name))
     let (
@@ -1347,7 +1347,7 @@ fn test_front_tool_transcript_and_waits_metadata(
     tasks: Tasks,
     net: Net,
     telemetry: Telemetry,
-) -> Result[(), String] waits {
+) -> Result[(), String] {
     let mut name = string.with_capacity(32u64)
     let root = result.unwrap(host.mkdtemp(parent, mut name))
     let (
@@ -1707,7 +1707,7 @@ fn http_receipt(
     target: String,
     take headers: List[std.http_client.Header],
     take payload: Bytes,
-) -> (u16, bool, Bytes) waits {
+) -> (u16, bool, Bytes) {
     let req = std.http_client.Request(
         method: string.from(method),
         target: string.from(target),
@@ -1756,7 +1756,7 @@ fn raw_exchange(
     chunks: List[Bytes],
     delay_ms: u64,
     half_close: bool,
-) -> (u16, bool, Bytes) waits {
+) -> (u16, bool, Bytes) {
     let until = At(clock, std.clock.deadline_after_ms(host.mono_ns(clock), WITHIN_MS))
     let Ok(take sock) = host.connect(n, std.net.localhost(port), until) else {
         return (1u16, false, list.new())
@@ -1862,7 +1862,7 @@ fn fallback_receipt(
     clock: Clock,
     f: lash.gateway_http.Front,
     committed: bool,
-) -> (u16, bool) waits {
+) -> (u16, bool) {
     let until = At(clock, std.clock.deadline_after_ms(host.mono_ns(clock), WITHIN_MS))
     let Ok((take listener, at)) = host.listen(n, std.net.localhost(0u16), 1u16) else {
         return (1u16, false)
@@ -1922,7 +1922,7 @@ fn test_front_request_reader_framing(
     tasks: Tasks,
     n: Net,
     telemetry: Telemetry,
-) -> Result[(), String] waits {
+) -> Result[(), String] {
     let mut name = string.with_capacity(32u64)
     let root = result.unwrap(host.mkdtemp(parent, mut name))
     let (
@@ -2441,7 +2441,7 @@ fn grant_receipt_reader(
     clock: Clock,
     random: Random,
     n: Net,
-) -> bool waits {
+) -> bool {
     let Ok(take lease) = lash.gateway.route(door, id) else {
         return false
     }
@@ -2508,7 +2508,7 @@ fn test_front_stream_commit_receipts(
     tasks: Tasks,
     n: Net,
     telemetry: Telemetry,
-) -> Result[(), String] waits {
+) -> Result[(), String] {
     let mut name = string.with_capacity(32u64)
     let root = result.unwrap(host.mkdtemp(parent, mut name))
     let (
@@ -2973,7 +2973,7 @@ fn test_front_stream_commit_receipts(
 fn unavailable_account(
     _g: (),
     _request: lash.AccessRequest,
-) -> Result[lash.Access, lash.AccessFault] waits {
+) -> Result[lash.Access, lash.AccessFault] {
     Error(Disconnected)
 }
 
@@ -2989,7 +2989,7 @@ fn test_gateway_plan_enrollment(
     tasks: Tasks,
     net: Net,
     telemetry: Telemetry,
-) -> Result[(), String] waits {
+) -> Result[(), String] {
     let mut name = string.with_capacity(32u64)
     let root = result.unwrap(host.mkdtemp(parent, mut name))
     let owner = store.Caller(issuer: 1u8, subject: b"one")

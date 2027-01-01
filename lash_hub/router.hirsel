@@ -63,7 +63,7 @@ fn start_router(clock: Clock, tasks: Tasks) -> Router {
     Router(to: take to, task: take worker)
 }
 
-fn stop_router(take router: Router) -> () waits {
+fn stop_router(take router: Router) -> () {
     let Router(to: take to, task: take worker) = take router
     let _ = channel.send(to, StopRouter)
     let _ = task.join(take worker)
@@ -99,7 +99,7 @@ type Active {
     waiting: List[Job],
 }
 
-fn run_router(take state: (Clock, Tasks, Receiver[RouterRequest])) -> () waits {
+fn run_router(take state: (Clock, Tasks, Receiver[RouterRequest])) -> () {
     let (clock, tasks, take from) = take state
     let mut endpoint: Option[Sender[StoreRequest]] = None
     let mut active: Map[Bytes, Active] = map.new()
@@ -132,7 +132,7 @@ fn enqueue(
     endpoint: Option[Sender[StoreRequest]],
     mut active: Map[Bytes, Active],
     take job: Job,
-) waits {
+) {
     let key = job_key(job)
     if let Some(take held) = map.remove(mut active, key) {
         let mut held = take held
@@ -148,7 +148,7 @@ fn start_job(
     clock: Clock,
     endpoint: Option[Sender[StoreRequest]],
     take job: Job,
-) -> Option[Task[()]] waits {
+) -> Option[Task[()]] {
     match take job {
         ChatWork(take chat) => start_chat(tasks, clock, endpoint, take chat),
         TrialWork(
@@ -167,7 +167,7 @@ fn reap_chats(
     clock: Clock,
     endpoint: Option[Sender[StoreRequest]],
     mut active: Map[Bytes, Active],
-) waits {
+) {
     let mut keys: List[Bytes] = list.with_capacity(map.len(active))
     for (key, _) in active {
         list.push(mut keys, clone(key))
@@ -195,7 +195,7 @@ fn reap_chats(
     }
 }
 
-fn dispatch_store(endpoint: Option[Sender[StoreRequest]], take request: StoreRequest) waits {
+fn dispatch_store(endpoint: Option[Sender[StoreRequest]], take request: StoreRequest) {
     let unsent = if let Some(to) = view endpoint {
         match channel.send(to, take request) {
             Ok(()) => return,
@@ -231,7 +231,7 @@ fn start_chat(
     clock: Clock,
     endpoint: Option[Sender[StoreRequest]],
     take job: ChatJob,
-) -> Option[Task[()]] waits {
+) -> Option[Task[()]] {
     let current = if job.auxiliary {
         Ok(None)
     } else {
@@ -291,7 +291,7 @@ fn serve_store(
     mut app: App,
     stop: runner.WorkerStop,
     tx: runner.LocalTx,
-) -> runner.WorkerPass waits {
+) -> runner.WorkerPass {
     if runner.worker_stopping(stop) {
         return Finished
     }
@@ -431,7 +431,7 @@ fn tree_at(
     Ok(take edges)
 }
 
-fn checkpoint(job: ChatJob, chat: Chat) -> Result[(), u16] waits {
+fn checkpoint(job: ChatJob, chat: Chat) -> Result[(), u16] {
     if job.auxiliary {
         return Ok(())
     }

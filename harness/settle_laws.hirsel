@@ -9,7 +9,7 @@ fn law_blob_results(
     net: Net,
     telemetry: Telemetry,
     seed: Option[u64],
-) -> bool waits {
+) -> bool {
     let wire_seed = match seed {
         Some(n) => n,
         None => 7u64
@@ -125,7 +125,7 @@ type Tally {
     ordered: bool
 }
 
-fn tally(read_handle: store.Reader, snap: store.Snapshot, h: lash.Handles, n: u64) -> Tally waits {
+fn tally(read_handle: store.Reader, snap: store.Snapshot, h: lash.Handles, n: u64) -> Tally {
     let mut t = Tally(
         users: 0u64,
         systems: 0u64,
@@ -208,7 +208,7 @@ fn approval_rows(
     snap: store.Snapshot,
     h: lash.Handles,
     answers: u64,
-) -> bool waits {
+) -> bool {
     let wait = result.unwrap(store.get(read_handle, snap, h.waits, wait_zero()))
     let reaction = result.unwrap(store.get(read_handle, snap, h.views, 1000u64))
     let runs = result.unwrap(store.get(read_handle, snap, h.views, 4000u64))
@@ -293,7 +293,7 @@ fn matrix_case(
     scenario: MatrixScenario,
     site: u64,
     cut_seed: u64,
-) -> Cut waits {
+) -> Cut {
     let (seed_dir, seed_server) = mount(tasks, clock, std.sim.fs.new(), std.sim.world.plan(0u64))
     if scenario == ApprovalAndPark {
         seed_with(seed_dir, clock, random, tasks, matrix_agent(), result.unwrap(matrix_wired()))
@@ -676,7 +676,7 @@ const MATRIX_RECEIPT_CUTS: u64 = 16u64
 // A port is charged to the limit current where it is made until that limit ends
 // (Hirsel docs/spec/provider-operations.md, Cell lifetime). Each case of the sweep runs
 // in its own task, so its four mounts return to the test's root when the case ends.
-fn matrix_job(take job: MatrixJob) -> Cut waits {
+fn matrix_job(take job: MatrixJob) -> Cut {
     matrix_case(
         job.clock,
         job.random,
@@ -698,7 +698,7 @@ fn run_matrix_case(
     scenario: MatrixScenario,
     site: u64,
     cut: u64,
-) -> Cut waits {
+) -> Cut {
     let job = MatrixJob(
         clock,
         random,
@@ -731,7 +731,7 @@ fn check_matrix(
     net: Net,
     telemetry: Telemetry,
     scenario: MatrixScenario,
-) -> () waits {
+) -> () {
     let mut site = 0u64
     let mut poisoned = 0u64
     let mut lost_receipt = false
@@ -796,7 +796,7 @@ fn crash_matrix(
     telemetry: Telemetry,
     seed_grant: Env,
     scenario: MatrixScenario,
-) -> Result[(), ()] waits {
+) -> Result[(), ()] {
     if let Some(seed) = std.sim.world.test_seed(seed_grant) {
         // The ordinary law sweeps every site. A campaign seed samples an EIO
         // site and crash image, with a reached site required.
@@ -825,7 +825,7 @@ fn test_tool_crash_matrix(
     net: Net,
     telemetry: Telemetry,
     seed_grant: Env,
-) -> Result[(), ()] waits {
+) -> Result[(), ()] {
     crash_matrix(clock, random, tasks, net, telemetry, seed_grant, ToolAndAnswer)
 }
 
@@ -837,7 +837,7 @@ fn test_approval_crash_matrix(
     net: Net,
     telemetry: Telemetry,
     seed_grant: Env,
-) -> Result[(), ()] waits {
+) -> Result[(), ()] {
     crash_matrix(clock, random, tasks, net, telemetry, seed_grant, ApprovalAndPark)
 }
 
@@ -849,7 +849,7 @@ fn test_paid_call_crash_matrix(
     net: Net,
     telemetry: Telemetry,
     seed_grant: Env,
-) -> Result[(), ()] waits {
+) -> Result[(), ()] {
     crash_matrix(clock, random, tasks, net, telemetry, seed_grant, DuplicateModel)
 }
 
@@ -860,7 +860,7 @@ fn test_ingress_compaction_crash_matrix(
     tasks: Tasks,
     net: Net,
     telemetry: Telemetry,
-) -> Result[(), ()] waits {
+) -> Result[(), ()] {
     check_ingress_cuts(clock, random, tasks)
     for delivered in 0u64 .. 3u64 {
         if !queued_compaction_cut(clock, random, tasks, net, telemetry, delivered) {
@@ -910,7 +910,7 @@ fn race_effect(
     _snapshot: store.Snapshot,
     caller: store.Caller,
     take key: lash.EffectKey,
-) -> Result[lash.Worked, Capacity] waits {
+) -> Result[lash.Worked, Capacity] {
     let Some(ctx) = view g.context else {
         fail("only an attempt's G reaches an effect; a bind's G has no trigger context")
     }
@@ -957,7 +957,7 @@ type LateToolSeed: send {
 }
 
 // The script's model; its first reply waits hold_ms.
-fn late_model_service(take seed: LateModelSeed) -> () waits {
+fn late_model_service(take seed: LateModelSeed) -> () {
     let LateModelSeed(inbox: take inbox, clock, hold_ms) = take seed
     let mut asked = 0u64
     while let Ok(take request) = channel.receive(inbox) {
@@ -978,7 +978,7 @@ fn late_model_service(take seed: LateModelSeed) -> () waits {
 }
 
 // `bump`; its reply waits hold_ms.
-fn late_tool_service(take seed: LateToolSeed) -> () waits {
+fn late_tool_service(take seed: LateToolSeed) -> () {
     let LateToolSeed(inbox: take inbox, clock, hold_ms) = take seed
     let mut ran = 0u64
     while let Ok(take request) = channel.receive(inbox) {
@@ -1016,7 +1016,7 @@ fn race_case(
     net: Net,
     telemetry: Telemetry,
     late: Late,
-) -> Raced waits {
+) -> Raced {
     let mut name = string.with_capacity(32u64)
     let dir = result.unwrap(host.mkdtemp(parent, mut name))
     seed_with(dir, clock, random, tasks, race_agent(), result.unwrap(race_wired()))
@@ -1137,7 +1137,7 @@ fn race_case(
     take raced
 }
 
-fn no_deadlines(db: store.Db, h: lash.Handles) -> bool waits {
+fn no_deadlines(db: store.Db, h: lash.Handles) -> bool {
     let reader = result.unwrap(store.reader(db))
     let snap = store.snapshot(db)
     let mut wakes = result
@@ -1157,7 +1157,7 @@ fn cancelling(
     mut db: store.Db,
     h: lash.Handles,
     who: store.Caller,
-) -> Result[lash.Finish, lash.Refused] waits {
+) -> Result[lash.Finish, lash.Refused] {
     let w = wired()?
     let ran = store.run(
         mut db,
@@ -1184,7 +1184,7 @@ fn cancel_approval_race(
     random: Random,
     tasks: Tasks,
     decide_first: bool,
-) -> bool waits {
+) -> bool {
     let mut name = string.with_capacity(32u64)
     let dir = result.unwrap(host.mkdtemp(parent, mut name))
     let mut holds: List[u8] = list.new()
@@ -1259,7 +1259,7 @@ fn cancel_park_race(
     random: Random,
     tasks: Tasks,
     ordering: ParkOrder,
-) -> bool waits {
+) -> bool {
     let mut name = string.with_capacity(32u64)
     let dir = result.unwrap(host.mkdtemp(parent, mut name))
     let mut a = crash_agent()
@@ -1356,7 +1356,7 @@ fn cancel_model_race(
     random: Random,
     tasks: Tasks,
     cancel_first: bool,
-) -> bool waits {
+) -> bool {
     let mut name = string.with_capacity(32u64)
     let dir = result.unwrap(host.mkdtemp(parent, mut name))
     seed_session(dir, clock, random, tasks)
@@ -1503,7 +1503,7 @@ pub fn law_deadline_races(
     tasks: Tasks,
     net: Net,
     telemetry: Telemetry,
-) -> u64 waits {
+) -> u64 {
     let a = race_case(parent, clock, random, tasks, net, telemetry, LateModel)
     let model_late = a.asked == 1u64
         && a.ran == 0u64
@@ -1589,7 +1589,7 @@ fn test_deadline_races(
     tasks: Tasks,
     net: Net,
     telemetry: Telemetry,
-) -> Result[(), u64] waits {
+) -> Result[(), u64] {
     // The law answers the first case that broke, or 0.
     let bad = law_deadline_races(parent, clock, random, tasks, net, telemetry)
     if bad == 0u64 {
@@ -1639,7 +1639,7 @@ fn test_inside_round_reads_the_previous_member_write(
     clock: Clock,
     random: Random,
     tasks: Tasks,
-) -> Result[(), String] waits {
+) -> Result[(), String] {
     let mut name = string.with_capacity(32u64)
     let dir = result.unwrap(host.mkdtemp(parent, mut name))
     let calls: List[
@@ -1740,7 +1740,7 @@ fn law_blob_wire(
     tasks: Tasks,
     net: Net,
     telemetry: Telemetry,
-) -> bool waits {
+) -> bool {
     let (blob, server) = blob_fixture(tasks, clock, random, BLOB_SIZE, 7u64)
     let (world, _) = std.sim.world.new(2u64, 0u64, 0u64)
     let (stop, finishing): (Sender[()], Receiver[()]) = channel.new(1u64)
@@ -1867,7 +1867,7 @@ fn queued_compaction_cut(
     net: Net,
     telemetry: Telemetry,
     delivered: u64,
-) -> bool waits {
+) -> bool {
     let (dir, server) = mount(tasks, clock, std.sim.fs.new(), std.sim.world.plan(0u64))
     initialize_chat(dir, clock, random, tasks, Only(list.new()))
     let alice = result.unwrap(lash.gateway.local_identity(steer_alice()))
@@ -2035,7 +2035,7 @@ type OrderedBatchPeer: send {
     release_a: Receiver[()],
 }
 
-fn ordered_batch_peer(take seed: OrderedBatchPeer) waits {
+fn ordered_batch_peer(take seed: OrderedBatchPeer) {
     let OrderedBatchPeer(
         inbox: take inbox,
         after_b: take after_b,
@@ -2116,7 +2116,7 @@ fn test_outside_results_keep_batch_order_and_round_dependencies(
     tasks: Tasks,
     net: Net,
     telemetry: Telemetry,
-) -> Result[(), String] waits {
+) -> Result[(), String] {
     for parallel in [true, false] {
         let (dir, name) = open_scripted_session(parent, clock, random, tasks, All)
         let mut steps: List[ScriptedStep] = list.new()
@@ -2203,7 +2203,7 @@ fn test_outside_results_keep_batch_order_and_round_dependencies(
 
 // An EIO may interrupt the open, the admission write, or the durability
 // acknowledgement. Redelivery below is the same caller and request in every case.
-fn submit_before_cut(dir: Dir, clock: Clock, random: Random, tasks: Tasks) waits {
+fn submit_before_cut(dir: Dir, clock: Clock, random: Random, tasks: Tasks) {
     let Ok(
         take opened,
     ) = store.open(tasks, dir, clock, random, runner.triggers.law_options()) else {
@@ -2244,7 +2244,7 @@ fn submit_before_cut(dir: Dir, clock: Clock, random: Random, tasks: Tasks) waits
     let _ = store.close(take db)
 }
 
-fn check_ingress_cuts(clock: Clock, random: Random, tasks: Tasks) waits {
+fn check_ingress_cuts(clock: Clock, random: Random, tasks: Tasks) {
     let (fresh, store_task) = mount(tasks, clock, std.sim.fs.new(), std.sim.world.plan(0u64))
     initialize_chat(fresh, clock, random, tasks, Only(list.new()))
     let (initial, _) = unmount(take fresh, take store_task)
@@ -2322,7 +2322,7 @@ fn tight_parallel_effect(
     _snapshot: store.Snapshot,
     caller: store.Caller,
     take key: lash.EffectKey,
-) -> Result[lash.Worked, Capacity] waits {
+) -> Result[lash.Worked, Capacity] {
     let Some(ctx) = view g.context else {
         fail("only an attempt's G reaches an effect")
     }
@@ -2368,7 +2368,7 @@ type SlowEchoTools: send {
     clock: Clock,
 }
 
-fn slow_echo_tools(take seed: SlowEchoTools) -> () waits {
+fn slow_echo_tools(take seed: SlowEchoTools) -> () {
     let SlowEchoTools(inbox: take inbox, clock: clock) = take seed
     let mut ran = 0u64
     let mut mutations: List[Bytes] = list.new()
@@ -2398,7 +2398,7 @@ fn test_parallel_tools_complete_under_tight_head_budget(
     tasks: Tasks,
     net: Net,
     telemetry: Telemetry,
-) -> Result[(), String] waits {
+) -> Result[(), String] {
     let mut name = string.with_capacity(32u64)
     let dir = result.unwrap(host.mkdtemp(parent, mut name))
     let w = result.unwrap(tight_parallel_wired())
@@ -2620,7 +2620,7 @@ fn gate_limit_effect(
     _snapshot: store.Snapshot,
     caller: store.Caller,
     take key: lash.EffectKey,
-) -> Result[lash.Worked, Capacity] waits {
+) -> Result[lash.Worked, Capacity] {
     let Some(ctx) = view g.context else {
         fail("only an attempt's G reaches an effect")
     }
@@ -2670,7 +2670,7 @@ fn seed_gate_limit_case(
     a: lash.Agent[Grants, ()],
     w: lash.Wiring,
     case_route: String,
-) -> () waits {
+) -> () {
     let mut db = result.unwrap(store.open(tasks, dir, clock, random, runner.triggers.law_options()))
     let h = result.unwrap(store.bind_declaration(mut db, Migrate, lash.declare_tables))
     let ran = store.run(
@@ -2722,7 +2722,7 @@ fn run_gate_limit_case(
     expect_ran: u64,
     expect_token: Option[String],
     expect_denied: bool,
-) -> Result[(), String] waits {
+) -> Result[(), String] {
     let mut name = string.with_capacity(32u64)
     let dir = result.unwrap(host.mkdtemp(parent, mut name))
     let w = result.unwrap(gate_limit_wired())
@@ -2854,7 +2854,7 @@ fn test_gate_limits_surface_typed_faults_without_stalling(
     tasks: Tasks,
     net: Net,
     telemetry: Telemetry,
-) -> Result[(), String] waits {
+) -> Result[(), String] {
     run_gate_limit_case(
         parent,
         clock,
@@ -2936,7 +2936,7 @@ fn test_interrupted_effect_is_visible_and_finishes_at_its_deadline(
     clock: Clock,
     random: Random,
     tasks: Tasks,
-) -> Result[(), String] waits {
+) -> Result[(), String] {
     let mut name = string.with_capacity(32u64)
     let dir = result.unwrap(host.mkdtemp(parent, mut name))
     seed_session(dir, clock, random, tasks)
@@ -3022,7 +3022,7 @@ fn refused_launch_case(
     net: Net,
     telemetry: Telemetry,
     tool: bool,
-) -> Result[(), String] waits {
+) -> Result[(), String] {
     let mut name = string.with_capacity(32u64)
     let dir = result.unwrap(host.mkdtemp(parent, mut name))
     seed_session(dir, clock, random, tasks)
@@ -3188,7 +3188,7 @@ fn test_launch_budget_refusal_survives_reopen_without_replay(
     tasks: Tasks,
     net: Net,
     telemetry: Telemetry,
-) -> Result[(), String] waits {
+) -> Result[(), String] {
     refused_launch_case(parent, clock, random, tasks, net, telemetry, false)?
     refused_launch_case(parent, clock, random, tasks, net, telemetry, true)
 }

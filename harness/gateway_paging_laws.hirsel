@@ -2,7 +2,7 @@
 // With `again`, the message queued during the run became a second turn:
 // its user line at 6 and the scripted "done" at 7 (a tool result is already in
 // the request, so the script answers at once).
-fn tail_and_history(net: Net, clock: Clock, port: u16, me: Bytes, again: bool) -> u64 waits {
+fn tail_and_history(net: Net, clock: Clock, port: u16, me: Bytes, again: bool) -> u64 {
     let Ok(take opened) = browser_at(net, clock, port, me, "/sessions/0/events?t%61il=%32") else {
         return 1u64
     }

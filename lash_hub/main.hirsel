@@ -41,7 +41,7 @@ fn error(status: u16) -> Result[std.http.Outcome, std.http.HandlerError] {
     json(status, lash.gateway_http.error_reply(status))
 }
 
-fn authenticate(req: std.http.Request, app: App) -> Result[(store.Caller, Bytes), u16] waits {
+fn authenticate(req: std.http.Request, app: App) -> Result[(store.Caller, Bytes), u16] {
     let raw = std.http.field(req, b"authorization") ?=> |_| 401u16
     let jwt = match std.http.field(req, b"x-openwebui-user-jwt") {
         Some(s) => Some(clone(s)),
@@ -66,7 +66,7 @@ fn models(
     _r: Region,
     mut _out: std.http.Responder,
     state: runner.HttpConnection[Bytes, Tables, App],
-) -> Result[std.http.Outcome, std.http.HandlerError] waits {
+) -> Result[std.http.Outcome, std.http.HandlerError] {
     let app = runner.http_app(state)
     if let Error(code) = authenticate(req, app) {
         return error(code)
@@ -74,7 +74,7 @@ fn models(
     json(200u16, lash.gateway_http.models(app.model))
 }
 
-fn wire(app: App, reach: places.Reach, token: Bytes) -> Result[runner.client.Client, u16] waits {
+fn wire(app: App, reach: places.Reach, token: Bytes) -> Result[runner.client.Client, u16] {
     let source = runner.credential.fixed(clone(token))
     let keys = runner.client.entry_keys(code.describe(session.main.place)) ?=> |_| 503u16
     let route = runner.wire_client.private_route(app.sessions, app.net, reach)
@@ -458,7 +458,7 @@ pub fn main(
     gateway_token: Secret[Bytes],
     jwt_secret: Secret[Bytes],
     sessions: places.Places,
-) -> Result[(), Exit] waits {
+) -> Result[(), Exit] {
     let Some(
         _,
     ) = runner.launch_factory(
@@ -485,7 +485,7 @@ fn serve(
     jwt_secret: Secret[Bytes],
     sessions: places.Places,
     entry: places.ServingEntry,
-) -> Result[(), Exit] waits {
+) -> Result[(), Exit] {
     let router = start_router(clock, tasks)
     let service_token = lash.gateway.local_credential(random)
     let (

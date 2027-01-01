@@ -8,7 +8,7 @@ fn test_gateway_route_acl(
     tasks: Tasks,
     net: Net,
     telemetry: Telemetry,
-) -> Result[(), u64] waits {
+) -> Result[(), u64] {
     if let Error(
         reason,
     ) = preview_run(parent, clock, random, tasks, net, telemetry, 10u64, true, true, None) {
@@ -24,7 +24,7 @@ fn idle_preview_tab(
     port: u16,
     me: Bytes,
     reads: Receiver[()],
-) -> Result[std.http_client.Connection, u64] waits {
+) -> Result[std.http_client.Connection, u64] {
     let mut other = browser(net, clock, port, me)?
     let mut decoder = std.sse.decoder(65536u64)
     let Some(_) = first_draft(mut other, mut decoder) else {
@@ -85,7 +85,7 @@ fn cold_routes(
     tasks: Tasks,
     net: Net,
     telemetry: Telemetry,
-) -> Result[(), u64] waits {
+) -> Result[(), u64] {
     let mut name = string.with_capacity(32u64)
     let root = result.unwrap(host.mkdtemp(parent, mut name))
     let (
@@ -303,7 +303,7 @@ fn test_gateway_fork_checks_reader_in_export_snapshot(
     tasks: Tasks,
     net: Net,
     telemetry: Telemetry,
-) -> Result[(), u64] waits {
+) -> Result[(), u64] {
     let mut name = string.with_capacity(32u64)
     let root = result.unwrap(host.mkdtemp(parent, mut name))
     let (
@@ -388,7 +388,7 @@ fn fork_snapshot_checks(
     random: Random,
     tasks: Tasks,
     port: u16,
-) -> u64 waits {
+) -> u64 {
     let me = lash.gateway.local_credential(random)
     let Ok(my_caller) = lash.gateway.local_identity(me) else {
         return 1u64

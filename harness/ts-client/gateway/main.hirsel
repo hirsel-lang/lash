@@ -55,7 +55,7 @@ type ScriptedWatch: send {
     clock: Clock
 }
 
-fn scripted_downs(take watch: ScriptedWatch) -> () waits {
+fn scripted_downs(take watch: ScriptedWatch) -> () {
     let mut downs = 0u64
     loop {
         std.clock.sleep_ns(watch.clock, 20000000u64)
@@ -79,7 +79,7 @@ fn scripted_revoke(
     random: Random,
     tasks: Tasks,
     net: Net,
-) -> Result[u64, String] waits {
+) -> Result[u64, String] {
     let Ok(take lease) = lash.gateway.route(d, 0u64) else {
         return Error("could not route revocation")
     }
@@ -123,7 +123,7 @@ fn scripted_controls(
     tasks: Tasks,
     net: Net,
     steps: Inbox[Client[()]],
-) -> () waits {
+) -> () {
     let format: std.json.Format[ScriptedControl] = result.unwrap(std.json.interop(IgnoreUnknown))
     let mut lines = std.io.lines(Stdin(input), 1024u64)
     let mut line = string.new()
@@ -170,7 +170,7 @@ pub fn main(
     tasks: Tasks,
     net: Net,
     telemetry: Telemetry,
-) -> Result[(), Exit] waits {
+) -> Result[(), Exit] {
     let mut helper_name = string.with_capacity(32u64)
     let Ok(helper_dir) = host.mkdtemp(data, mut helper_name) else {
         return notes.main.quit(out, "cannot make the helper directory")

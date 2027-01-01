@@ -1,5 +1,5 @@
 @test
-fn responses_directory_keeps_one_binding(scratch: Dir) waits {
+fn responses_directory_keeps_one_binding(scratch: Dir) {
     result.unwrap(std.dir.create_dir(scratch, "responses"))
     let data = result.unwrap(std.dir.narrow(scratch, "responses"))
     for bad in [

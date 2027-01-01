@@ -1,6 +1,6 @@
 // Run in a new application against only the released package and its frames.
 @test
-fn test_enrollment() -> Result[(), String] waits {
+fn test_enrollment() -> Result[(), String] {
     let owner = result.unwrap(lash.gateway.local_identity(b"synthetic-user-A"))
     let other = result.unwrap(lash.gateway.local_identity(b"synthetic-user-B"))
     let account = lash.provider.PlanAccount(owner: clone(owner), reference: b"registration")

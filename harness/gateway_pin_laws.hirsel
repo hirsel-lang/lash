@@ -6,7 +6,7 @@ fn pin_projection(
     reader: store.Reader,
     base: store.Snapshot,
     _args: Bytes,
-) -> Result[Bytes, String] waits {
+) -> Result[Bytes, String] {
     let handles = store.bind_snapshot(base, lash.declare_tables) ?=> |_| "bind pinned schema"
     let live = lash.agent("projection", lash.custom("scripted", code.describe(pin_model)), ())
     let mut candidate = lash.agent(
@@ -30,7 +30,7 @@ fn pin_model(
     clock: Clock,
     take ignored: lash.Request,
     mut draft: Option[lash.preview.Source],
-) -> Result[lash.Answer, lash.ModelFault] waits {
+) -> Result[lash.Answer, lash.ModelFault] {
     host.sleep_until(clock, host.mono_ns(clock))
     Error(Rejected("the fork diff must not buy a model answer"))
 }
@@ -103,7 +103,7 @@ fn test_gateway_live_fork_cache_diff(
     tasks: Tasks,
     net: Net,
     telemetry: Telemetry,
-) -> Result[(), String] waits {
+) -> Result[(), String] {
     let mut name = string.with_capacity(32u64)
     let root = host.mkdtemp(parent, mut name) ?=> |_| "fixture directory"
     let way = lash.gateway.doorway(lash.declare_tables)
