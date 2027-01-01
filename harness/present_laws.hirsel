@@ -11,11 +11,11 @@ fn seven(
 fn present_p(c: lash.Call, o: lash.Outcome) -> lash.Presented {
     let mut text = string.from("P saw ")
     string.push(mut text, c.id)
-    lash.Presented(text: take text, error: false)
+    lash.Presented(text: take text, error: false, image: None)
 }
 
 fn present_q(c: lash.Call, o: lash.Outcome) -> lash.Presented {
-    lash.Presented(text: "Q", error: true)
+    lash.Presented(text: "Q", error: true, image: None)
 }
 
 fn presenting(q: bool) -> lash.Agent[Grants, ()] {
@@ -205,6 +205,19 @@ fn scribe_agent(short: bool) -> lash.Agent[Grants, ()] {
     a
 }
 
+fn long_rule() -> lash.Entry {
+    System(lash.Patch(
+        baseline: false,
+        changes: [
+            lash.Change(placement: HostInstructions, key: "role", text: Some("role=scribe")),
+            lash.Change(placement: HostInstructions, key: "rule", text: Some("rule=long")),
+        ],
+        tools: None,
+        anchor: 0u64,
+        base: "",
+    ))
+}
+
 fn has_system_wire(dialect: provider.Dialect, r: lash.Request, expected: String) -> bool {
     let m = provider.Model(
         dialect: dialect,
@@ -254,7 +267,7 @@ fn test_resend_keeps_its_sealed_system_sections(
     resent.attempt = 1u64
     resent.messages = Some([User("write")])
     let mut fresh = script_step(1u64, 0u64, script_text("updated"))
-    fresh.messages = Some([User("write"), chat_answer("done"), User("write again")])
+    fresh.messages = Some([User("write"), chat_answer("done"), User("write again"), long_rule()])
     let (peer, model, tools) = open_peer(tasks, [take initial, take resent, take fresh], 1048576u64)
     let _ = result
         .unwrap(chat_lodge_using(
@@ -296,10 +309,30 @@ fn test_resend_keeps_its_sealed_system_sections(
     for dialect in dialects {
         if !has_system_wire(dialect, requests[0], "role=scribe\n\nrule=short")
             || !has_system_wire(dialect, requests[1], "role=scribe\n\nrule=short")
-            || !has_system_wire(dialect, requests[2], "role=scribe\n\nrule=long") {
-            return Error(
-                "the resend changed the wire system sections or a fresh turn kept old sections",
-            )
+            || !has_system_wire(dialect, requests[2], "role=scribe\n\nrule=short") {
+            return Error("the sealed instruction prefix changed")
+        }
+    }
+    let notice =
+        "These host instructions replace all previously provided host instructions.\\n\\nrole=scribe\\n\\nrule=long"
+    let roles: List[(provider.Dialect, String)] = [(Anthropic, "user"), (OpenAi, "system")]
+    for (dialect, role) in roles {
+        let wire = result
+            .unwrap(provider.body(
+            provider.Model(
+                dialect,
+                name: "scripted",
+                max_tokens: 32,
+                cache_control: Off,
+                reasoning_enabled: None,
+            ),
+            requests[2],
+        ))
+        let Some((_, tail)) = string.split_once(wire, "write again") else {
+            return Error("missing second message")
+        }
+        if !string.contains(tail, "\"role\":\"\(role)\"") || !string.contains(tail, notice) {
+            return Error("missing later instruction notice")
         }
     }
     if bytes_of(requests[0]) != bytes_of(requests[1])

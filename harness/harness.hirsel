@@ -98,7 +98,8 @@ pub type Patch: codec + send {
 // outcome again.
 pub type Presented: codec + send {
     text: String,
-    error: bool
+    error: bool,
+    image: Option[ImageView]
 }
 
 pub type Entry: codec + send =
@@ -1804,8 +1805,8 @@ pub fn export(
 
 // Seeds an empty session from a prefix: its entries and their visible lines,
 // with no runs, inbox, effects or waits. Reactions do not run again; what
-// they wrote in the parent stays there. The section and tool hashes start
-// empty, so the fork's first prepare appends a baseline.
+// they wrote in the parent stays there. Reconstruct the prompt at the cut,
+// so a child changing one section appends a notice after the inherited chat.
 pub fn adopt(mut tx: store.Tx, h: Handles, take p: Prefix) -> Result[(), Refused] {
     if let Some(_) = kept(store.fetch(tx, h.session, 0u64))? {
         return Error(Conflict)
@@ -1839,6 +1840,11 @@ pub fn adopt(mut tx: store.Tx, h: Handles, take p: Prefix) -> Result[(), Refused
     )
     kept(store.put(mut tx, h.meta, META_OVERFLOW_ENTRIES, 0u64))?
     for take e in take log {
+        if let System(patch) = view e {
+            if s.next_pos >= frame {
+                inherit_prompt(mut s, patch)?
+            }
+        }
         let _ = put_entry(mut tx, h, mut s, portable(take e))?
     }
     for cut in cuts {
@@ -1848,7 +1854,7 @@ pub fn adopt(mut tx: store.Tx, h: Handles, take p: Prefix) -> Result[(), Refused
         let cut = s.next_pos + 1u64
         kept(store.put(mut tx, h.fork_cuts, cut, cut))?
     }
-    kept(put_session(mut tx, h, s, false))
+    kept(put_session(mut tx, h, s, true))
 }
 
 pub fn test_fetch_effect(

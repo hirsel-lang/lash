@@ -55,6 +55,24 @@ pub type StdinInput: codec + buildable + send {
     max_output_tokens: Option[u64]
 }
 
+pub type ImageView: codec + buildable + send {
+    image_url: String,
+    detail: String
+}
+
+fn valid_image(url: String) -> bool {
+    let Some((kind, data)) = string.split_once(url, ";base64,") else {
+        return false
+    }
+    match kind {
+        "data:image/png" | "data:image/jpeg" | "data:image/gif" | "data:image/webp" => {
+            let mut raw: Bytes = []
+            string.byte_len(data) > 0u64 && std.base64.decode(mut raw, string.as_bytes(data))
+        },
+        _ => false,
+    }
+}
+
 pub type ImageInput: codec + buildable + send {
     path: String,
     detail: Option[String]
@@ -140,12 +158,18 @@ fn host_tool[G: send](g: G, host: HostTool[G], raw: Bytes) -> Result[Bytes, Faul
             let detail = option.unwrap(clone(input.detail))
             let load = code.callable(f)
             let url = load(g, take input)?
-            if !string.starts_with(url, "data:image/") {
+            if string.byte_len(url) > INLINE_LIMIT {
+                return Error(TooLarge)
+            }
+            if !valid_image(url) {
                 return Error(Refused("expected an image data URL"))
             }
             let mut out = string.from("{\"image_url\":")
             std.json.push_quoted(mut out, url)
             string.push(mut out, ",\"detail\":\"\(detail)\"}")
+            if string.byte_len(out) > INLINE_LIMIT {
+                return Error(TooLarge)
+            }
             Ok(string.into_bytes(take out))
         },
     }

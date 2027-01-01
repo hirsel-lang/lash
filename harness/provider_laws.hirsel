@@ -2058,7 +2058,7 @@ fn large_request() -> lash.Request {
             ToolResult(
                 "read",
                 Returned(Inline(string.into_bytes(clone(payload)))),
-                lash.Presented(text: clone(payload), error: false),
+                lash.Presented(text: clone(payload), error: false, image: None),
             ),
         )
         list.push(
@@ -2282,7 +2282,7 @@ fn odd_entry(mut s: u64, at: u64) -> lash.Entry {
         ToolResult(
             "call_\(at)",
             Returned(Inline(bytes_of("x"))),
-            lash.Presented(text: odd_text(mut s), error: roll(mut s, 2u64) == 0u64),
+            lash.Presented(text: odd_text(mut s), error: roll(mut s, 2u64) == 0u64, image: None),
         )
     } else if k == 8u64 {
         System(lash.Patch(

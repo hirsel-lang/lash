@@ -55,7 +55,7 @@ fn laws_request() -> lash.Request {
         ToolResult(
             "t1",
             Returned(Inline(laws_bytes("sunny"))),
-            lash.Presented(text: "sunny", error: false),
+            lash.Presented(text: "sunny", error: false, image: None),
         ),
     )
     list.push(
@@ -63,7 +63,7 @@ fn laws_request() -> lash.Request {
         ToolResult(
             "t2",
             Failed("clock offline"),
-            lash.Presented(text: "failed: clock offline", error: true),
+            lash.Presented(text: "failed: clock offline", error: true, image: None),
         ),
     )
     let mut tools: List[lash.ToolDef] = list.new()
@@ -1113,7 +1113,7 @@ fn test_signed_tool_rounds() -> Result[(), String] {
                 ToolResult(
                     clone(c.id),
                     Returned(Inline(b"ok")),
-                    lash.Presented(text: "ok", error: false),
+                    lash.Presented(text: "ok", error: false, image: None),
                 ),
             )
         }
@@ -1126,6 +1126,45 @@ fn test_signed_tool_rounds() -> Result[(), String] {
     }
     if !string.contains(rest, expected) {
         return Error("second round order")
+    }
+    Ok(())
+}
+
+@test
+fn test_image_results_reach_each_transport() -> Result[(), String] {
+    let mut req = laws_request()
+    let img = lash.ImageView(image_url: "data:image/png;base64,iVBORw0KGgo=", detail: "original")
+    req.messages[
+        2
+    ] = ToolResult(
+        "t1",
+        Returned(Inline(b"")),
+        lash.Presented(text: "Image attached", error: false, image: Some(take img)),
+    )
+    let native = body(laws_model(Anthropic), req)?
+    if !string.contains(
+        native,
+        "\"content\":[{\"type\":\"image\",\"source\":{\"type\":\"base64\",\"media_type\":\"image/png\",\"data\":\"iVBORw0KGgo=\"}}]",
+    ) {
+        return Error("missing image in tool result")
+    }
+    let chat = body(laws_model(OpenAi), req)?
+    if !string.contains(
+        chat,
+        "\"tool_call_id\":\"t2\",\"content\":\"failed: clock offline\"},{\"role\":\"user\",\"content\":[{\"type\":\"image_url\",\"image_url\":{\"url\":\"data:image/png;base64,iVBORw0KGgo=\",\"detail\":\"high\"}}]",
+    ) {
+        return Error("image split the results")
+    }
+    let job = create_body(laws_model(OpenAi), req)?
+    let plan = plan_encode_all("gpt-x", true, req.system, req.tools, clone(req.messages))
+        ?=> |_| "plan body"
+    for wire in [job, rendered_plan(plan)] {
+        if !string.contains(
+            wire,
+            "\"output\":[{\"type\":\"input_image\",\"image_url\":\"data:image/png;base64,iVBORw0KGgo=\",\"detail\":\"original\"}]",
+        ) {
+            return Error("missing response image")
+        }
     }
     Ok(())
 }

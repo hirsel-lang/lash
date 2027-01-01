@@ -1672,11 +1672,15 @@ fn test_inside_round_reads_the_previous_member_write(
         .messages = Some([
         User("go"),
         tool_answer(calls),
-        ToolResult("a", Returned(Inline(b"set 37")), lash.Presented(text: "set 37", error: false)),
+        ToolResult(
+            "a",
+            Returned(Inline(b"set 37")),
+            lash.Presented(text: "set 37", error: false, image: None),
+        ),
         ToolResult(
             "b",
             Returned(Inline(b"read 37")),
-            lash.Presented(text: "read 37", error: false),
+            lash.Presented(text: "read 37", error: false, image: None),
         ),
     ])
     let request = asked_at(mut db, 0u64, 1u64)
@@ -2104,7 +2108,7 @@ fn batch_result(id: String, content: String) -> lash.Entry {
     ToolResult(
         clone(id),
         Returned(Inline(string.into_bytes(clone(content)))),
-        lash.Presented(text: clone(content), error: false),
+        lash.Presented(text: clone(content), error: false, image: None),
     )
 }
 

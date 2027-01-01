@@ -252,6 +252,66 @@ fn sections[G: send, App: inert + send](
     Ok((take shown, take changes))
 }
 
+// Rebuild the live section hashes from a portable prefix. Whole groups
+// replace their predecessors. Environment changes affect only named keys.
+fn inherit_prompt(mut s: Session, patch: Patch) -> Result[(), Refused] {
+    if patch.baseline {
+        s.active_sections_hashes = []
+        s.active_tools_hash = []
+        s.active_tools_pos = None
+    } else if option.is_none(s.active_tools_pos) {
+        return Ok(())
+    }
+    if let Some(defs) = view patch.tools {
+        let Some(raw) = encoded((clone(patch.base), clone(defs))) else {
+            return Error(Malformed("tool definitions"))
+        }
+        s.active_tools_hash = digest(raw)
+        s.active_tools_pos = Some(s.next_pos)
+    }
+    let prior = replace(mut s.active_sections_hashes, [])
+    for role in [HostInstructions, ProjectInstructions, Environment] {
+        let mut group: List[SectionHash] = []
+        let mut changed = false
+        for c in patch.changes {
+            if c.placement != role {
+                continue
+            }
+            changed = true
+            if let Some(text) = view c.text {
+                list.push(
+                    mut group,
+                    SectionHash(
+                        key: clone(c.key),
+                        placement: role,
+                        hash: digest(string.as_bytes(text)),
+                    ),
+                )
+            }
+        }
+        for old in prior {
+            if old.placement != role {
+                continue
+            }
+            let mut retain = !changed || role == Environment
+            if role == Environment {
+                for c in patch.changes {
+                    if c.placement == role && c.key == old.key {
+                        retain = false
+                    }
+                }
+            }
+            if retain {
+                list.push(mut s.active_sections_hashes, clone(old))
+            }
+        }
+        for take item in take group {
+            list.push(mut s.active_sections_hashes, take item)
+        }
+    }
+    Ok(())
+}
+
 fn plan[G: send, App: inert + send](
     mut tx: store.Tx,
     h: Handles,

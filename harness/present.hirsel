@@ -6,29 +6,61 @@
 pub fn worded(o: Outcome) -> Presented {
     match o {
         Returned(Inline(b)) => match string.from_utf8(clone(b)) {
-            Ok(take s) => Presented(text: take s, error: false),
-            Error(_) => Presented(text: "the tool returned bytes that are not text", error: true),
+            Ok(take s) => Presented(text: take s, error: false, image: None),
+            Error(
+                _,
+            ) => Presented(
+                text: "the tool returned bytes that are not text",
+                error: true,
+                image: None,
+            ),
         },
         Returned(Blob(r)) => match r.excerpt {
-            Some(text) => Presented(text: string.from(text), error: false),
+            Some(text) => Presented(text: string.from(text), error: false, image: None),
             None => Presented(
                 text: "the tool returned a stored object of type \(r.mime)",
                 error: false,
+                image: None,
             ),
         },
-        Failed(why) => Presented(text: "the tool failed: \(why)", error: true),
-        Denied(why) => Presented(text: "the call was not allowed: \(why)", error: true),
+        Failed(why) => Presented(text: "the tool failed: \(why)", error: true, image: None),
+        Denied(
+            why,
+        ) => Presented(text: "the call was not allowed: \(why)", error: true, image: None),
         InDoubt => Presented(
             text: "the call was interrupted and may or may not have taken effect; check before repeating it",
             error: true,
+            image: None,
         ),
-        Gone => Presented(text: "this tool is no longer available", error: true),
+        Gone => Presented(text: "this tool is no longer available", error: true, image: None),
     }
 }
 
 // The agent's presenter, bounded like a gate, or the standard wording when it
 // is absent, fails, overruns or answers more than INLINE_LIMIT bytes.
 fn presented[G: send, App: inert + send](a: Agent[G, App], c: Call, o: Outcome) -> Presented {
+    if c.name == "view_image" {
+        if let Some(Builtin(Image(_))) = tool_named(a, c.name) {
+            if let Returned(Inline(raw)) = view o {
+                let format: Result[
+                    std.json.Format[ImageView],
+                    std.json.TypedError,
+                ] = std.json.interop(RejectUnknown)
+                if let Ok(f) = format {
+                    if let Ok(
+                        take image,
+                    ) = std.json.decode_typed(f, clone(raw), 4u64 * INLINE_LIMIT) {
+                        return Presented(
+                            text: "Image attached",
+                            error: false,
+                            image: Some(take image),
+                        )
+                    }
+                }
+                return Presented(text: "invalid image result", error: true, image: None)
+            }
+        }
+    }
     let Some(hook) = a.presenter else {
         return worded(o)
     }
@@ -41,11 +73,19 @@ fn presented[G: send, App: inert + send](a: Agent[G, App], c: Call, o: Outcome) 
         },
     )
     match take ran {
-        BoundedOk(take p) => if string.byte_len(p.text) <= INLINE_LIMIT {
+        BoundedOk(take p) => if presentation_bytes(p) <= INLINE_LIMIT {
             take p
         } else {
             worded(o)
         },
         lash.BoundedOutOfBytes(..) | lash.BoundedOutOfSteps(..) | lash.BoundedFaulted => worded(o),
     }
+}
+
+fn presentation_bytes(p: Presented) -> u64 {
+    let mut size = string.byte_len(p.text)
+    if let Some(img) = view p.image {
+        size += string.byte_len(img.image_url) + string.byte_len(img.detail)
+    }
+    size
 }

@@ -763,7 +763,7 @@ fn child_receipt[G: send, App: inert + send](
         Returned(_) => if child_grant(mut tx, h, a, key, e, false)? {
             match child_projection(a, call, outcome) {
                 Some(
-                    Presented(text: take shown, error: false),
+                    Presented(text: take shown, error: false, ..),
                 ) if string.byte_len(shown) <= CHILD_WIRE_LIMIT => (Succeeded, take shown),
                 Some(p) if string.byte_len(p.text) > CHILD_WIRE_LIMIT => (WireLimit, string.new()),
                 None | Some(..) => (Denied, string.from("Tool result was withheld.")),

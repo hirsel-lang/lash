@@ -305,7 +305,17 @@ fn responses_body(
                                     },
                                 )
                                 member_string(rw, mut result_out, mut r, "call_id", id)
-                                member_string(rw, mut result_out, mut r, "output", text)
+                                if let Some(img) = view shown.image {
+                                    member_raw(
+                                        rw,
+                                        mut result_out,
+                                        mut r,
+                                        "output",
+                                        image_output(img),
+                                    )
+                                } else {
+                                    member_string(rw, mut result_out, mut r, "output", text)
+                                }
                             },
                         )
                     },

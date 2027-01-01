@@ -249,12 +249,7 @@ fn test_ingress_orders_at_boundaries(
     }
 }
 
-fn open_scripted_chat(
-    parent: Dir,
-    clock: Clock,
-    random: Random,
-    tasks: Tasks,
-) -> (Dir, String) {
+fn open_scripted_chat(parent: Dir, clock: Clock, random: Random, tasks: Tasks) -> (Dir, String) {
     open_scripted_session(parent, clock, random, tasks, Only(list.new()))
 }
 
@@ -271,13 +266,7 @@ fn open_scripted_session(
     (dir, take name)
 }
 
-fn initialize_chat(
-    dir: Dir,
-    clock: Clock,
-    random: Random,
-    tasks: Tasks,
-    narrow: lash.Narrow,
-) {
+fn initialize_chat(dir: Dir, clock: Clock, random: Random, tasks: Tasks, narrow: lash.Narrow) {
     let mut db = result.unwrap(store.open(tasks, dir, clock, random, runner.triggers.law_options()))
     let h = result.unwrap(store.bind_declaration(mut db, Migrate, lash.declare_tables))
     let opened = store.run(
@@ -695,11 +684,7 @@ fn online_chat_lodge(
     clone(d)
 }
 
-fn disposition_as(
-    mut db: store.Db,
-    caller: store.Caller,
-    key: String,
-) -> Option[lash.Disposition] {
+fn disposition_as(mut db: store.Db, caller: store.Caller, key: String) -> Option[lash.Disposition] {
     let h = result.unwrap(store.bind_declaration(mut db, Open, lash.declare_tables))
     let raw = lash.InboxKey(caller: clone(caller), client_key: clone(key))
     match result
@@ -772,7 +757,11 @@ fn test_early_input_joins_only_its_callers_checkpoint(
             list.push(mut expected, tool_answer(calls))
             list.push(
                 mut expected,
-                ToolResult("c1", Returned(Inline(b"1")), lash.Presented(text: "1", error: false)),
+                ToolResult(
+                    "c1",
+                    Returned(Inline(b"1")),
+                    lash.Presented(text: "1", error: false, image: None),
+                ),
             )
             list.push(mut expected, User("A"))
             let mut follow = script_step(0u64, 1u64, script_text("joined A"))

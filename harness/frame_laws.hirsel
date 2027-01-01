@@ -424,7 +424,15 @@ fn test_fork_cuts_either_side_of_frame(
         1048576u64,
     )
     let _ = result
-        .unwrap(chat_lodge(source, clock, random, tasks, "a", Input(NextTurn, "decision=red")))
+        .unwrap(chat_lodge_using(
+        source,
+        clock,
+        random,
+        tasks,
+        "a",
+        Input(NextTurn, "decision=red"),
+        scribe_agent(true),
+    ))
     scripted_chat_life(source, clock, random, tasks, net, telemetry, source_peer)
     let _ = result.unwrap(chat_lodge(source, clock, random, tasks, "b", Command(Compact(None))))
     let _ = result
@@ -451,7 +459,7 @@ fn test_fork_cuts_either_side_of_frame(
         let messages: List[lash.Entry] = if framed {
             [Inform("decision=blue"), User("retained"), User("child")]
         } else {
-            [User("decision=red"), chat_answer("noted"), User("child")]
+            [User("decision=red"), chat_answer("noted"), User("child"), long_rule()]
         }
         let mut turned = script_step(0u64, 0u64, script_text("child only"))
         turned.messages = Some(clone(messages))
@@ -460,12 +468,26 @@ fn test_fork_cuts_either_side_of_frame(
             return Error("the reopened fork did not retain the literal source prefix")
         }
         let _ = result
-            .unwrap(chat_lodge(dir, clock, random, tasks, "child", Input(NextTurn, "child")))
+            .unwrap(chat_lodge_using(
+            dir,
+            clock,
+            random,
+            tasks,
+            "child",
+            Input(NextTurn, "child"),
+            scribe_agent(false),
+        ))
         scripted_chat_life(dir, clock, random, tasks, net, telemetry, peer)
         list.push(mut expected, User("child"))
         list.push(mut expected, chat_answer("child only"))
         let requests = peer_requests(peer)
-        if !same_messages(requests[0].messages, messages)
+        let rule = if framed {
+            "role=scribe\n\nrule=long"
+        } else {
+            "role=scribe\n\nrule=short"
+        }
+        if requests[0].system != [rule]
+            || !same_messages(requests[0].messages, messages)
             || !same_messages(chat_log(dir, clock, random, tasks), expected) {
             return Error("the fork chose a frame outside its cut")
         }
@@ -522,7 +544,7 @@ fn pressure_call() -> lash.Entry {
 }
 
 fn pressure_result() -> lash.Entry {
-    ToolResult("c1", Returned(Inline(b"1")), lash.Presented(text: "1", error: false))
+    ToolResult("c1", Returned(Inline(b"1")), lash.Presented(text: "1", error: false, image: None))
 }
 
 fn seed_pressure_history(mut db: store.Db, n: u64) {
@@ -1274,27 +1296,27 @@ fn test_result_detail_zstd_round_trip(
     let small_entry: lash.Entry = ToolResult(
         "c_small",
         Returned(Inline(string.into_bytes(clone(small_text)))),
-        lash.Presented(text: clone(small_text), error: false),
+        lash.Presented(text: clone(small_text), error: false, image: None),
     )
     let comp_entry: lash.Entry = ToolResult(
         "c_comp",
         Returned(Inline(string.into_bytes(clone(comp_text)))),
-        lash.Presented(text: clone(comp_text), error: false),
+        lash.Presented(text: clone(comp_text), error: false, image: None),
     )
     let written_entry: lash.Entry = ToolResult(
         "c_written",
         Returned(Inline(string.into_bytes(clone(comp_text)))),
-        lash.Presented(text: clone(written_text), error: true),
+        lash.Presented(text: clone(written_text), error: true, image: None),
     )
     let incomp_entry: lash.Entry = ToolResult(
         "c_incomp",
         Returned(Inline(clone(incomp_raw))),
-        lash.Presented(text: "binary output", error: true),
+        lash.Presented(text: "binary output", error: true, image: None),
     )
     let legacy_entry: lash.Entry = ToolResult(
         "c_legacy",
         Returned(Inline(string.into_bytes(clone(legacy_text)))),
-        lash.Presented(text: clone(legacy_text), error: false),
+        lash.Presented(text: clone(legacy_text), error: false, image: None),
     )
 
     let prefix = lash.Prefix(

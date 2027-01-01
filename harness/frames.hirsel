@@ -243,7 +243,13 @@ fn message_bytes(entry: Entry) -> u64 {
             }
             size
         },
-        ToolResult(id, _, shown) => 128u64 + quoted_bytes(id) + quoted_bytes(shown.text),
+        ToolResult(id, _, shown) => {
+            let mut size = 128u64 + quoted_bytes(id) + quoted_bytes(shown.text)
+            if let Some(image) = view shown.image {
+                size += 96u64 + quoted_bytes(image.image_url)
+            }
+            size
+        },
         lash.System(..) | lash.Note(..) => 0u64,
     }
 }

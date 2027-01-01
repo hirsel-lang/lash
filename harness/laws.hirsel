@@ -3011,14 +3011,18 @@ fn check_mixed_round(parent: Dir, clock: Clock, random: Random, tasks: Tasks) ->
         ToolResult(
             "denied",
             Denied("policy"),
-            lash.Presented(text: "the call was not allowed: policy", error: true),
+            lash.Presented(text: "the call was not allowed: policy", error: true, image: None),
         ),
         ToolResult(
             "failed",
             Failed("disk"),
-            lash.Presented(text: "the tool failed: disk", error: true),
+            lash.Presented(text: "the tool failed: disk", error: true, image: None),
         ),
-        ToolResult("allowed", Returned(Inline(b"ok")), lash.Presented(text: "ok", error: false)),
+        ToolResult(
+            "allowed",
+            Returned(Inline(b"ok")),
+            lash.Presented(text: "ok", error: false, image: None),
+        ),
     ])
     let request = asked_at(mut db, 0u64, 1u64)
     let passed = check_peer_prompt(tasks, h, take request, take step)

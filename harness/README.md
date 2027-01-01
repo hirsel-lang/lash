@@ -167,8 +167,8 @@ way.
   moves `Session.frame`. The same transaction archives covered entries and
   settled effect receipts in the newly covered suffix. Earlier releases'
   compacted rows remain readable in their original tables. The next request
-  starts with the frame's seed and
-  starts a fresh baseline, and a repeated open of the same base is a no-op.
+  renders the full instructions and context before the frame seed.
+  A repeated open of the same base is a no-op.
   `Agent.prompt_view` seals up to 8 omit ranges into the cutoff for one
   request. Before each model round, Lash estimates the request's JSON size and
   reserves headroom against `Limits.context_window` (200,000 tokens by default).
@@ -181,7 +181,7 @@ way.
 - A tool result entry is `ToolResult(id, outcome, presented)`. `present`
   words each settled outcome once, with `Agent.presenter` (bounded like a
   gate) or the standard `lash.worded`, and records it in the same
-  transaction. Providers send the recorded text, so resume, resend, forks and
+  transaction. Providers send the recorded text or image, so resume, resend, forks and
   releases never change prompt bytes.
 - `Limits.no_progress` (default `Bounded(3)`) stops a run after that many
   consecutive tool rounds with no `Returned` outcome. A direct backend
@@ -275,7 +275,11 @@ static host functions. `update_plan` records the steps and optional explanation
 in the session. Read them with `lash.current_plan`. The model sees only the
 ordinary call and its “Plan updated” reply. A shell enables `exec_command`.
 Supply stdin only for a shell that retains sessions. The image callback loads
-a data URL at the requested detail. Shell and stdin callbacks enforce the
+a base64 PNG, JPEG, GIF or WebP data URL at the requested detail. Keep the
+encoded result within the 64 KiB inline limit. Responses and Anthropic
+receive image blocks inside the tool result. Chat Completions receives a
+high-detail user image after all tool results in that group.
+Shell and stdin callbacks enforce the
 host's execution policy and return captured output and session information.
 
 A file host enables `apply_patch`. Responses uses a freeform grammar tool.
@@ -702,7 +706,8 @@ and `Full` for local resource exhaustion (`platform.local.LocalCapacity`).
   returns the same id, and an id is never reused. `Adopt` takes a fork's
   exported prefix.
 - A fork copies the selected prefix, including its frames and cut markers,
-  into a fresh store. Its work depends on that prefix. `fork_cache_diff` reads
+  into a fresh store. It restores the tool and instruction state at the cut.
+  If the new frame has no baseline yet, the first turn supplies one. `fork_cache_diff` reads
   the named pre-submit snapshot. For equal prefixes and local snapshots,
   neither operation's cost grows with the number of prior session forks.
 - `route(door, id)` wakes the session, starting its place if it is unloaded,

@@ -62,6 +62,7 @@ pub opaque type Encoder: send {
     // the last block of the body can carry the cache breakpoint.
     block: bool,
     ends_thinking: bool,
+    images: List[lash.ImageView],
     // The first tool-argument refusal in history order. Later entries are skipped.
     refusal: Option[String],
 }
@@ -89,12 +90,12 @@ pub fn encoder(take m: Model, stream: bool, warm: bool) -> Encoder {
         results: false,
         block: false,
         ends_thinking: false,
+        images: [],
         refusal: None,
     )
 }
 
-// Appends one history entry. System and Note entries send nothing; between
-// Anthropic tool results they end the turn the results share.
+// Append one history entry, keeping tool-result groups contiguous.
 pub fn push(mut enc: Encoder, e: lash.Entry) {
     if let Some(_) = enc.refusal {
         return ()
@@ -132,6 +133,7 @@ pub fn finish(
     if enc.warm && (enc.stream || enc.model.cache_control != Ephemeral) {
         return Error("keep-warm requires nonstreaming ephemeral cache control")
     }
+    flush_images(mut enc)
     if enc.ends_thinking {
         return Error("request ends in a thinking block")
     }
@@ -170,6 +172,7 @@ pub fn finish(
         results: _,
         block: _,
         ends_thinking: _,
+        images: _,
         refusal: _,
     ) = take enc
     Ok(Prepared(model: take model, stream: stream, head: take head, parts: take parts, len: len))
@@ -433,7 +436,24 @@ fn anthropic_push(mut enc: Encoder, e: lash.Entry) -> Result[(), String] {
             string.push(mut enc.out, "{\"type\":\"tool_result\",\"tool_use_id\":")
             std.json.push_quoted(mut enc.out, id)
             string.push(mut enc.out, ",\"content\":")
-            std.json.push_quoted(mut enc.out, shown.text)
+            if let Some(img) = view shown.image {
+                let Some((mime, data)) = string.split_once(img.image_url, ";base64,") else {
+                    return Error("invalid image")
+                }
+                let Some(kind) = string.strip_prefix(mime, "data:") else {
+                    return Error("invalid image")
+                }
+                string.push(
+                    mut enc.out,
+                    "[{\"type\":\"image\",\"source\":{\"type\":\"base64\",\"media_type\":",
+                )
+                std.json.push_quoted(mut enc.out, kind)
+                string.push(mut enc.out, ",\"data\":")
+                std.json.push_quoted(mut enc.out, data)
+                string.push(mut enc.out, "}}]")
+            } else {
+                std.json.push_quoted(mut enc.out, shown.text)
+            }
             string.push(mut enc.out, ",\"is_error\":")
             push_bool(mut enc.out, shown.error)
             seal_block(mut enc)
@@ -454,7 +474,28 @@ fn anthropic_push(mut enc: Encoder, e: lash.Entry) -> Result[(), String] {
     Ok(())
 }
 
+// Chat Completions accepts image parts in user messages. All results of
+// the same assistant call group must precede that user message.
+fn flush_images(mut enc: Encoder) {
+    if list.is_empty(enc.images) {
+        return ()
+    }
+    open_content(mut enc, "user")
+    for i in 0u64 .. list.len(enc.images) {
+        if i > 0u64 {
+            string.push_char(mut enc.out, ',')
+        }
+        string.push(mut enc.out, "{\"type\":\"image_url\",\"image_url\":{\"url\":")
+        std.json.push_quoted(mut enc.out, enc.images[i].image_url)
+        string.push(mut enc.out, ",\"detail\":\"high\"}}")
+    }
+    list.clear(mut enc.images)
+}
+
 fn openai_push(mut enc: Encoder, e: lash.Entry) -> Result[(), String] {
+    if let User(_) | Inform(_) | Assistant(_) | System(_) = e {
+        flush_images(mut enc)
+    }
     match e {
         User(text) | Inform(text) => {
             begin_message(mut enc)
@@ -496,6 +537,9 @@ fn openai_push(mut enc: Encoder, e: lash.Entry) -> Result[(), String] {
             std.json.push_quoted(mut enc.out, id)
             string.push(mut enc.out, ",\"content\":")
             std.json.push_quoted(mut enc.out, shown.text)
+            if let Some(img) = view shown.image {
+                list.push(mut enc.images, clone(img))
+            }
             string.push_char(mut enc.out, '}')
         },
         System(p) => {

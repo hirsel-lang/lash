@@ -95,7 +95,7 @@ fn plan_result(id: String, body: String, err: bool) -> lash.Entry {
         } else {
             Returned(Inline(plan_test_bytes(body)))
         },
-        lash.Presented(text: string.from(body), error: err),
+        lash.Presented(text: string.from(body), error: err, image: None),
     )
 }
 

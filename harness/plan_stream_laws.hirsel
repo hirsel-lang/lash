@@ -898,7 +898,11 @@ fn test_custom_patch_stream() -> Result[(), String] {
     plan_push(mut enc, Assistant(take a))
     plan_push(
         mut enc,
-        ToolResult("c1", Returned(Inline(b"saved")), lash.Presented(text: "saved", error: false)),
+        ToolResult(
+            "c1",
+            Returned(Inline(b"saved")),
+            lash.Presented(text: "saved", error: false, image: None),
+        ),
     )
     let body = plan_finish(take enc, "model", true, [], []) ?=> |_| "encode"
     let wire = plan_body_string(body) ?=> |_| "body"

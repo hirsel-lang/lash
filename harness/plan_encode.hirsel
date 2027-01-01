@@ -428,6 +428,15 @@ fn emit_assistant(mut enc: PlanEncoder, a: lash.Answer) -> Result[(), lash.Model
     Ok(())
 }
 
+fn image_output(img: lash.ImageView) -> String {
+    let mut out = string.from("[{\"type\":\"input_image\",\"image_url\":")
+    std.json.push_quoted(mut out, img.image_url)
+    string.push(mut out, ",\"detail\":")
+    std.json.push_quoted(mut out, img.detail)
+    string.push(mut out, "}]")
+    take out
+}
+
 fn emit_tool_result(
     mut enc: PlanEncoder,
     call_id: String,
@@ -457,7 +466,11 @@ fn emit_tool_result(
     }
     push_quoted_checked(mut enc, call_id)?
     push_str(mut enc, ",\"output\":")?
-    push_quoted_checked(mut enc, shown.text)?
+    if let Some(img) = view shown.image {
+        push_str(mut enc, image_output(img))?
+    } else {
+        push_quoted_checked(mut enc, shown.text)?
+    }
     push_byte(mut enc, b'}')
 }
 

@@ -44,7 +44,7 @@ fn result_payload_bytes(raw: Option[Outcome], rendered: ResultText) -> u64 {
         }
     }
     if let Written(p) = view rendered {
-        size += string.byte_len(p.text)
+        size += presentation_bytes(p)
     }
     size
 }
@@ -135,11 +135,11 @@ fn tool_result_from_detail(
         None => Returned(Inline(clone(string.as_bytes(text)))),
     }
     let presented = match take rendered {
-        ViewText => Presented(text: take text, error: error),
+        ViewText => Presented(text: take text, error: error, image: None),
         Written(take p) => take p,
         OutcomeText => match outcome {
             Returned(Inline(raw_bytes)) => match string.from_utf8(clone(raw_bytes)) {
-                Ok(take text) => Presented(text: take text, error: false),
+                Ok(take text) => Presented(text: take text, error: false, image: None),
                 Error(_) => return Error(Missing("tool presentation")),
             },
             lash.Returned(lash.Blob(..))
@@ -470,7 +470,9 @@ fn store_entry(mut tx: store.Tx, h: Handles, at: u64, e: Entry) -> Result[(), Re
                     | lash.InDoubt
                     | lash.Gone => Some(clone(o)),
             }
-            let rendered = if option.is_none(raw) && p.text == text {
+            let rendered = if option.is_some(p.image) {
+                Written(clone(p))
+            } else if option.is_none(raw) && p.text == text {
                 ViewText
             } else {
                 match o {
@@ -530,7 +532,11 @@ fn entry_from_view_only(take shown: View) -> Option[Entry] {
         },
         ToolEvent(take id, _, take text, error) => {
             let raw = string.into_bytes(clone(text))
-            Some(ToolResult(take id, Returned(Inline(take raw)), Presented(text: take text, error)))
+            Some(ToolResult(
+                take id,
+                Returned(Inline(take raw)),
+                Presented(text: take text, error, image: None),
+            ))
         },
         lash.Status(..)
             | lash.Line(..)
@@ -1749,7 +1755,7 @@ fn detail_size(d: EntryDetail) -> u64 {
                 }
             }
             if let Written(p) = rendered {
-                size += 16u64 + string.byte_len(p.text)
+                size += 16u64 + presentation_bytes(p)
             }
             size
         },
