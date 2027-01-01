@@ -66,10 +66,10 @@ pkg_v1.Package(
             Published(
                 package: "hirsel.ai/mcp",
                 major: 2,
-                root: "sha256:d50fb64cc5fad07ee415779e488bc36e4a16c99ee4bdfeb3433126d80c3bbe67",
+                root: "sha256:7effa521d9d2fb74dfcc4d171e1a7b222b443636c3591b8811e622549645ba4a",
                 locator: Git(
                     url: "https://github.com/hirsel-lang/mcp",
-                    rev: "96e4664bb56929cf09e41733ae52884c1795cf40",
+                    rev: "c3bcb049ba06ff904c23a40faad4e7f4614d0d94",
                 ),
                 authority: [Dir, Net, Clock, Random, Stdout, Stderr, Stdin, Tasks, Args, Secret],
             ),
@@ -79,10 +79,10 @@ pkg_v1.Package(
             Published(
                 package: "hirsel.ai/search",
                 major: 1,
-                root: "sha256:1f852586c7d2cbc1f0fed2030e17c79b5ad96b1b2a50c4d7ae8aef32027579bf",
+                root: "sha256:3422f5b79c890370da540ebd09bb052f1e0432f8a32c2768b46b8c9a94a1d59e",
                 locator: Git(
                     url: "https://github.com/hirsel-lang/search",
-                    rev: "a57ac586f638c00218c4618e0108f3447ca99d27",
+                    rev: "2757553ce133239fe041cc42d10c047057bc28db",
                     dir: Some("search"),
                 ),
                 authority: [Dir, Clock, Random, Tasks],

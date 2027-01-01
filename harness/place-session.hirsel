@@ -117,7 +117,6 @@ pub fn ensure_session(
     id: SessionIdentity,
     seed: SessionSeed,
     context: SessionContext,
-    room: places.Room,
     template: Option[places.Template],
     intent: places.Intent,
 ) -> Result[places.Ensured, places.Refused] {
@@ -127,7 +126,7 @@ pub fn ensure_session(
     let Some(raw) = encoded(enrollment(seed, context)) else {
         return Error(Denied)
     }
-    places.ensure(sessions, session_key(id), raw, room, template, intent)
+    places.ensure(sessions, session_key(id), raw, template, intent)
 }
 
 // Inspect only when preparing an intent. Reconciliation must keep the original birth.

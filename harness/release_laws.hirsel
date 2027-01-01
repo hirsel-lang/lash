@@ -242,7 +242,7 @@ fn law_release_proposal_settles(
     let generation = places.generation(sessions)
     let created = places.Intent(generation, operation: [1u8; 16])
     let reached = match result
-        .unwrap(places.ensure(sessions, b"app", b"seed", Packed, None, created)) {
+        .unwrap(places.ensure(sessions, b"app", b"seed", None, created)) {
         Created(take reach) | Exists(take reach) => take reach,
     }
     let observed = result

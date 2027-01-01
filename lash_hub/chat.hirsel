@@ -204,7 +204,6 @@ fn start_session(
                 identity,
                 seed,
                 context,
-                Process,
                 None,
                 step_intent(places.generation(job.app.sessions), "create", identity),
             )

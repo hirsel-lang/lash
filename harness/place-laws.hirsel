@@ -23,7 +23,6 @@ fn law_ensure(
         id,
         seed,
         lash.SessionContext(system: "", parent: None),
-        Packed,
         None,
         law_intent(sessions, step),
     )
