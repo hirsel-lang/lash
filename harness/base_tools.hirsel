@@ -18,7 +18,11 @@ fn update_plan[App: inert + send](
     _app: App,
     inv: Invoke,
 ) -> Result[Reply, Fault] {
-    let value: TaskPlan = agent_args(inv.args) ?=> |why| BadArgs(take why)
+    let format: std.json.Format[
+        TaskPlan,
+    ] = std.json.interop(RejectUnknown) ?=> |_| BadArgs("plan format")
+    let value = std.json.decode_typed(format, clone(inv.args), INLINE_LIMIT / 2u64)
+        ?=> |_| BadArgs("invalid plan")
     let mut active = false
     for item in value.plan {
         if item.status == "in_progress" && !active {
