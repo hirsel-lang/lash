@@ -18,19 +18,7 @@ fn update_plan[App: inert + send](
     _app: App,
     inv: Invoke,
 ) -> Result[Reply, Fault] {
-    let format: std.json.Format[
-        TaskPlan,
-    ] = std.json.interop(RejectUnknown) ?=> |_| BadArgs("plan format")
-    let value = std.json.decode_typed(format, clone(inv.args), INLINE_LIMIT / 2u64)
-        ?=> |_| BadArgs("invalid plan")
-    let mut active = false
-    for item in value.plan {
-        if item.status == "in_progress" && !active {
-            active = true
-        } else if item.status != "pending" && item.status != "completed" {
-            return Error(BadArgs("expected pending, completed or a single in_progress step"))
-        }
-    }
+    let value = parse_plan(clone(inv.args))?
     store.put(mut tx, h.task_plan, 0u64, value) ?=> |_| Unavailable
     Ok(Now(b"Plan updated"))
 }
@@ -194,17 +182,19 @@ pub fn add_base_tools[G: send, App: inert + send](
             )
         }
     }
+    let plan = plan_definition()
     list.push(
         mut a.tools,
-        inside("update_plan", UPDATE_PLAN_ABOUT, UPDATE_PLAN_SCHEMA, code.describe(update_plan)),
+        inside(clone(plan.name), clone(plan.about), clone(plan.input), code.describe(update_plan)),
     )
     if let Some(apply) = files {
+        let definition = patch_definition()
         list.push(
             mut a.tools,
             builtin(
-                "apply_patch",
-                "Edit files with a *** Begin Patch block. Use *** Add File: path and + lines, *** Delete File: path, or *** Update File: path with optional *** Move to: path and @@ hunks of exact context (space), removed (-) and added (+) lines. Finish with *** End Patch.",
-                "{\"type\":\"object\",\"properties\":{\"patch\":{\"type\":\"string\"}},\"required\":[\"patch\"],\"additionalProperties\":false}",
+                clone(definition.name),
+                clone(definition.about),
+                clone(definition.input),
                 Files(apply),
             ),
         )
@@ -256,3 +246,40 @@ const VIEW_IMAGE_ABOUT: String =
 
 const VIEW_IMAGE_SCHEMA: String =
     "{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\",\"description\":\"Local filesystem path to an image file.\"},\"detail\":{\"type\":\"string\",\"enum\":[\"high\",\"original\"],\"description\":\"Image detail level. Defaults to `high`; use `original` to preserve exact resolution.\"}},\"required\":[\"path\"],\"additionalProperties\":false}"
+
+pub fn parse_plan(take args: Bytes) -> Result[TaskPlan, Fault] {
+    let format: std.json.Format[
+        TaskPlan,
+    ] = std.json.interop(RejectUnknown) ?=> |_| BadArgs("plan format")
+    let value = std.json.decode_typed(format, take args, INLINE_LIMIT / 2u64)
+        ?=> |_| BadArgs("invalid plan")
+    let mut active = false
+    for item in value.plan {
+        if item.status == "in_progress" && !active {
+            active = true
+        } else if item.status != "pending" && item.status != "completed" {
+            return Error(BadArgs("expected pending, completed or a single in_progress step"))
+        }
+    }
+    Ok(take value)
+}
+
+pub fn plan_definition() -> ToolDef {
+    ToolDef(
+        name: "update_plan",
+        about: UPDATE_PLAN_ABOUT,
+        input: UPDATE_PLAN_SCHEMA,
+        rev: 1u64,
+        catalog: None,
+    )
+}
+
+pub fn patch_definition() -> ToolDef {
+    ToolDef(
+        name: "apply_patch",
+        about: "Edit files with a *** Begin Patch block. Use *** Add File: path and + lines, *** Delete File: path, or *** Update File: path with optional *** Move to: path and @@ hunks of exact context (space), removed (-) and added (+) lines. Finish with *** End Patch.",
+        input: "{\"type\":\"object\",\"properties\":{\"patch\":{\"type\":\"string\"}},\"required\":[\"patch\"],\"additionalProperties\":false}",
+        rev: 1u64,
+        catalog: None,
+    )
+}
