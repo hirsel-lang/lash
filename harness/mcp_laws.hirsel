@@ -770,7 +770,7 @@ fn test_wave2_catalog_admission_prefix(
     }
     // The two equally long descriptions have audit frequencies 2 and 1.
     // Their BM25 weights and length norms agree, so alpha sorts before beta.
-    let expected = texts3(alpha, beta, "", 2u64)
+    let expected: List[String] = [clone(alpha), clone(beta)]
     if output != string.into_bytes(mcp.rpc.typed_json(expected)) {
         return Error(5u64)
     }
