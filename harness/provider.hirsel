@@ -459,6 +459,7 @@ fn anthropic_push(mut enc: Encoder, e: lash.Entry) -> Result[(), String] {
             seal_block(mut enc)
         },
         System(p) => {
+            enc.results = false
             let (host, user) = lash.prompt_messages(p)
             for text in [host, user] {
                 if string.byte_len(text) > 0u64 {

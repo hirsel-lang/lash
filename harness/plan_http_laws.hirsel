@@ -805,6 +805,49 @@ pub fn with_plan_origin(
     Ok(count)
 }
 
+fn silent_peer(take job: (Listener, Sender[()])) -> () {
+    let (take l, saw) = take job
+    let mut listener = take l
+    if let Ok((take socket, _)) = host.accept(mut listener, Never) {
+        let _ = channel.try_send(saw, ())
+        drop(take socket)
+    }
+}
+
+pub fn with_plan_origin_silent(
+    tasks: Tasks,
+    clock: Clock,
+    run: scoped fn(Net) -> Result[(), String],
+) -> Result[u64, String] {
+    let (initial, sim_clock) = std.sim.world.new(0u64, 0u64, 0u64)
+    let mut world = take initial
+    let plan = std.sim.world.detach(mut world)
+    let timer = task.spawn(tasks, bytes 65536u64, take world, law_clock)
+    let (n, port) = provide.net(bytes 4096u64)
+    let link = task.spawn(
+        tasks,
+        bytes 4194304u64,
+        LawLink(tasks, net: n, port: take port, clock: sim_clock, plan: take plan),
+        law_link,
+    )
+    let (listener, _) = result.unwrap(host.listen(n, std.net.localhost(PLAN_PORT), 1u16))
+    let (tell, hears): (Sender[()], Receiver[()]) = channel.new(1u64)
+    let server = task.spawn(tasks, bytes 262144u64, (take listener, take tell), silent_peer)
+    let result1 = run(n)
+    let _ = task.cancel_join(take server)
+    drop(take n)
+    let sends = task.join(take link)
+    let _ = task.join(take timer)
+    result1?
+    if let Ok(()) = channel.try_receive(hears) {
+        return Error("unexpected plan POST count")
+    }
+    let Ok(0u64) = sends else {
+        return Error("plan protected header count")
+    }
+    Ok(0u64)
+}
+
 @test
 fn test_plan_refusals_preserve_evidence_without_echoes() -> Result[(), u64] {
     let direct = plan_error(503u16, b"{\"detail\":\"private prompt\"}", "req_503", Admission)

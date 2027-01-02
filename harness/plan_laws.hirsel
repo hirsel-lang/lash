@@ -130,8 +130,8 @@ fn host_post(g: Grants, take send: lash.PlanRequest) -> Result[lash.Answer, lash
 
 fn plan_effect(
     g: Grants,
-    _reader: store.Reader,
-    _snapshot: store.Snapshot,
+    reader: store.Reader,
+    snapshot: store.Snapshot,
     caller: store.Caller,
     take key: lash.EffectKey,
 ) -> Result[lash.Worked, Capacity] {
@@ -139,7 +139,18 @@ fn plan_effect(
         fail("no plan attempt")
     }
     let mut agent = plan_agent()
-    if key.run == 0u64 {
+    let hosted = if key.run == 0u64 {
+        true
+    } else if key.run == 1u64 {
+        let prior = lash.EffectKey(run: 0u64, round: 1u64, kind: lash.MODEL, ordinal: 0u64)
+        match lash.read_effect(reader, snapshot, g.handles, prior) {
+            Ok(Some(_)) => true,
+            Ok(None) | Error(_) => false,
+        }
+    } else {
+        false
+    }
+    if hosted {
         agent
             .backend = result
             .unwrap(lash.hosted_chatgpt(
@@ -413,9 +424,92 @@ fn round_input(resumed: bool, interrupted: bool) -> Bytes {
             mut body,
             ",{\"type\":\"message\",\"role\":\"developer\",\"content\":[{\"type\":\"input_text\",\"text\":\"These host instructions replace all previously provided host instructions.\\n\\nUse metric units\"}]}",
         )
+        if interrupted {
+            string.push(
+                mut body,
+                ",{\"type\":\"message\",\"role\":\"user\",\"content\":[{\"type\":\"input_text\",\"text\":\"continue\"}]}",
+            )
+        }
     }
     string.push(mut body, "]}")
     string.into_bytes(take body)
+}
+
+fn plan_round_run(
+    dir: Dir,
+    clock: Clock,
+    random: Random,
+    tasks: Tasks,
+    net: Net,
+    telemetry: Telemetry,
+    origin: Net,
+    calls: List[Bytes],
+    interrupt_tool: bool,
+) -> Result[(), String] {
+    let (model, models) = open_model_peer(tasks, list.new(), BYTES)
+    let (tool, inbox): (Sender[ToolAsk], Receiver[ToolAsk]) = channel.new(4u64)
+    let (seen, arrived): (Sender[()], Receiver[()]) = channel.new(1u64)
+    let tools = task.spawn(
+        tasks,
+        bytes 262144u64,
+        ToolSeed(
+            inbox: take inbox,
+            seen: take seen,
+            hold: if interrupt_tool {
+                1u64
+            } else {
+                0u64
+            },
+        ),
+        tool_service,
+    )
+    let service = Services(model: take model, tool: take tool, blobs: None)
+    let mut peer = copy_services(service)
+    peer
+        .blobs = Some(BlobFixture(
+        net: origin,
+        tasks: tasks,
+        clock: clock,
+        random: random,
+        cut: None,
+        peer: None,
+    ))
+    let config = settings_of(
+        code.describe(plan_place),
+        lash.entries(result.unwrap(plan_wiring())),
+        dir,
+        clock,
+        random,
+        tasks,
+        net,
+        telemetry,
+        take peer,
+        Some(IDLE_MS),
+    )
+    let (running, stop, _) = launch(tasks, take config)
+    // The peer records the mutation and withholds its reply. Stop the
+    // Runner at that boundary, before any result can reach the Store.
+    if interrupt_tool {
+        result
+            .unwrap(channel.receive_until(arrived, At(clock, host.mono_ns(clock) + 30000000000u64)))
+        result.unwrap(channel.send(stop, ()))
+    }
+    let result1 = task.join(take running)
+    let _ = take stop
+    let observed = peer_mutations(service)
+    drop(take service)
+    let _ = task.join(take models)
+    let _ = task.join(take tools)
+    match result1 {
+        Ok(Ok(Stopped(_))) => (),
+        Ok(Ok(Forced(_))) if interrupt_tool => (),
+        Ok(Ok(runner.Unstarted | runner.Forced(..) | runner.Deposed(..)) | Error(..))
+            | Error(..) => return Error("plan Runner stop"),
+    }
+    if observed != calls {
+        return Error("unexpected tool executions")
+    }
+    Ok(())
 }
 
 fn plan_round(
@@ -436,73 +530,25 @@ fn plan_round(
         expected,
         terminal,
         fn(origin: Net) -> Result[(), String] {
-            let (model, models) = open_model_peer(tasks, list.new(), BYTES)
-            let (tool, inbox): (Sender[ToolAsk], Receiver[ToolAsk]) = channel.new(4u64)
-            let (seen, arrived): (Sender[()], Receiver[()]) = channel.new(1u64)
-            let tools = task.spawn(
-                tasks,
-                bytes 262144u64,
-                ToolSeed(
-                    inbox: take inbox,
-                    seen: take seen,
-                    hold: if interrupt_tool {
-                        1u64
-                    } else {
-                        0u64
-                    },
-                ),
-                tool_service,
-            )
-            let service = Services(model: take model, tool: take tool, blobs: None)
-            let mut peer = copy_services(service)
-            peer
-                .blobs = Some(BlobFixture(
-                net: origin,
-                tasks: tasks,
-                clock: clock,
-                random: random,
-                cut: None,
-                peer: None,
-            ))
-            let config = settings_of(
-                code.describe(plan_place),
-                lash.entries(result.unwrap(plan_wiring())),
-                dir,
-                clock,
-                random,
-                tasks,
-                net,
-                telemetry,
-                take peer,
-                Some(IDLE_MS),
-            )
-            let (running, stop, _) = launch(tasks, take config)
-            // The peer records the mutation and withholds its reply. Stop the
-            // Runner at that boundary, before any result can reach the Store.
-            if interrupt_tool {
-                result
-                    .unwrap(channel.receive_until(
-                    arrived,
-                    At(clock, host.mono_ns(clock) + 30000000000u64),
-                ))
-                result.unwrap(channel.send(stop, ()))
-            }
-            let result1 = task.join(take running)
-            let _ = take stop
-            let observed = peer_mutations(service)
-            drop(take service)
-            let _ = task.join(take models)
-            let _ = task.join(take tools)
-            match result1 {
-                Ok(Ok(Stopped(_))) => (),
-                Ok(Ok(Forced(_))) if interrupt_tool => (),
-                Ok(Ok(runner.Unstarted | runner.Forced(..) | runner.Deposed(..)) | Error(..))
-                    | Error(..) => return Error("plan Runner stop"),
-            }
-            if observed != calls {
-                return Error("unexpected tool executions")
-            }
-            Ok(())
+            plan_round_run(dir, clock, random, tasks, net, telemetry, origin, calls, interrupt_tool)
+        },
+    )
+}
+
+fn plan_round_silent(
+    dir: Dir,
+    clock: Clock,
+    random: Random,
+    tasks: Tasks,
+    net: Net,
+    telemetry: Telemetry,
+    calls: List[Bytes],
+) -> Result[u64, String] {
+    provider.with_plan_origin_silent(
+        tasks,
+        clock,
+        fn(origin: Net) -> Result[(), String] {
+            plan_round_run(dir, clock, random, tasks, net, telemetry, origin, calls, false)
         },
     )
 }
@@ -645,6 +691,90 @@ fn inspect_tool_round(mut tx: store.Tx, h: lash.Handles) -> Result[(), lash.Refu
     Ok(())
 }
 
+fn continue_after_doubt(mut tx: store.Tx, h: lash.Handles) -> Result[(), lash.Refused] {
+    let Some(run) = lash.test_fetch_run(tx, h, 0u64) ?=> |_| Storage else {
+        return Error(Storage)
+    }
+    let Finished(Stopped(why)) = view run.phase else {
+        return Error(Conflict)
+    }
+    if why != "model failed"
+        || run.spend.known != 15u64
+        || run.spend.reserved != 0u64
+        || run.spend.unresolved != 0u64 {
+        return Error(Conflict)
+    }
+    let k = lash.EffectKey(run: 0u64, round: 1u64, kind: lash.MODEL, ordinal: 0u64)
+    let Some(e) = lash.test_fetch_effect(tx, h, k) ?=> |_| Storage else {
+        return Error(Storage)
+    }
+    let Settled(ModelFailed(Rejected(reason))) = view e.phase else {
+        return Error(Conflict)
+    }
+    if reason != "tool result in doubt, review before continuing" {
+        return Error(Conflict)
+    }
+    if option.is_some(lash.plan_stop(tx, h, alice(), None)?) {
+        return Error(Conflict)
+    }
+    let meter = lash.local_usage(tx, h, alice(), plan_identity())?
+    if meter.turns != 1u64
+        || meter.tool_calls != 2u64
+        || !meter.tokens.known
+        || meter.tokens.input != 10u64
+        || meter.tokens.output != 5u64
+        || meter.tokens.reasoning != 2u64
+        || meter.tokens.cache_read != 4u64 {
+        return Error(Conflict)
+    }
+    let Placed(
+        1u64,
+    ) = lash.submit(
+        mut tx,
+        h,
+        plan_agent(),
+        plan_wiring()?,
+        alice(),
+        NextTurn,
+        lash.Submit(client_key: "1", text: "continue"),
+    )? else {
+        return Error(Conflict)
+    }
+    Ok(())
+}
+
+fn inspect_interrupted_tool_round(mut tx: store.Tx, h: lash.Handles) -> Result[(), lash.Refused] {
+    let Some(run0) = lash.test_fetch_run(tx, h, 0u64) ?=> |_| Storage else {
+        return Error(Storage)
+    }
+    let Finished(Stopped(_)) = view run0.phase else {
+        return Error(Conflict)
+    }
+    let Some(run1) = lash.test_fetch_run(tx, h, 1u64) ?=> |_| Storage else {
+        return Error(Storage)
+    }
+    let Finished(Answered) = view run1.phase else {
+        return Error(Conflict)
+    }
+    let meter = lash.local_usage(tx, h, alice(), plan_identity())?
+    if meter.turns != 2u64
+        || meter.tool_calls != 2u64
+        || !meter.tokens.known
+        || meter.tokens.input != 20u64
+        || meter.tokens.output != 10u64
+        || meter.tokens.reasoning != 2u64
+        || meter.tokens.cache_read != 4u64
+        || run0.spend.known != 15u64
+        || run0.spend.reserved != 0u64
+        || run0.spend.unresolved != 0u64
+        || run1.spend.known != 15u64
+        || run1.spend.reserved != 0u64
+        || run1.spend.unresolved != 0u64 {
+        return Error(Conflict)
+    }
+    Ok(())
+}
+
 fn read_tool_settlement(mut tx: store.Tx, h: lash.Handles) -> Result[PlanSettlement, lash.Refused] {
     let Some(run) = lash.test_fetch_run(tx, h, 0u64) ?=> |_| Storage else {
         return Error(Storage)
@@ -671,7 +801,12 @@ fn check_tool_reopen(
     let mut name = string.with_capacity(32u64)
     let dir = result.unwrap(host.mkdtemp(parent, mut name))
     let mut posts = 0u64
-    for stage in 0u64 .. 3u64 {
+    let stages = if interrupted {
+        4u64
+    } else {
+        3u64
+    }
+    for stage in 0u64 .. stages {
         let mut db = result
             .unwrap(store.open(tasks, dir, clock, random, runner.triggers.law_options()))
         let h = result.unwrap(store.bind_declaration(
@@ -698,6 +833,10 @@ fn check_tool_reopen(
             start_tool_round
         } else if stage == 1u64 {
             approve_tool_round
+        } else if stage == 2u64 && interrupted {
+            continue_after_doubt
+        } else if interrupted {
+            inspect_interrupted_tool_round
         } else {
             inspect_tool_round
         }
@@ -722,6 +861,31 @@ fn check_tool_reopen(
                 interrupted,
             )?
         } else if stage == 1u64 {
+            if interrupted {
+                let _ = plan_round_silent(
+                    dir,
+                    clock,
+                    random,
+                    tasks,
+                    net,
+                    telemetry,
+                    [b"{\"city\":\"Paris\"}"],
+                )?
+            } else {
+                let _ = plan_round(
+                    dir,
+                    clock,
+                    random,
+                    tasks,
+                    net,
+                    telemetry,
+                    round_input(true, false),
+                    plan_final(),
+                    [b"{\"city\":\"Paris\"}"],
+                    false,
+                )?
+            }
+        } else if stage == 2u64 && interrupted {
             let _ = plan_round(
                 dir,
                 clock,
@@ -729,9 +893,9 @@ fn check_tool_reopen(
                 tasks,
                 net,
                 telemetry,
-                round_input(true, interrupted),
+                round_input(true, true),
                 plan_final(),
-                [b"{\"city\":\"Paris\"}"],
+                list.new(),
                 false,
             )?
         }

@@ -565,7 +565,7 @@ fn fork_history(door: lash.gateway.Door, net: Net, clock: Clock, port: u16, me: 
     let mut stream = take c
     let mut decoder = std.sse.decoder(65536u64)
     let mut rows: List[(u64, Bytes)] = list.new()
-    if !read_until_row(mut stream, mut decoder, mut rows, "answered", 8u64) {
+    if !read_until_row(mut stream, mut decoder, mut rows, "answered", 7u64) {
         return 6u64
     }
     let _ = take stream
@@ -580,7 +580,7 @@ fn fork_history(door: lash.gateway.Door, net: Net, clock: Clock, port: u16, me: 
         clock,
         port,
         "GET",
-        "/sessions/1/history?before=8&lines=7",
+        "/sessions/1/history?before=7&lines=7",
         person(me),
         list.new(),
     )
@@ -620,14 +620,14 @@ fn fork_history(door: lash.gateway.Door, net: Net, clock: Clock, port: u16, me: 
     }
     let mut expected = rows_want("answered", true)
     list.push(mut expected, row_of(6u64, Line("user", "fork only")))
-    list.push(mut expected, row_of(8u64, Line("assistant", "done")))
+    list.push(mut expected, row_of(7u64, Line("assistant", "done")))
     if !same_rows(rows, expected) {
         return 13u64
     }
     let mut fresh = result.unwrap(browser_at(net, clock, port, me, "/sessions/1/events"))
     let mut fresh_decoder = std.sse.decoder(65536u64)
     let mut full: List[(u64, Bytes)] = list.new()
-    if !read_until_row(mut fresh, mut fresh_decoder, mut full, "answered", 8u64)
+    if !read_until_row(mut fresh, mut fresh_decoder, mut full, "answered", 7u64)
         || !same_rows(full, expected) {
         return 14u64
     }

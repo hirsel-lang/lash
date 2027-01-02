@@ -767,7 +767,7 @@ fn log_of(take tool: String, take outcome: lash.Outcome) -> List[Bytes] {
     list.push(
         mut entries_want,
         System(lash.Patch(
-            anchor: 0u64,
+            anchor: 1u64,
             base: "",
             baseline: true,
             changes: list.new(),

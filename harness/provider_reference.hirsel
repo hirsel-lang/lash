@@ -119,7 +119,12 @@ fn ref_last_message(messages: List[lash.Entry]) -> Option[u64] {
     while end > 0u64 {
         end -= 1u64
         match messages[end] {
-            System(_) => (),
+            System(p) => {
+                let (host, user) = lash.prompt_messages(p)
+                if string.byte_len(host) > 0u64 || string.byte_len(user) > 0u64 {
+                    return Some(end)
+                }
+            },
             Note(_, _) => (),
             lash.User(..)
                 | lash.Inform(..)
@@ -389,7 +394,32 @@ fn ref_anthropic_body(
                         cache,
                         last == Some(i),
                     ),
-                    lash.System(..) | lash.Note(..) => (),
+                    System(p) => {
+                        let (host, user) = lash.prompt_messages(p)
+                        let has_host = string.byte_len(host) > 0u64
+                        let has_user = string.byte_len(user) > 0u64
+                        if has_host {
+                            ref_user_message(
+                                mw,
+                                mut messages_out,
+                                mut msgs,
+                                host,
+                                true,
+                                last == Some(i) && !has_user,
+                            )
+                        }
+                        if has_user {
+                            ref_user_message(
+                                mw,
+                                mut messages_out,
+                                mut msgs,
+                                user,
+                                true,
+                                last == Some(i),
+                            )
+                        }
+                    },
+                    lash.Note(..) => (),
                 }
                 i += 1u64
             }
@@ -511,9 +541,7 @@ fn ref_openai_body(
         mut out,
         items.depth,
         fn(mw, mut messages_out, mut msgs) {
-            if list.len(req.system) > 0u64 {
-                let mut prompt = string.new()
-                string.join(mut prompt, req.system, "\n\n")
+            for prompt in req.system {
                 ref_role_message(mw, mut messages_out, mut msgs, "system", prompt)
             }
             for e in req.messages {
@@ -616,7 +644,16 @@ fn ref_openai_body(
                             },
                         )
                     },
-                    lash.System(..) | lash.Note(..) => (),
+                    System(p) => {
+                        let (host, user) = lash.prompt_messages(p)
+                        if string.byte_len(host) > 0u64 {
+                            ref_role_message(mw, mut messages_out, mut msgs, "system", host)
+                        }
+                        if string.byte_len(user) > 0u64 {
+                            ref_role_message(mw, mut messages_out, mut msgs, "user", user)
+                        }
+                    },
+                    lash.Note(..) => (),
                 }
             }
         },
