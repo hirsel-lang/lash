@@ -139,10 +139,7 @@ fn job_call(g: Grants, take call: JobCall) -> Result[provider.JobStatus, lash.Mo
     }
 }
 
-fn job_create(
-    g: Grants,
-    take r: lash.Request,
-) -> Result[provider.JobStatus, lash.ModelFault] {
+fn job_create(g: Grants, take r: lash.Request) -> Result[provider.JobStatus, lash.ModelFault] {
     let _ = take r
     job_call(g, CallCreate)
 }

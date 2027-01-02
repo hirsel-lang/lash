@@ -513,12 +513,7 @@ fn test_profiles_read_alike(
 }
 
 @test
-fn test_read_budget(
-    parent: Dir,
-    clock: Clock,
-    random: Random,
-    tasks: Tasks,
-) -> Result[(), String] {
+fn test_read_budget(parent: Dir, clock: Clock, random: Random, tasks: Tasks) -> Result[(), String] {
     law_read_budget(parent, clock, random, tasks)
 }
 

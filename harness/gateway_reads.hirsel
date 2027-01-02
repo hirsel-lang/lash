@@ -156,10 +156,7 @@ fn history_page(
     Ok(Page(from: from, rows: take rows))
 }
 
-fn waits_page(
-    mut client: runner.client.Client,
-    f: Front,
-) -> Result[List[lash.PendingWait], u16] {
+fn waits_page(mut client: runner.client.Client, f: Front) -> Result[List[lash.PendingWait], u16] {
     let image = read_cover(mut client, f.within_ms, waits_entry(), ())?
     let _ = checked_status(mut client, f)?
     decode_waits(image)
@@ -178,11 +175,7 @@ pub fn decode_waits(
     Ok(clone(image.value))
 }
 
-fn visible_sessions(
-    d: lash.gateway.Door,
-    f: Front,
-    identity: Identity,
-) -> Result[List[u64], u16] {
+fn visible_sessions(d: lash.gateway.Door, f: Front, identity: Identity) -> Result[List[u64], u16] {
     let mut visible: List[u64] = list.new()
     for id in lash.gateway.listing(d) {
         match allowed(d, f, id, identity) {
@@ -271,10 +264,7 @@ pub type ForkEdge: codec + send {
     child: u64
 }
 
-fn read_parent(
-    mut client: runner.client.Client,
-    f: Front,
-) -> Result[Option[lash.ForkParent], u16] {
+fn read_parent(mut client: runner.client.Client, f: Front) -> Result[Option[lash.ForkParent], u16] {
     let entry = runner.client.query_as_entry(
         code.describe(lash.parent_link),
         result.unwrap(lash.parent_slots()),

@@ -183,10 +183,7 @@ fn test_plan_branch_owner_and_charge(clock: Clock, random: Random) -> Result[(),
 }
 
 @test
-fn test_plan_replay_respects_private_prefix(
-    clock: Clock,
-    random: Random,
-) -> Result[(), String] {
+fn test_plan_replay_respects_private_prefix(clock: Clock, random: Random) -> Result[(), String] {
     let mut settings = runner.triggers.law_options().settings
     settings.pack_bytes = None
     let opening = store.writer_opening(Memory, 268435456u64, settings)
@@ -241,7 +238,7 @@ fn test_plan_replay_respects_private_prefix(
     )) else {
         return Error("answer")
     }
-   {
+    {
         let r = result.unwrap(store.reader(db))
         let snap = store.snapshot(db)
         let mut effect1 = replay_effect(2u64)

@@ -199,11 +199,7 @@ fn same_rows(got: List[(u64, Bytes)], want: List[(u64, Bytes)]) -> bool {
 }
 
 // Waits up to five seconds for the session's place to be down, as the gateway saw it.
-fn down_within(
-    door: lash.gateway.Door,
-    id: u64,
-    clock: Clock,
-) -> Option[platform.local.Marks] {
+fn down_within(door: lash.gateway.Door, id: u64, clock: Clock) -> Option[platform.local.Marks] {
     for i in 0u64 .. 100u64 {
         let m = lash.gateway.marks(door, id)
         if m.downs >= 1u64 && m.ups == m.downs {
@@ -510,13 +506,7 @@ fn tool_stream(
 // its turn, to stop first. A fork owns that pinned prefix even after the
 // source is deleted. Only its two new entries precede the first cut; paging
 // from the cut yields the source rows.
-fn fork_history(
-    door: lash.gateway.Door,
-    net: Net,
-    clock: Clock,
-    port: u16,
-    me: Bytes,
-) -> u64 {
+fn fork_history(door: lash.gateway.Door, net: Net, clock: Clock, port: u16, me: Bytes) -> u64 {
     let (
         forked,
         fork_id,
@@ -998,9 +988,7 @@ fn catalog_requests(
     Ok(())
 }
 
-fn create_competing(
-    take job: (lash.gateway.Door, Bytes),
-) -> Result[u64, lash.gateway.Refused] {
+fn create_competing(take job: (lash.gateway.Door, Bytes)) -> Result[u64, lash.gateway.Refused] {
     let (take door, take key) = take job
     lash.gateway.create(door, take key, Fresh("scripted", All))
 }

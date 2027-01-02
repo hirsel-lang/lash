@@ -205,12 +205,7 @@ fn json_reply[V: codec + readable](mut w: WriteHalf, f: Front, status: u16, v: V
     json_reply_with(mut w, f, status, v, false)
 }
 
-fn committed_json_reply[V: codec + readable](
-    mut w: WriteHalf,
-    f: Front,
-    status: u16,
-    v: V,
-) -> () {
+fn committed_json_reply[V: codec + readable](mut w: WriteHalf, f: Front, status: u16, v: V) -> () {
     json_reply_with(mut w, f, status, v, true)
 }
 

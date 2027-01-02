@@ -388,11 +388,7 @@ fn serve_legacy_mcp(take job: LegacyMcp) {
 }
 
 @test
-fn test_mcp_legacy_session_discovery(
-    network: Net,
-    clock: Clock,
-    tasks: Tasks,
-) -> Result[(), ()] {
+fn test_mcp_legacy_session_discovery(network: Net, clock: Clock, tasks: Tasks) -> Result[(), ()] {
     let (
         take listener,
         address,
@@ -426,7 +422,7 @@ fn test_mcp_legacy_session_discovery(
     if why != "MCP session expired" {
         fail("the session expiration lost its reason")
     }
-   {
+    {
         let refused = mcp_tools.rejected(listing)
         if list.len(refused) != 1u64
             || refused[0u64].tool != Some("bad")

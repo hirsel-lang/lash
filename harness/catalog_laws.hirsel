@@ -134,8 +134,7 @@ fn test_mcp_catalog_approval_and_patch(
     if !one_patch(patched, false, 0u64, true) || !one_patch(fresh_prompt, true, 1u64, true) {
         return Error(3u64)
     }
-    if patched.system != ["instructions"]
-        || patched.system != fresh_prompt.system {
+    if patched.system != ["instructions"] || patched.system != fresh_prompt.system {
         return Error(4u64)
     }
     if list.len(patched.tools) != 3u64 || list.len(fresh_prompt.tools) != 3u64 {

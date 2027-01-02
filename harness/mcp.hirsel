@@ -150,7 +150,7 @@ pub fn replace(
     next: Listing,
 ) -> Result[(), store.Error] {
     let mut removed: List[String] = list.new()
-   {
+    {
         let mut old = store.range(tx, table, Unbounded, Unbounded)?
         while let Some((take key, remote)) = store.next_in(tx, mut old)? {
             if remote.server == next.server && !map.contains(next.rows, key) {
@@ -189,9 +189,7 @@ fn with_session[T](
     peer: Peer,
     limit: u64,
     deadline: u64,
-    request: scoped fn(
-        take mcp.streamable_http.Session,
-    ) -> Result[T, mcp.streamable_http.Error],
+    request: scoped fn(take mcp.streamable_http.Session) -> Result[T, mcp.streamable_http.Error],
 ) -> Result[T, mcp.streamable_http.Error] {
     let mut retried = false
     loop {

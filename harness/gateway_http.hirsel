@@ -522,12 +522,7 @@ pub fn visible_status(image: runner.client.Seen[Option[String]]) -> Option[Strin
     None
 }
 
-fn send_status(
-    mut w: WriteHalf,
-    f: Front,
-    status: String,
-    mut sent: Map[u64, Bytes],
-) -> bool {
+fn send_status(mut w: WriteHalf, f: Front, status: String, mut sent: Map[u64, Bytes]) -> bool {
     let raw = string.as_bytes(status)
     if let Some(old) = map.get(sent, 0u64) {
         if old == raw {

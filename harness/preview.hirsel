@@ -269,7 +269,7 @@ fn on_delta(
     text: String,
 ) {
     let entry = entry_of(group, key)
-   {
+    {
         let Some(a) = map.get(active, entry) else {
             return
         }

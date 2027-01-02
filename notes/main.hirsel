@@ -1831,13 +1831,7 @@ fn approve(
     Ok(())
 }
 
-fn report(
-    out: Stdout,
-    dir: Dir,
-    clock: Clock,
-    random: Random,
-    tasks: Tasks,
-) -> Result[(), String] {
+fn report(out: Stdout, dir: Dir, clock: Clock, random: Random, tasks: Tasks) -> Result[(), String] {
     let Ok(take opened) = store.open(tasks, dir, clock, random, options()) else {
         return Error("open")
     }

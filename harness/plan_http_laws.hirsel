@@ -458,10 +458,7 @@ fn test_plan_post_is_one_request_to_the_fixed_origin(
 // billed. The decoded body is bounded: the bound itself is read, one byte
 // past it is refused as too large. Answers the failing check.
 @test
-fn test_plan_stream_media_type_and_body_bound(
-    tasks: Tasks,
-    seed_grant: Env,
-) -> Result[(), u64] {
+fn test_plan_stream_media_type_and_body_bound(tasks: Tasks, seed_grant: Env) -> Result[(), u64] {
     let seed = law_seed(seed_grant)
     let json = law_exchange(
         tasks,

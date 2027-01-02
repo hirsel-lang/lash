@@ -490,10 +490,7 @@ fn deadline(clock: Clock, ms: u64) -> u64 {
     std.clock.deadline_after_ms(host.mono_ns(clock), ms)
 }
 
-fn pending_waits(
-    app: App,
-    mut c: runner.client.Client,
-) -> Result[List[lash.PendingWait], u16] {
+fn pending_waits(app: App, mut c: runner.client.Client) -> Result[List[lash.PendingWait], u16] {
     let image = runner.client.fence(
         mut c,
         lash.gateway_http.waits_entry(),

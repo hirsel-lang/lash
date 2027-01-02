@@ -287,11 +287,7 @@ fn bind_store(
     Ok(Named(runner.BoundCaller(origin: None, caller: store_caller(), expires_at_ms: None)))
 }
 
-fn serve_store(
-    mut app: App,
-    stop: runner.WorkerStop,
-    tx: runner.LocalTx,
-) -> runner.WorkerPass {
+fn serve_store(mut app: App, stop: runner.WorkerStop, tx: runner.LocalTx) -> runner.WorkerPass {
     if runner.worker_stopping(stop) {
         return Finished
     }
