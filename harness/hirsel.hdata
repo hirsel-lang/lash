@@ -54,10 +54,10 @@ pkg_v1.Package(
             Published(
                 package: "hirsel.ai/jsonschema",
                 major: 1,
-                root: "sha256:5030455412f8fed6958f7b241e5e2a08300ccd5f77f8ef29233bcc17daab2363",
+                root: "sha256:05e291d32dba7ff122f222b0f13ee29fed8d0317b5c91c5782b455cdadc0186b",
                 locator: Git(
                     url: "https://github.com/hirsel-lang/jsonschema",
-                    rev: "627b987163e2433ffd5fc3945174baccfa72b32c",
+                    rev: "209e77c026ae7ff31172cdde98f6e2d0767b6e44",
                 ),
                 authority: [],
             ),
