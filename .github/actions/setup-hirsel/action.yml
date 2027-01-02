@@ -5,8 +5,8 @@ runs:
   steps:
     - uses: hirsel-lang/.github/.github/actions/setup-hirsel-direct@0abed190fea63bee3984ef1be3fa6f0f78a05060
       with:
-        seed: bootstrap-3da3a31e
-        sha256: 38ce7ee2a841f5fd6c06a56ecbab89a44ad86c6f8722be8b5c1e13662b367252
+        seed: bootstrap-de549aea
+        sha256: f5fd260944fcc4983cb5f7dc2e37b1dd50940adbcf2d210cf785aa9cec512a1c
     - name: Fetch the locked packages
       shell: bash
       run: |
